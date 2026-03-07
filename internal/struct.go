@@ -23,6 +23,17 @@ type FieldParameters struct {
 	Explicit bool     // true iff an EXPLICIT tag is in use.
 	OmitZero bool     // true iff this should be omitted if zero when marshaling.
 	Nullable bool     // true iff this can encode to and decode from null.
+
+	// PER-specific constraints (X.691)
+	ValueLB         *int64 // value constraint lower bound
+	ValueUB         *int64 // value constraint upper bound
+	ValueExtensible bool   // value constraint is extensible (...)
+	SizeLB          *int64 // size constraint lower bound
+	SizeUB          *int64 // size constraint upper bound
+	SizeExtensible  bool   // size constraint is extensible (...)
+	OpenType        bool   // this field is an OPEN TYPE value
+	ReferenceField  string // name of the field that determines the OPEN TYPE choice
+	Enumerated      bool   // this field is an ASN.1 ENUMERATED (uses normally-small-non-negative for extensions)
 }
 
 // ParseFieldParameters will parse a given tag string into a FieldParameters
@@ -60,6 +71,33 @@ func ParseFieldParameters(str string) (ret FieldParameters) {
 			ret.OmitZero = true
 		case part == "nullable":
 			ret.Nullable = true
+		// PER-specific tags
+		case strings.HasPrefix(part, "valueLB:"):
+			if v, err := strconv.ParseInt(part[8:], 10, 64); err == nil {
+				ret.ValueLB = &v
+			}
+		case strings.HasPrefix(part, "valueUB:"):
+			if v, err := strconv.ParseInt(part[8:], 10, 64); err == nil {
+				ret.ValueUB = &v
+			}
+		case part == "valueExt":
+			ret.ValueExtensible = true
+		case strings.HasPrefix(part, "sizeLB:"):
+			if v, err := strconv.ParseInt(part[7:], 10, 64); err == nil {
+				ret.SizeLB = &v
+			}
+		case strings.HasPrefix(part, "sizeUB:"):
+			if v, err := strconv.ParseInt(part[7:], 10, 64); err == nil {
+				ret.SizeUB = &v
+			}
+		case part == "sizeExt":
+			ret.SizeExtensible = true
+		case part == "openType":
+			ret.OpenType = true
+		case strings.HasPrefix(part, "referenceField:"):
+			ret.ReferenceField = part[15:]
+		case part == "enumerated":
+			ret.Enumerated = true
 		}
 	}
 	return ret
