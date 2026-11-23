@@ -146,6 +146,8 @@ func TestIntCodec(t *testing.T) {
 		"Positive":      {val: 723, data: []byte{0x02, 0x02, 0x02, 0xD3}},
 		"Negative":      {val: -2, data: []byte{0x02, 0x01, 0xFE}},
 		"LargeNegative": {val: -258, data: []byte{0x02, 0x02, 0xFE, 0xFE}},
+		"InnerFF80":     {val: 0x01FF80, data: []byte{0x02, 0x03, 0x01, 0xFF, 0x80}},
+		"InnerZeros":    {val: 0x010000, data: []byte{0x02, 0x03, 0x01, 0x00, 0x00}},
 	}, nil, map[string]testCase[int]{
 		// Unmarshal
 		"Empty":              {data: []byte{0x02, 0x00}, wantErr: &SyntaxError{}},

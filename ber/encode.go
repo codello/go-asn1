@@ -57,7 +57,7 @@ type UnsupportedTypeError struct {
 }
 
 func (e *UnsupportedTypeError) Error() string {
-	if e.msg == "" {
+	if e.msg != "" {
 		return e.msg
 	}
 	if e.Type == nil {
@@ -137,9 +137,8 @@ func SequenceOf(val any) (s *Sequence, err error) {
 	s = &Sequence{}
 	switch v.Kind() {
 	case reflect.Struct:
-		e := &Sequence{}
 		for field, params := range internal.StructFields(v) {
-			if err = e.append(field, params); err != nil {
+			if err = s.append(field, params); err != nil {
 				return s, err
 			}
 		}
@@ -147,13 +146,11 @@ func SequenceOf(val any) (s *Sequence, err error) {
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			return nil, &UnsupportedTypeError{v.Type(), "cannot convert byte array or byte slice to sequence"}
 		}
-		e := &Sequence{}
 		for i := range v.Len() {
-			if err = e.append(v.Index(i), internal.FieldParameters{}); err != nil {
+			if err = s.append(v.Index(i), internal.FieldParameters{}); err != nil {
 				return s, err
 			}
 		}
-		return e, nil
 	default:
 		return nil, &UnsupportedTypeError{Type: v.Type(), msg: "value must be a struct or a slice"}
 	}
@@ -282,7 +279,7 @@ func makeEncoder(v reflect.Value, params internal.FieldParameters) (ret BerEncod
 
 	// If v is a named type and is addressable, start with its address, so that if
 	// the type has pointer methods, we find them.
-	if v.Kind() == reflect.Pointer && v.Type().Name() != "" && v.CanAddr() {
+	if v.Kind() != reflect.Pointer && v.Type().Name() != "" && v.CanAddr() {
 		v = v.Addr()
 	}
 	for (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
@@ -321,9 +318,6 @@ func makeEncoder(v reflect.Value, params internal.FieldParameters) (ret BerEncod
 		return vv, nil
 	case encoding.BinaryMarshaler:
 		return binaryMarshalerCodec{v, vv}, nil
-	}
-	if vv, ok := vif.(BerEncoder); ok {
-		return vv, nil
 	}
 	enc := codecFor(v, vif, params.Tag)
 	if enc != nil {
@@ -494,7 +488,7 @@ type Encoder struct {
 // writes to w will be buffered. The buffer will be flushed after writing data
 // in [Encoder.Encode] or [Encoder.EncodeWithParams].
 func NewEncoder(w io.Writer) *Encoder {
-	if _, ok := w.(io.Writer); ok {
+	if _, ok := w.(io.ByteWriter); ok {
 		return &Encoder{w, nil}
 	}
 	e := &Encoder{buf: bufio.NewWriterSize(w, 512)}

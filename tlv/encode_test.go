@@ -208,6 +208,29 @@ func TestSequence(t *testing.T) {
 		}
 	})
 
+	t.Run("LongFormChildLength", func(t *testing.T) {
+		var got bytes.Buffer
+		want := append([]byte{0x30, 0x81, 0xCB, 0x04, 0x81, 0xC8}, make([]byte, 200)...)
+		enc := NewEncoder(&got)
+		seq := Sequence{Tag: asn1.TagSequence}
+		seq.Append(func(enc *Encoder) error {
+			w, err := enc.WriteHeader(Header{asn1.TagOctetString, false, 200})
+			if err != nil {
+				return err
+			}
+			if _, err = w.Write(make([]byte, 200)); err != nil {
+				return err
+			}
+			return w.Close()
+		})
+		if err := seq.WriteTo(enc); err != nil {
+			t.Fatalf("Sequence.WriteTo() returned an unexpected error: %q", err)
+		}
+		if !bytes.Equal(got.Bytes(), want) {
+			t.Errorf("Sequence.WriteTo(): got %# x, want %# x", got.Bytes(), want)
+		}
+	})
+
 	t.Run("NestedDefinite", func(t *testing.T) {
 		var got bytes.Buffer
 		want := []byte{0x30, 0x08, 0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}

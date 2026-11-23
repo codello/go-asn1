@@ -169,3 +169,23 @@ func TestItoaN(t *testing.T) {
 		})
 	}
 }
+
+func TestBMPString_IsValid(t *testing.T) {
+	tests := map[string]struct {
+		s    BMPString
+		want bool
+	}{
+		"ASCII":         {"abc", true},
+		"CJK":           {"退一", true},
+		"LastBMP":       {"�", true},
+		"Supplementary": {"\U0001F600", false},
+		"InvalidUTF8":   {"\xFF", false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.s.IsValid(); got != tt.want {
+				t.Errorf("BMPString(%q).IsValid() = %v, want %v", tt.s, got, tt.want)
+			}
+		})
+	}
+}

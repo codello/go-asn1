@@ -6,6 +6,7 @@ package ber
 
 import (
 	"bytes"
+	"io"
 	"testing"
 )
 
@@ -40,6 +41,44 @@ func TestMarshal(t *testing.T) {
 			}
 			if !bytes.Equal(got, tt.want) {
 				t.Errorf("Marshal() = % X, want % X", string(got), string(tt.want))
+			}
+		})
+	}
+}
+
+func TestEncoder_Encode(t *testing.T) {
+	// The writer intentionally does not implement io.ByteWriter.
+	var buf bytes.Buffer
+	w := struct{ io.Writer }{&buf}
+	want := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}
+	if err := NewEncoder(w).Encode(struct{ A, B int }{5, 6}); err != nil {
+		t.Fatalf("Encode() error = %v, want nil", err)
+	}
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("Encode() wrote % X, want % X", buf.Bytes(), want)
+	}
+}
+
+func TestSequenceOf(t *testing.T) {
+	tests := map[string]struct {
+		val  any
+		want []byte
+	}{
+		"Struct": {struct{ A, B int }{5, 6}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
+		"Slice":  {[]int{5, 6}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			s, err := SequenceOf(tt.val)
+			if err != nil {
+				t.Fatalf("SequenceOf() error = %v, want nil", err)
+			}
+			got, err := Marshal(s)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v, want nil", err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("Marshal(SequenceOf()) = % X, want % X", got, tt.want)
 			}
 		})
 	}

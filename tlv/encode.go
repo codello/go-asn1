@@ -449,7 +449,7 @@ func (s *Sequence) WriteTo(enc *Encoder) error {
 		if err != nil {
 			return err
 		}
-		h.Length = CombinedLength(h.Length, HeaderSize(h), ch.Length)
+		h.Length = CombinedLength(h.Length, HeaderSize(ch), ch.Length)
 	}
 
 	if _, err := enc.WriteHeader(h); err != nil {

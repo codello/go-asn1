@@ -397,7 +397,7 @@ func (c intCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		val <<= 8
 		val |= uint64(b)
 
-		if read == 2 && (val&0xff80 == 0) || (val&0xff80 == 0xff80) {
+		if read == 2 && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
 			return &SyntaxError{tag, errors.New("integer not minimally-encoded")}
 		} else if read == 2 && (val&0xff80 == 0x0080) && !signed {
 			// Pretend our integer is larger than it is because

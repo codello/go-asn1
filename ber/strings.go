@@ -136,15 +136,17 @@ func (r *StringReader) Read(p []byte) (n int, err error) {
 	return n, err
 }
 
-// ReadByte complements Read by only reading a single byte form r.
+// ReadByte complements Read by only reading a single byte from r.
 func (r *StringReader) ReadByte() (b byte, err error) {
 	for err == nil {
 		if r.currLeaf == nil {
-			// r.Next() sets r.currLeaf
+			// r.next() sets r.currLeaf
 			_, err = r.next()
 			continue
 		}
-		b, err = r.currLeaf.ReadByte()
+		if b, err = r.currLeaf.ReadByte(); err == nil {
+			break
+		}
 		if err == io.EOF {
 			r.currLeaf = nil
 			err = nil

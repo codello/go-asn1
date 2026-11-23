@@ -362,8 +362,8 @@ func (s PrintableString) IsValid() bool {
 }
 
 // isPrintable reports whether the given b is in the ASN.1 PrintableString set.
-// If asterisk is allowAsterisk then '*' is also allowed, reflecting existing
-// practice. If ampersand is allowAmpersand then '&' is allowed as well.
+// If asterisk is true then '*' is also allowed, reflecting existing
+// practice. If ampersand is true then '&' is allowed as well.
 func isPrintable(b byte, asterisk, ampersand bool) bool {
 	return 'a' <= b && b <= 'z' ||
 		'A' <= b && b <= 'Z' ||
@@ -377,12 +377,12 @@ func isPrintable(b byte, asterisk, ampersand bool) bool {
 		// This is technically not allowed in a PrintableString.
 		// However, x509 certificates with wildcard strings don't
 		// always use the correct string type so we permit it.
-		(ampersand && b == '*') ||
+		(asterisk && b == '*') ||
 		// This is not technically allowed either. However, not
 		// only is it relatively common, but there are also a
 		// handful of CA certificates that contain it. At least
 		// one of which will not expire until 2027.
-		(asterisk && b == '&')
+		(ampersand && b == '&')
 }
 
 //endregion
@@ -597,10 +597,14 @@ func (s UniversalString) IsValid() bool {
 // See also section 41 of Rec. ITU-T X.680.
 type BMPString string
 
-// IsValid reports whether s contains valid UTF-8.
+// IsValid reports whether s contains valid UTF-8 and only characters of the
+// Basic Multilingual Plane.
 func (s BMPString) IsValid() bool {
+	if !utf8.ValidString(string(s)) {
+		return false
+	}
 	for _, r := range s {
-		if r > 0xFFFF || (r >= 0x8000 && r < 0xE000) {
+		if r > 0xFFFF {
 			return false
 		}
 	}
