@@ -20,7 +20,7 @@ type ioError struct {
 }
 
 func (e *ioError) Unwrap() error { return e.err }
-func (e *ioError) Error() string { return e.action + " error: " + e.err.Error() }
+func (e *ioError) Error() string { return "tlv: " + e.action + " error: " + e.err.Error() }
 
 // SyntaxError represents an error in the TLV encoding. The error value contains
 // the location of the error within the input as well as the [Header] of the

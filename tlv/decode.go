@@ -554,10 +554,10 @@ func (d *Decoder) readByte() (b byte, err error) {
 // state of d.
 func (d *Decoder) discard() (err error) {
 	if d.state.root() {
-		return errors.New("cannot discard root data value")
+		return errors.New("tlv: cannot discard root data value")
 	}
 	if d.curr.length == LengthIndefinite {
-		return errors.New("cannot discard indefinite number of bytes")
+		return errors.New("tlv: cannot discard indefinite number of bytes")
 	}
 	if !d.val.isValid() {
 		// pretend the current TLV uses primitive encoding to discard it

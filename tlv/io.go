@@ -181,7 +181,7 @@ func (b *bufferedReader) ReadByte() (byte, error) {
 // used for more efficient discarding.
 func (b *bufferedReader) Discard(n int) (discarded int, err error) {
 	if n < 0 {
-		return 0, errors.New("negative count")
+		return 0, errors.New("tlv: negative count")
 	}
 	if n == 0 {
 		return
