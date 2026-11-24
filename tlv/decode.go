@@ -94,13 +94,13 @@ func (v *ValueReader) Discard(n int) (discarded int, err error) {
 		v.n -= discarded
 	}
 
-	if n > l && err == nil {
-		err = io.EOF
-	} else if n < l {
-		err = noEOF(err)
-	}
 	if err != nil && err != io.EOF {
 		err = &ioError{"read", err}
+	}
+	if discarded < discard {
+		err = noEOF(err)
+	} else if n > l {
+		err = io.EOF
 	}
 	return discarded, err
 }

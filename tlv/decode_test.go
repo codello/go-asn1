@@ -614,3 +614,24 @@ func TestRawReader_Progress(t *testing.T) {
 		})
 	}
 }
+
+func TestValueReader_Discard_UnexpectedEOF(t *testing.T) {
+	data := []byte{0x04, 0x03, 0xAA}
+	readers := map[string]func() io.Reader{
+		"ByteReader": func() io.Reader { return bytes.NewReader(data) },
+		"Reader":     func() io.Reader { return io.MultiReader(bytes.NewReader(data)) },
+	}
+	for name, newReader := range readers {
+		for _, n := range []int{2, 3, 5} {
+			t.Run(fmt.Sprintf("%s/%d", name, n), func(t *testing.T) {
+				_, val, err := NewDecoder(newReader()).ReadHeader()
+				if err != nil {
+					t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+				}
+				if _, err = val.Discard(n); err != io.ErrUnexpectedEOF {
+					t.Errorf("val.Discard(%d) error = %v, want %v", n, err, io.ErrUnexpectedEOF)
+				}
+			})
+		}
+	}
+}
