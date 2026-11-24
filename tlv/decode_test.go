@@ -141,7 +141,7 @@ func TestDecoder_ReadHeader(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) {
 			d := NewDecoder(&testDataReader{tc.input})
-			var val io.ReadCloser
+			var val *ValueReader
 			var err error
 			var got any
 			for i := range tc.want {
@@ -151,7 +151,7 @@ func TestDecoder_ReadHeader(t *testing.T) {
 					if i > 0 && isBytes(tc.want[i-1]) {
 						// expected error during last value read
 						// err is already set
-						op = "valueReader.Read"
+						op = "ValueReader.Read"
 					} else {
 						// expect error during next ReadHeader()
 						got, _, err = d.ReadHeader()
@@ -191,20 +191,17 @@ func TestDecoder_ReadHeader(t *testing.T) {
 
 				case []byte:
 					if val == nil {
-						t.Fatalf("d.ReadHeader(): returned no value, wanted non-nil io.ReadCloser")
+						t.Fatalf("d.ReadHeader(): returned no value, wanted non-nil *ValueReader")
 					}
 					got, err = io.ReadAll(val)
-					if err == nil {
-						err = val.Close()
-					}
 					if i+1 >= len(tc.want) || !isError(tc.want[i+1]) {
 						// no errors assertion given, implied no error
 						if err != nil {
-							t.Fatalf("valueReader.Read() produced an unexpected error: %q", err)
+							t.Fatalf("ValueReader.Read() produced an unexpected error: %q", err)
 						}
 					}
 					if !bytes.Equal(got.([]byte), want) {
-						t.Fatalf("valueReader.Read() = %q, want %q", got, want)
+						t.Fatalf("ValueReader.Read() = %q, want %q", got, want)
 					}
 
 				case nil:
@@ -306,11 +303,11 @@ func TestDecoder_Stack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d := NewDecoder(bytes.NewReader(tc.input))
 			var err error
-			var val io.ReadCloser
+			var val *ValueReader
 			for err == nil {
 				_, val, err = d.ReadHeader()
 				if err == nil && val != nil {
-					err = val.Close()
+					_, err = val.Discard(val.Len())
 				}
 			}
 			if d.StackDepth() != tc.depth {
@@ -322,6 +319,109 @@ func TestDecoder_Stack(t *testing.T) {
 			if d.InputOffset() != tc.offset {
 				t.Errorf("d.InputOffset() = %d, want %d", d.InputOffset(), tc.offset)
 			}
+		})
+	}
+}
+
+func TestValueReader_ReadOrDiscard(t *testing.T) {
+	tests := map[string]struct {
+		input   []byte
+		consume func(*ValueReader) error
+		wantErr bool // from the next ReadHeader
+	}{
+		"ReadAll": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *ValueReader) error {
+			_, err := io.ReadAll(v)
+			return err
+		}, false},
+		"ReadByte": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *ValueReader) error {
+			_, err := v.ReadByte()
+			if err == nil {
+				_, err = v.ReadByte()
+			}
+			return err
+		}, false},
+		"Discard": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *ValueReader) error {
+			_, err := v.Discard(2)
+			return err
+		}, false},
+		"PartialReadDiscard": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *ValueReader) error {
+			if _, err := v.ReadByte(); err != nil {
+				return err
+			}
+			_, err := v.Discard(v.Len())
+			return err
+		}, false},
+		"EmptyValue": {[]byte{0x04, 0x00, 0x02, 0x01, 0x15}, func(*ValueReader) error {
+			return nil
+		}, false},
+		"PartialRead": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *ValueReader) error {
+			_, err := v.ReadByte()
+			return err
+		}, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := NewDecoder(bytes.NewReader(tc.input))
+			_, val, err := d.ReadHeader()
+			if err != nil {
+				t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+			}
+			if err = tc.consume(val); err != nil {
+				t.Fatalf("consuming the value returned an unexpected error: %q", err)
+			}
+			h, _, err := d.ReadHeader()
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("d.ReadHeader() = %s, want error", h)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+			}
+			if want := (Header{asn1.TagInteger, false, 1}); h != want {
+				t.Errorf("d.ReadHeader() = %s, want %s", h, want)
+			}
+		})
+	}
+}
+
+func TestValueReader_DecoderState(t *testing.T) {
+	tests := map[string]struct {
+		input  []byte
+		depth  int   // stack depth of the primitive value
+		offset int64 // data value offset of the primitive value
+	}{
+		"TopLevel":      {[]byte{0x04, 0x02, 0xAA, 0xBB}, 1, 0},
+		"Nested":        {[]byte{0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB}, 2, 2},
+		"EmptyTopLevel": {[]byte{0x04, 0x00}, 1, 0},
+		"EmptyNested":   {[]byte{0x30, 0x02, 0x04, 0x00}, 2, 2},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := NewDecoder(bytes.NewReader(tc.input))
+			var val *ValueReader
+			var err error
+			for val == nil && err == nil {
+				_, val, err = d.ReadHeader()
+			}
+			if err != nil {
+				t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+			}
+			check := func(when string) {
+				t.Helper()
+				if d.StackDepth() != tc.depth {
+					t.Errorf("%s: d.StackDepth() = %d, want %d", when, d.StackDepth(), tc.depth)
+				}
+				if d.DataValueOffset() != tc.offset {
+					t.Errorf("%s: d.DataValueOffset() = %d, want %d", when, d.DataValueOffset(), tc.offset)
+				}
+			}
+			check("after ReadHeader")
+			if _, err = io.ReadAll(val); err != nil {
+				t.Fatalf("reading the value returned an unexpected error: %q", err)
+			}
+			check("after reading all bytes")
 		})
 	}
 }

@@ -2,7 +2,6 @@ package tlv
 
 import (
 	"bytes"
-	"io"
 	"testing"
 
 	"codello.dev/asn1"
@@ -12,7 +11,7 @@ func BenchmarkEncodePrimitive(b *testing.B) {
 	var out bytes.Buffer
 	out.Grow(3)
 	e := NewEncoder(&out)
-	var val io.WriteCloser
+	var val *ValueWriter
 	var err error
 	b.SetBytes(3)
 	for b.Loop() {
@@ -21,11 +20,8 @@ func BenchmarkEncodePrimitive(b *testing.B) {
 		if err != nil {
 			b.Fatalf("WriteHeader() returned an unexpected error: %v", err)
 		}
-		if err = val.(io.ByteWriter).WriteByte(0x15); err != nil {
+		if err = val.WriteByte(0x15); err != nil {
 			b.Fatalf("WriteByte() returned an unexpected error: %v", err)
-		}
-		if err = val.Close(); err != nil {
-			b.Fatalf("Close() returned an unexpected error: %v", err)
 		}
 	}
 }

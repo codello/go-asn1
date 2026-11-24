@@ -2,7 +2,6 @@ package tlv
 
 import (
 	"bufio"
-	"io"
 	"testing"
 )
 
@@ -26,15 +25,15 @@ func BenchmarkDecodePrimitive(b *testing.B) {
 	d := NewDecoder(bufio.NewReader(&r))
 	var (
 		err error
-		val io.ReadCloser
+		val *ValueReader
 	)
 	for b.Loop() {
 		_, val, err = d.ReadHeader()
 		if err != nil {
 			b.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
 		}
-		if err = val.Close(); err != nil {
-			b.Fatalf("val.Close() returned an unexpected error: %q", err)
+		if _, err = val.Discard(val.Len()); err != nil {
+			b.Fatalf("val.Discard() returned an unexpected error: %q", err)
 		}
 	}
 }

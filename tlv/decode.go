@@ -9,35 +9,38 @@ import (
 	"codello.dev/asn1/internal/vlq"
 )
 
-//region valueReader
+//region ValueReader
 
-// valueReader represents a primitive TLV value. It implements [io.Reader] among
-// others. At the end of the primitive value, valueReader returns [io.EOF]. Note
-// that this only indicates the end of a single value, not the end of the
-// corresponding [Decoder] stream. If the underlying reader returns [io.EOF]
-// before the value has been read completely, [io.ErrUnexpectedEOF] is returned.
+// ValueReader reads the contents of a primitive TLV value. At the end of the
+// value, ValueReader returns [io.EOF]. This only indicates the end of a single
+// value, not the end of the corresponding [Decoder] stream. If the underlying
+// reader returns [io.EOF] before the value has been read completely,
+// [io.ErrUnexpectedEOF] is returned.
+//
+// A ValueReader is only valid until the next call to [Decoder.ReadHeader]. All
+// bytes of the value must be read or discarded before the next call to
+// [Decoder.ReadHeader] or [Decoder.PeekHeader]. The ValueReader must not be
+// used after that call.
 //
 // Errors from the underlying reader may be wrapped before being returned.
-type valueReader struct {
+type ValueReader struct {
 	d *Decoder
 	n int // remaining number of bytes
 }
 
-// isValid indicates whether v is able to read more bytes.
-func (v *valueReader) isValid() bool {
+// isValid indicates whether v belongs to the current data value of its
+// decoder.
+func (v *ValueReader) isValid() bool {
 	return v.d != nil
 }
 
 // Len returns the number of bytes in the unread portion of the value.
-func (v *valueReader) Len() int {
+func (v *ValueReader) Len() int {
 	return v.n
 }
 
 // Read implements [io.Reader].
-func (v *valueReader) Read(p []byte) (int, error) {
-	if v.d == nil {
-		return 0, errClosed
-	}
+func (v *ValueReader) Read(p []byte) (int, error) {
 	if v.Len() == 0 {
 		return 0, io.EOF
 	}
@@ -58,20 +61,15 @@ func (v *valueReader) Read(p []byte) (int, error) {
 }
 
 // ReadByte implements [io.ByteReader].
-func (v *valueReader) ReadByte() (b byte, err error) {
-	if v.d == nil {
-		return 0, errClosed
-	}
+func (v *ValueReader) ReadByte() (byte, error) {
 	if v.Len() == 0 {
 		return 0, io.EOF
 	}
-	b, err = v.d.br.ReadByte()
-	if err != nil {
-		if err == io.EOF {
-			return 0, io.ErrUnexpectedEOF
-		} else {
-			return 0, &ioError{"read", err}
-		}
+	b, err := v.d.br.ReadByte()
+	if err == io.EOF {
+		return 0, io.ErrUnexpectedEOF
+	} else if err != nil {
+		return 0, &ioError{"read", err}
 	}
 	v.n--
 	return b, nil
@@ -82,12 +80,9 @@ func (v *valueReader) ReadByte() (b byte, err error) {
 //
 // If the underlying reader of r implements its own Discard method it will be
 // used for more efficient discarding.
-func (v *valueReader) Discard(n int) (discarded int, err error) {
+func (v *ValueReader) Discard(n int) (discarded int, err error) {
 	if n < 0 {
 		return 0, errors.New("tlv: negative count")
-	}
-	if v.d == nil {
-		return 0, errClosed
 	}
 
 	l := v.Len()
@@ -115,19 +110,6 @@ func (v *valueReader) Discard(n int) (discarded int, err error) {
 	return discarded, err
 }
 
-// Close discards any remaining bytes in the unread portion of v. If v has been
-// read to EOF calling Close will never return an error.
-func (v *valueReader) Close() error {
-	if v.d == nil {
-		return errClosed
-	} else if _, err := v.Discard(v.Len()); err != nil {
-		return err
-	}
-	v.d.valueDone()
-	v.d = nil
-	return nil
-}
-
 //endregion
 
 //region Decoder
@@ -146,7 +128,7 @@ type Decoder struct {
 		io.ByteReader
 	}
 	buf bufferedReader // internal buffering
-	val valueReader    // reused, saves allocations
+	val ValueReader    // reused, saves allocations
 
 	// peekBuf stores the bytes read during the last ReadHeader operation so we can
 	// recover from transient I/O errors. The maximum number of bytes for a valid
@@ -212,16 +194,16 @@ func (d *Decoder) Reset(r io.Reader) {
 // is returned.
 //
 // The second return value is non-nil iff the decoded Header indicates the use
-// of the primitive encoding. The [io.ReadCloser] can be used to read the
-// contents of the primitive TLV. It also implements [io.ByteReader].
-// [io.Closer.Close] must be called before the next call of [Decoder.ReadHeader]
-// or [Decoder.PeekHeader].
+// of the primitive encoding. The [ValueReader] reads the contents of the
+// primitive TLV. All bytes of the value must be read or discarded before the
+// next call of [Decoder.ReadHeader] or [Decoder.PeekHeader], see [ValueReader]
+// for details.
 //
 // ReadHeader can be used in presence of transient errors. If the underlying
 // reader returns an error during the read operation, ReadHeader will return
 // that error (potentially wrapped). If errors in the underlying reader are
 // non-fatal, you can retry ReadHeader to resume the previous, erroneous call.
-func (d *Decoder) ReadHeader() (Header, io.ReadCloser, error) {
+func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 	h, err := d.PeekHeader()
 	if err != nil {
 		return h, nil, err
@@ -246,12 +228,13 @@ func (d *Decoder) ReadHeader() (Header, io.ReadCloser, error) {
 	if d.curr.Constructed || h.Tag == TagEndOfContents {
 		return h, nil, nil
 	}
-	d.val = valueReader{d, d.curr.Remaining()}
+	d.val = ValueReader{d, d.curr.Remaining()}
 	return h, &d.val, nil
 }
 
 // PeekHeader reads the next TLV header from the input without advancing d. You
-// can consume the peeked header using the ReadHeader method.
+// can consume the peeked header using the ReadHeader method. If d is at the end
+// of a primitive value, PeekHeader advances past that value.
 //
 // PeekHeader shares the same semantics as ReadHeader. In particular at the end
 // of constructed data values there is always an EndOfContents (even for
@@ -259,12 +242,13 @@ func (d *Decoder) ReadHeader() (Header, io.ReadCloser, error) {
 // can be retried.
 func (d *Decoder) PeekHeader() (Header, error) {
 	if d.val.isValid() {
-		if d.curr.Constructed {
+		if d.val.Len() > 0 && d.curr.Constructed {
 			// we have begun discarding the current value. We cannot read a TLV here
 			return Header{}, errors.New("tlv: invalid state")
-		} else {
-			return Header{}, errors.New("tlv: value not closed after reading")
+		} else if d.val.Len() > 0 {
+			return Header{}, errors.New("tlv: value not read completely")
 		}
+		d.valueDone()
 	}
 	d.peekAt = 0
 	h, err := d.readHeader()
@@ -425,15 +409,18 @@ func (d *Decoder) discard() (err error) {
 	}
 	if !d.val.isValid() {
 		// pretend the current TLV uses primitive encoding to discard it
-		d.val = valueReader{d, d.curr.Remaining() - d.peekBytes}
+		d.val = ValueReader{d, d.curr.Remaining() - d.peekBytes}
 	}
 
-	// Close discards the rest of val and calls d.valueDone.
-	return noEOF(d.val.Close())
+	if _, err = d.val.Discard(d.val.Len()); err != nil {
+		return noEOF(err)
+	}
+	d.valueDone()
+	return nil
 }
 
-// valueDone gets called by the valueReader type when a data value has been fully read.
-// d automatically updates its state accordingly.
+// valueDone advances d past a data value that has been read or discarded
+// completely.
 func (d *Decoder) valueDone() {
 	if d.val.Len() != 0 {
 		panic("BUG: value is not completely read")
@@ -460,11 +447,11 @@ func (d *Decoder) Skip() (err error) {
 		return d.discard()
 	}
 	depth := d.StackDepth()
-	var val io.ReadCloser
+	var val *ValueReader
 	for d.StackDepth() >= depth && err == nil {
 		_, val, err = d.ReadHeader()
 		if err == nil && val != nil {
-			err = val.Close()
+			_, err = val.Discard(val.Len())
 		}
 	}
 	return err

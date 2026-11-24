@@ -10,7 +10,6 @@ var (
 	errUnexpectedEOC = errors.New("unexpected end of contents")
 	errInvalidEOC    = errors.New("invalid end of contents")
 	errTruncated     = errors.New("truncated data value")
-	errClosed        = errors.New("tlv: value closed")
 )
 
 // ioError represents an error that occurred when reading from or writing to an

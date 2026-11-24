@@ -91,6 +91,10 @@ func TestEncoder_WriteHeader(t *testing.T) {
 			[]byte{0x02, 0x01, 0x15}, nil},
 		"TransientBuffered": {[]any{Header{asn1.TagSequence, true, 3}, Header{asn1.TagOctetString, false, 1}, []byte{0x15}, transientError(0), EndOfContents}, true,
 			[]byte{0x30, 0x03, 0x04, 0x01, 0x15}, nil},
+		"EmptyValueBuffered": {[]any{Header{asn1.TagNull, false, 0}}, true,
+			[]byte{0x05, 0x00}, nil},
+		"TransientEmptyValueBuffered": {[]any{transientError(0), Header{asn1.TagNull, false, 0}}, true,
+			[]byte{0x05, 0x00}, nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -104,7 +108,7 @@ func TestEncoder_WriteHeader(t *testing.T) {
 			e := NewEncoder(w)
 
 			var err error
-			var val io.WriteCloser
+			var val *ValueWriter
 			var op string
 			for i := 0; i < len(tc.input) && err == nil; i++ {
 				switch h := tc.input[i].(type) {
@@ -120,9 +124,6 @@ func TestEncoder_WriteHeader(t *testing.T) {
 					var n int
 					n, err = val.Write(h)
 					tc.input[i] = h[n:]
-					if err == nil {
-						err = val.Close()
-					}
 
 				case error:
 					var tErr transientError
@@ -165,10 +166,7 @@ func TestSequence(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err = val.(io.ByteWriter).WriteByte(0x15); err != nil {
-			return err
-		}
-		return val.Close()
+		return val.WriteByte(0x15)
 	}
 
 	encodeEmptySequence := func(enc *Encoder) error {
@@ -218,10 +216,8 @@ func TestSequence(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err = w.Write(make([]byte, 200)); err != nil {
-				return err
-			}
-			return w.Close()
+			_, err = w.Write(make([]byte, 200))
+			return err
 		})
 		if err := seq.WriteTo(enc); err != nil {
 			t.Fatalf("Sequence.WriteTo() returned an unexpected error: %q", err)
@@ -262,15 +258,85 @@ func ExampleSequence() {
 		if err != nil {
 			return err
 		}
-		err = val.(io.ByteWriter).WriteByte(0x15)
-		if err != nil {
-			return err
-		}
-		return val.Close()
+		return val.WriteByte(0x15)
 	})
 	if err := seq.WriteTo(enc); err != nil {
 		panic(err)
 	}
 	fmt.Printf("%# x\n", out.Bytes())
 	// Output: 0x30 0x03 0x02 0x01 0x15
+}
+
+func TestValueWriter_EncoderState(t *testing.T) {
+	tests := map[string]struct {
+		headers []Header // the last header is the primitive value
+		depth   int      // stack depth of the primitive value
+		offset  int64    // data value offset of the primitive value
+	}{
+		"TopLevel":      {[]Header{{asn1.TagOctetString, false, 2}}, 1, 0},
+		"Nested":        {[]Header{{asn1.TagSequence, true, 4}, {asn1.TagOctetString, false, 2}}, 2, 2},
+		"EmptyTopLevel": {[]Header{{asn1.TagNull, false, 0}}, 1, 0},
+		"EmptyNested":   {[]Header{{asn1.TagSequence, true, 2}, {asn1.TagNull, false, 0}}, 2, 2},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := NewEncoder(io.Discard)
+			var val *ValueWriter
+			var err error
+			for _, h := range tc.headers {
+				if val, err = e.WriteHeader(h); err != nil {
+					t.Fatalf("e.WriteHeader() returned an unexpected error: %q", err)
+				}
+			}
+			check := func(when string) {
+				t.Helper()
+				if e.StackDepth() != tc.depth {
+					t.Errorf("%s: e.StackDepth() = %d, want %d", when, e.StackDepth(), tc.depth)
+				}
+				if e.DataValueOffset() != tc.offset {
+					t.Errorf("%s: e.DataValueOffset() = %d, want %d", when, e.DataValueOffset(), tc.offset)
+				}
+			}
+			check("after WriteHeader")
+			if _, err = val.Write(make([]byte, val.Len())); err != nil {
+				t.Fatalf("writing the value returned an unexpected error: %q", err)
+			}
+			check("after writing all bytes")
+		})
+	}
+}
+
+func TestValueWriter_NotWrittenCompletely(t *testing.T) {
+	e := NewEncoder(io.Discard)
+	val, err := e.WriteHeader(Header{asn1.TagOctetString, false, 2})
+	if err != nil {
+		t.Fatalf("e.WriteHeader() returned an unexpected error: %q", err)
+	}
+	if err = val.WriteByte(0xAA); err != nil {
+		t.Fatalf("val.WriteByte() returned an unexpected error: %q", err)
+	}
+	if _, err = e.WriteHeader(Header{asn1.TagNull, false, 0}); err == nil {
+		t.Errorf("e.WriteHeader() after partial write returned no error")
+	}
+}
+
+func TestEncoder_Flush(t *testing.T) {
+	var got bytes.Buffer
+	wr := &testErrorWriter{wr: &got, err: transientError(0)}
+	// io.MultiWriter hides io.ByteWriter so that the Encoder uses its buffer.
+	e := NewEncoder(io.MultiWriter(wr))
+	val, err := e.WriteHeader(Header{asn1.TagInteger, false, 1})
+	if err != nil {
+		t.Fatalf("e.WriteHeader() returned an unexpected error: %q", err)
+	}
+	var tErr transientError
+	if err = val.WriteByte(0x15); !errors.As(err, &tErr) {
+		t.Fatalf("val.WriteByte() error = %v, want transient error", err)
+	}
+	if err = e.Flush(); err != nil {
+		t.Fatalf("e.Flush() returned an unexpected error: %q", err)
+	}
+	if want := []byte{0x02, 0x01, 0x15}; !bytes.Equal(got.Bytes(), want) {
+		t.Errorf("output = %# x, want %# x", got.Bytes(), want)
+	}
 }

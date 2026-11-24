@@ -10,37 +10,39 @@ import (
 	"codello.dev/asn1/internal/vlq"
 )
 
-//region valueWriter
+//region ValueWriter
 
-// valueWriter represents a primitive TLV value for writing. It implements
-// [io.Writer] among others. The writer is restricted to write at most n bytes
-// (corresponding to the length of the value).
+// ValueWriter writes the contents of a primitive TLV value. The writer is
+// restricted to write at most the number of bytes indicated by the length of
+// the value.
 //
-// For primitive data values at the root level valueWriter takes care of
-// flushing the internal buffer of [Encoder]. In case of errors during flushing,
-// additional flushes can be triggered via empty writes.
+// All bytes of the value must be written before the next call to
+// [Encoder.WriteHeader]. A ValueWriter is only valid until that call. The
+// ValueWriter must not be used after that call.
+//
+// When all bytes of a top-level value have been written, the [Encoder] writes
+// its buffered data to the underlying writer. If this fails, the error is
+// returned by the write operation. Use [Encoder.Flush] to try again.
 //
 // Errors from the underlying writer may be wrapped before being returned.
-type valueWriter struct {
+type ValueWriter struct {
 	e *Encoder
 	n int // remaining number of bytes
 }
 
-// isValid reports whether bytes can be written to w.
-func (w *valueWriter) isValid() bool {
+// isValid indicates whether w belongs to the current data value of its
+// encoder.
+func (w *ValueWriter) isValid() bool {
 	return w.e != nil
 }
 
 // Len returns the number of bytes in the unwritten portion of the value.
-func (w *valueWriter) Len() int {
+func (w *ValueWriter) Len() int {
 	return w.n
 }
 
-// WriteByte implements [io.ByteReader].
-func (w *valueWriter) WriteByte(b byte) error {
-	if w.e == nil {
-		return errClosed
-	}
+// WriteByte implements [io.ByteWriter].
+func (w *ValueWriter) WriteByte(b byte) error {
 	if w.Len() == 0 {
 		return errTruncated
 	}
@@ -49,14 +51,14 @@ func (w *valueWriter) WriteByte(b byte) error {
 		return &ioError{"write", err}
 	}
 	w.n--
+	if w.n == 0 {
+		return w.e.flushTopLevel()
+	}
 	return nil
 }
 
 // Write implements [io.Writer].
-func (w *valueWriter) Write(p []byte) (n int, err error) {
-	if w.e == nil {
-		return 0, errClosed
-	}
+func (w *ValueWriter) Write(p []byte) (n int, err error) {
 	write := min(len(p), w.Len())
 	if write > 0 {
 		n, err = w.e.wr.Write(p[:write])
@@ -69,20 +71,12 @@ func (w *valueWriter) Write(p []byte) (n int, err error) {
 	} else if write < len(p) {
 		err = errTruncated
 	}
-	return n, err
-}
-
-// Close finishes writing the data value and updates the state of the underlying
-// Encoder. If this is not a root element, Close will never return an error.
-func (w *valueWriter) Close() error {
-	if w.e == nil {
-		return errClosed
-	} else if w.Len() > 0 {
-		return errors.New("tlv: value not fully written")
+	if n > 0 && w.n == 0 {
+		if fErr := w.e.flushTopLevel(); fErr != nil {
+			err = fErr
+		}
 	}
-	err := w.e.valueDone()
-	w.e = nil
-	return err
+	return n, err
 }
 
 //endregion
@@ -103,7 +97,7 @@ type Encoder struct {
 		io.ByteWriter
 	}
 	buf bufferedWriter // internal buffering
-	val valueWriter
+	val ValueWriter    // reused, saves allocations
 
 	// Headers are first encoded into peekBuf and then written to the underlying
 	// writer. If the underlying writer does not successfully complete the write
@@ -170,25 +164,31 @@ func (e *Encoder) Reset(w io.Writer) {
 // sequence of headers and values is valid and will return an error if h cannot
 // be written at the current place in the TLV structure.
 //
-// If h indicates the use of the primitive encoding, WriteHeader returns an
-// [io.WriteCloser] that can be used to write the contents of the value. It also
-// implements [io.ByteWriter]. Before the next call to WriteHeader, the full
-// value (as indicated by h.Length) must be written and [io.Closer.Close] must
-// be called.
+// If h indicates the use of the primitive encoding, WriteHeader returns a
+// [ValueWriter] that can be used to write the contents of the value. Before the
+// next call to WriteHeader, the full value (as indicated by h.Length) must be
+// written, see [ValueWriter] for details.
 //
 // WriteHeader can be used in presence of transient errors. If the underlying
 // writer returns an error during the write operation, WriteHeader will return
 // that error (potentially wrapped). If the underlying writer maintains a
 // consistent state after an error, you can retry the WriteHeader operation
 // (using the same value for h) to resume the previous write operation.
-func (e *Encoder) WriteHeader(h Header) (io.WriteCloser, error) {
+func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if e.yield != nil {
 		e.yield(h, nil)
 	}
 	if e.val.isValid() {
-		return nil, errors.New("tlv: value not closed")
+		if e.val.Len() > 0 {
+			return nil, errors.New("tlv: value not written completely")
+		}
+		e.valueDone()
 	}
 	err := e.writeHeader(h)
+	if err == nil && e.StackDepth() == 0 && !h.Constructed && h.Length == 0 {
+		// An empty top-level value ends with its header.
+		err = e.Flush()
+	}
 	if err != nil {
 		if _, ok := err.(*ioError); !ok {
 			// We haven't actually written any data, which means h was invalid, or we got
@@ -215,7 +215,7 @@ func (e *Encoder) WriteHeader(h Header) (io.WriteCloser, error) {
 	if h.Constructed || h.Tag == TagEndOfContents {
 		return nil, nil
 	}
-	e.val = valueWriter{e, e.curr.Remaining()}
+	e.val = ValueWriter{e, e.curr.Remaining()}
 	return &e.val, nil
 }
 
@@ -261,7 +261,7 @@ func (e *Encoder) writeHeader(h Header) error {
 func (e *Encoder) encodeHeader(h Header) (err error) {
 	defer func() {
 		if err == nil {
-			err = e.flush()
+			err = e.writeHeaderBytes()
 		}
 	}()
 
@@ -316,10 +316,10 @@ func (e *Encoder) writeByte(b byte) error {
 	return nil
 }
 
-// flush writes the internal retry buffer e.peekBuf into the underlying writer.
-// If an error occurs, the remaining data is shifted to the front of e.peekBuf
+// writeHeaderBytes writes the internal retry buffer e.peekBuf into the
+// underlying writer. If an error occurs, the unwritten data stays in e.peekBuf
 // and the error is returned.
-func (e *Encoder) flush() error {
+func (e *Encoder) writeHeaderBytes() error {
 	if e.peekAt == e.peekLen {
 		return nil // avoid empty writes
 	}
@@ -331,23 +331,34 @@ func (e *Encoder) flush() error {
 	return err
 }
 
-// valueDone gets called by the valueWriter type when a data value has been
-// fully written. e automatically updates its state accordingly.
-func (e *Encoder) valueDone() error {
+// valueDone advances e past a data value that has been written completely.
+func (e *Encoder) valueDone() {
 	if e.val.Len() != 0 {
 		panic("BUG: value is not completely written")
-	}
-	if e.StackDepth() == 1 {
-		// we have finished a root data value
-		if err := e.buf.Flush(); err != nil {
-			return &ioError{"write", err}
-		}
 	}
 	e.val.e = nil
 
 	// We have written the entire data value.
 	// Next another TLV header must follow.
 	e.state.pop(e.curr.Remaining())
+}
+
+// flushTopLevel writes the buffered data of e to the underlying writer if the
+// current data value is a top-level value.
+func (e *Encoder) flushTopLevel() error {
+	if e.StackDepth() != 1 {
+		return nil
+	}
+	return e.Flush()
+}
+
+// Flush writes the data buffered by e to the underlying writer. The Encoder
+// does this automatically at the end of each top-level data value. Use Flush to
+// try again after the underlying writer returned an error.
+func (e *Encoder) Flush() error {
+	if err := e.buf.Flush(); err != nil {
+		return &ioError{"write", err}
+	}
 	return nil
 }
 
