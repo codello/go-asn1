@@ -221,14 +221,14 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 	// adjust buffering
 	switch d.StackDepth() {
 	case 1: // we have just read the start of a top-level data value
-		d.buf.SetLimit(d.curr.Length)
+		d.buf.SetLimit(d.curr.length)
 	case 0: // we have just read the end of a top-level data value
 		d.buf.SetLimit(0)
 	}
-	if d.curr.Constructed || h.Tag == TagEndOfContents {
+	if d.curr.header.Constructed || h.Tag == TagEndOfContents {
 		return h, nil, nil
 	}
-	d.val = ValueReader{d, d.curr.Remaining()}
+	d.val = ValueReader{d, d.curr.remaining()}
 	return h, &d.val, nil
 }
 
@@ -242,7 +242,7 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 // can be retried.
 func (d *Decoder) PeekHeader() (Header, error) {
 	if d.val.isValid() {
-		if d.val.Len() > 0 && d.curr.Constructed {
+		if d.val.Len() > 0 && d.curr.header.Constructed {
 			// we have begun discarding the current value. We cannot read a TLV here
 			return Header{}, errors.New("tlv: invalid state")
 		} else if d.val.Len() > 0 {
@@ -256,7 +256,7 @@ func (d *Decoder) PeekHeader() (Header, error) {
 		if _, ok := err.(*ioError); err == io.EOF || ok {
 			return h, err
 		}
-		sErr := &SyntaxError{ByteOffset: d.offset, Header: d.curr.Header, Err: err}
+		sErr := &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
 		//goland:noinspection GoDirectComparisonOfErrors
 		if err == io.ErrUnexpectedEOF {
 			sErr.ByteOffset += int64(d.peekBytes)
@@ -269,7 +269,7 @@ func (d *Decoder) PeekHeader() (Header, error) {
 // readHeader decodes a TLV header from d. If decoding fails or an invalid TLV
 // structure is detected, an error is returned.
 func (d *Decoder) readHeader() (Header, error) {
-	if d.curr.Header.Length != LengthIndefinite && d.curr.Remaining() == 0 {
+	if d.curr.header.Length != LengthIndefinite && d.curr.remaining() == 0 {
 		return Header{Tag: TagEndOfContents}, nil
 	}
 
@@ -280,7 +280,7 @@ func (d *Decoder) readHeader() (Header, error) {
 		}
 		return h, err
 	}
-	if h == (Header{}) && !d.root() && d.curr.Header.Length == LengthIndefinite {
+	if h == (Header{}) && !d.root() && d.curr.header.Length == LengthIndefinite {
 		// The end-of-contents marker is 0x0000, coinciding with the empty header.
 		return h, nil
 	}
@@ -291,7 +291,7 @@ func (d *Decoder) readHeader() (Header, error) {
 		err = errInvalidEOC
 	} else if !h.Constructed && h.Length == LengthIndefinite {
 		err = errors.New("indefinite-length primitive data value")
-	} else if h.Length != LengthIndefinite && uint(d.peekBytes+h.Length) > uint(d.curr.Remaining()) {
+	} else if h.Length != LengthIndefinite && uint(d.peekBytes+h.Length) > uint(d.curr.remaining()) {
 		// uint conversion takes care of indefinite length
 		err = errors.New("data value exceeds parent")
 	}
@@ -367,7 +367,7 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 // Reads from the underlying reader are stored in d.peekBuf to enable the retry
 // mechanism for transient errors.
 func (d *Decoder) readByte() (b byte, err error) {
-	if d.curr.Remaining() == d.peekBytes {
+	if d.curr.remaining() == d.peekBytes {
 		return 0, errTruncated
 	}
 
@@ -404,12 +404,12 @@ func (d *Decoder) discard() (err error) {
 	if d.state.root() {
 		return errors.New("cannot discard root data value")
 	}
-	if d.curr.Length == LengthIndefinite {
+	if d.curr.length == LengthIndefinite {
 		return errors.New("cannot discard indefinite number of bytes")
 	}
 	if !d.val.isValid() {
 		// pretend the current TLV uses primitive encoding to discard it
-		d.val = ValueReader{d, d.curr.Remaining() - d.peekBytes}
+		d.val = ValueReader{d, d.curr.remaining() - d.peekBytes}
 	}
 
 	if _, err = d.val.Discard(d.val.Len()); err != nil {
@@ -431,7 +431,7 @@ func (d *Decoder) valueDone() {
 	// The next byte is the start of another TLV.
 	//
 	// d.peekBytes might be non-zero when discarding a constructed value
-	d.state.pop(d.curr.Remaining() + d.peekBytes)
+	d.state.pop(d.curr.remaining() + d.peekBytes)
 	d.peekBytes = 0
 	d.peekLen = 0
 }
@@ -443,7 +443,7 @@ func (d *Decoder) valueDone() {
 // If at any point an error is encountered, the skipping will be stopped and the
 // error returned.
 func (d *Decoder) Skip() (err error) {
-	if !d.curr.Constructed {
+	if !d.curr.header.Constructed {
 		return d.discard()
 	}
 	depth := d.StackDepth()
@@ -460,7 +460,7 @@ func (d *Decoder) Skip() (err error) {
 // DataValueOffset returns the input byte offset where the current data value
 // starts. This is the first byte of the identifier octets of the current value.
 func (d *Decoder) DataValueOffset() int64 {
-	return d.curr.Start
+	return d.curr.start
 }
 
 // InputOffset returns the current input byte offset. The number of bytes
@@ -474,9 +474,9 @@ func (d *Decoder) DataValueOffset() int64 {
 //     the first byte of the next TLV header in the input.
 func (d *Decoder) InputOffset() int64 {
 	if d.val.isValid() {
-		// this never happens if d.curr.Length is indefinite
+		// this never happens if d.curr.length is indefinite
 		// d.peekBytes can be non-zero when discarding a constructed element
-		return d.offset + int64(d.curr.Length-d.val.Len()) + int64(d.peekBytes)
+		return d.offset + int64(d.curr.length-d.val.Len()) + int64(d.peekBytes)
 	}
 	return d.offset
 }
@@ -496,9 +496,9 @@ func (d *Decoder) StackDepth() int { return len(d.stack) }
 // data value with tag 0.
 func (d *Decoder) StackIndex(i int) Header {
 	if i == len(d.stack) {
-		return d.curr.Header
+		return d.curr.header
 	}
-	return d.stack[i].Header
+	return d.stack[i].header
 }
 
 //endregion

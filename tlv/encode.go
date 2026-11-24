@@ -195,7 +195,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 			// truncated. Reset peek buffer so that it can be filled on the next call
 			e.peekLen = 0
 			e.peekAt = 0
-			err = &SyntaxError{ByteOffset: e.offset, Header: e.curr.Header, Err: err}
+			err = &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: err}
 		}
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if h.Constructed || h.Tag == TagEndOfContents {
 		return nil, nil
 	}
-	e.val = ValueWriter{e, e.curr.Remaining()}
+	e.val = ValueWriter{e, e.curr.remaining()}
 	return &e.val, nil
 }
 
@@ -226,12 +226,12 @@ func (e *Encoder) writeHeader(h Header) error {
 		switch {
 		case h != Header{}:
 			return errInvalidEOC
-		case e.state.root() || !e.curr.Constructed:
+		case e.state.root() || !e.curr.header.Constructed:
 			return errUnexpectedEOC
-		case e.curr.Header.Length != LengthIndefinite && e.curr.Remaining() != 0:
+		case e.curr.header.Length != LengthIndefinite && e.curr.remaining() != 0:
 			return errUnexpectedEOC
 		}
-		if e.curr.Header.Length == LengthIndefinite {
+		if e.curr.header.Length == LengthIndefinite {
 			if err := e.encodeHeader(h); err != nil {
 				return err
 			}
@@ -247,7 +247,7 @@ func (e *Encoder) writeHeader(h Header) error {
 
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
-	} else if h.Length != LengthIndefinite && uint(HeaderSize(h)+h.Length) > uint(e.curr.Remaining()) {
+	} else if h.Length != LengthIndefinite && uint(HeaderSize(h)+h.Length) > uint(e.curr.remaining()) {
 		return errors.New("data value exceeds parent")
 	}
 
@@ -308,7 +308,7 @@ func (e *Encoder) encodeHeader(h Header) (err error) {
 
 // writeByte writes byte b into the internal retry buffer e.peekBuf.
 func (e *Encoder) writeByte(b byte) error {
-	if int(e.peekLen) == e.curr.Remaining() {
+	if int(e.peekLen) == e.curr.remaining() {
 		return errTruncated
 	}
 	e.peekBuf[e.peekLen] = b
@@ -340,7 +340,7 @@ func (e *Encoder) valueDone() {
 
 	// We have written the entire data value.
 	// Next another TLV header must follow.
-	e.state.pop(e.curr.Remaining())
+	e.state.pop(e.curr.remaining())
 }
 
 // flushTopLevel writes the buffered data of e to the underlying writer if the
@@ -366,7 +366,7 @@ func (e *Encoder) Flush() error {
 // begins. This is the first byte of the identifier octets of the current data
 // value.
 func (e *Encoder) DataValueOffset() int64 {
-	return e.curr.Start
+	return e.curr.start
 }
 
 // OutputOffset returns the current output byte offset. It gives the location of
@@ -375,8 +375,8 @@ func (e *Encoder) DataValueOffset() int64 {
 // less than this offset due to internal buffering effects.
 func (e *Encoder) OutputOffset() int64 {
 	if e.val.isValid() {
-		// this never happens if d.curr.Length is indefinite
-		return e.offset + int64(e.curr.Length-e.val.Len())
+		// this never happens if d.curr.length is indefinite
+		return e.offset + int64(e.curr.length-e.val.Len())
 	}
 	return e.offset + int64(e.peekAt)
 }
@@ -397,9 +397,9 @@ func (e *Encoder) StackDepth() int { return len(e.stack) }
 // value with tag 0.
 func (e *Encoder) StackIndex(i int) Header {
 	if i == len(e.stack) {
-		return e.curr.Header
+		return e.curr.header
 	}
-	return e.stack[i].Header
+	return e.stack[i].header
 }
 
 //endregion
