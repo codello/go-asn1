@@ -125,6 +125,9 @@ func TestDecoder_ReadHeader(t *testing.T) {
 		"MultipleTransientErrors": {[]any{errTransient, errTransient, 0x30, 0x03, errTransient, 0x02, 0x01, 0x15},
 			[]any{errTransient, errTransient, Header{asn1.TagSequence, true, 3}, errTransient, Header{asn1.TagInteger, false, 1}, []byte{0x15}, EndOfContents, io.EOF, io.EOF},
 			5},
+		"TransientErrorLengthLeadingZeros": {[]any{0x04, 0x83, 0x00, 0x00, errTransient, 0x02, 0xAA, 0xBB},
+			[]any{errTransient, Header{asn1.TagOctetString, false, 2}, []byte{0xAA, 0xBB}, noError, io.EOF},
+			7},
 		"UnexpectedEOF": {[]any{0x30, 0x03, 0x02, 0x01},
 			[]any{Header{asn1.TagSequence, true, 3}, Header{asn1.TagInteger, false, 1}, []byte{}, io.ErrUnexpectedEOF},
 			4},
@@ -422,6 +425,192 @@ func TestValueReader_DecoderState(t *testing.T) {
 				t.Fatalf("reading the value returned an unexpected error: %q", err)
 			}
 			check("after reading all bytes")
+		})
+	}
+}
+
+func TestDecoder_ReadRawValue(t *testing.T) {
+	// next is a value after the value under test.
+	next := []byte{0x02, 0x01, 0x15}
+	tests := map[string][]byte{
+		"Primitive":             {0x04, 0x02, 0xAA, 0xBB},
+		"EmptyPrimitive":        {0x04, 0x00},
+		"LengthLeadingZeros":    {0x04, 0x83, 0x00, 0x00, 0x02, 0xAA, 0xBB},
+		"Constructed":           {0x30, 0x06, 0x02, 0x01, 0x15, 0x04, 0x01, 0xAA},
+		"EmptyConstructed":      {0x30, 0x00},
+		"ConstructedIndefinite": {0x30, 0x80, 0x02, 0x01, 0x15, 0x00, 0x00},
+		"Nested": {0x30, 0x80, 0x30, 0x80, 0x04, 0x81, 0x01, 0xAA, 0x00, 0x00,
+			0x30, 0x02, 0x05, 0x00, 0x00, 0x00},
+	}
+	consumers := map[string]func(*RawReader) ([]byte, error){
+		"ReadAll": func(r *RawReader) ([]byte, error) {
+			return io.ReadAll(r)
+		},
+		"ReadByte": func(r *RawReader) ([]byte, error) {
+			var got []byte
+			for {
+				b, err := r.ReadByte()
+				if err == io.EOF {
+					return got, nil
+				} else if err != nil {
+					return got, err
+				}
+				got = append(got, b)
+			}
+		},
+		"Discard": func(r *RawReader) ([]byte, error) {
+			for {
+				if _, err := r.Discard(1); err == io.EOF {
+					return nil, nil
+				} else if err != nil {
+					return nil, err
+				}
+			}
+		},
+	}
+	for name, data := range tests {
+		for cName, consume := range consumers {
+			t.Run(name+"/"+cName, func(t *testing.T) {
+				d := NewDecoder(bytes.NewReader(append(bytes.Clone(data), next...)))
+				_, r, err := d.ReadRawValue()
+				if err != nil {
+					t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+				}
+				got, err := consume(r)
+				if err != nil {
+					t.Fatalf("reading the value returned an unexpected error: %q", err)
+				}
+				if cName != "Discard" && !bytes.Equal(got, data) {
+					t.Errorf("value = % X, want % X", got, data)
+				}
+				h, _, err := d.ReadHeader()
+				if err != nil {
+					t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+				}
+				if want := (Header{asn1.TagInteger, false, 1}); h != want {
+					t.Errorf("d.ReadHeader() = %s, want %s", h, want)
+				}
+			})
+		}
+	}
+}
+
+func TestDecoder_ReadRawValue_Nested(t *testing.T) {
+	data := []byte{0x30, 0x80, 0x02, 0x01, 0x15, 0x04, 0x01, 0xAA, 0x00, 0x00}
+	d := NewDecoder(bytes.NewReader(data))
+	if _, _, err := d.ReadHeader(); err != nil {
+		t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+	}
+	for _, want := range []struct {
+		h    Header
+		data []byte
+	}{{Header{asn1.TagInteger, false, 1}, data[2:5]}, {Header{asn1.TagOctetString, false, 1}, data[5:8]}} {
+		h, r, err := d.ReadRawValue()
+		if err != nil {
+			t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+		}
+		if h != want.h {
+			t.Errorf("d.ReadRawValue() = %s, want %s", h, want.h)
+		}
+		if got, err := io.ReadAll(r); err != nil || !bytes.Equal(got, want.data) {
+			t.Errorf("value = % X, %v, want % X, nil", got, err, want.data)
+		}
+	}
+	if _, r, err := d.ReadRawValue(); err == nil {
+		t.Errorf("d.ReadRawValue() = %v, want error at end-of-contents", r)
+	}
+}
+
+func TestDecoder_ReadRawValue_NotReadCompletely(t *testing.T) {
+	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}))
+	_, r, err := d.ReadRawValue()
+	if err != nil {
+		t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+	}
+	if _, err = r.Discard(3); err != nil {
+		t.Fatalf("r.Discard(3) returned an unexpected error: %q", err)
+	}
+	if h, _, err := d.ReadHeader(); err == nil {
+		t.Errorf("d.ReadHeader() = %s, want error", h)
+	}
+}
+
+func TestDecoder_ReadRawValue_InvalidStructure(t *testing.T) {
+	// the nested value exceeds its parent
+	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x04, 0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE}))
+	_, r, err := d.ReadRawValue()
+	if err != nil {
+		t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+	}
+	if got, err := io.ReadAll(r); err == nil {
+		t.Errorf("io.ReadAll(r) = % X, want error", got)
+	}
+}
+
+func TestDecoder_ReadRawValue_TransientError(t *testing.T) {
+	errTransient := errors.New("transient error")
+	want := []byte{0x30, 0x80, 0x04, 0x82, 0x00, 0x01, 0xAA, 0x00, 0x00}
+	d := NewDecoder(&testDataReader{[]any{0x30, errTransient, 0x80, 0x04, 0x82, 0x00, errTransient, 0x01, 0xAA, 0x00, errTransient, 0x00}})
+	_, r, err := d.ReadRawValue()
+	if !errors.Is(err, errTransient) {
+		t.Fatalf("d.ReadRawValue() error = %v, want %v", err, errTransient)
+	}
+	if _, r, err = d.ReadRawValue(); err != nil {
+		t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+	}
+	var got []byte
+	for {
+		b, err := r.ReadByte()
+		if err == io.EOF {
+			break
+		} else if errors.Is(err, errTransient) {
+			continue
+		} else if err != nil {
+			t.Fatalf("r.ReadByte() returned an unexpected error: %q", err)
+		}
+		got = append(got, b)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("value = % X, want % X", got, want)
+	}
+}
+
+func TestRawReader_Progress(t *testing.T) {
+	tests := map[string]struct {
+		data       []byte
+		indefinite bool
+	}{
+		"Primitive":            {[]byte{0x04, 0x02, 0xAA, 0xBB}, false},
+		"EmptyPrimitive":       {[]byte{0x04, 0x00}, false},
+		"LengthLeadingZeros":   {[]byte{0x04, 0x83, 0x00, 0x00, 0x02, 0xAA, 0xBB}, false},
+		"IndefiniteInDefinite": {[]byte{0x30, 0x07, 0x30, 0x80, 0x04, 0x01, 0xAA, 0x00, 0x00}, false},
+		"Indefinite":           {[]byte{0x30, 0x80, 0x30, 0x02, 0x05, 0x00, 0x00, 0x00}, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			// a value after the value under test
+			d := NewDecoder(bytes.NewReader(append(bytes.Clone(tc.data), 0x02, 0x01, 0x15)))
+			_, r, err := d.ReadRawValue()
+			if err != nil {
+				t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
+			}
+			for i := 0; ; i++ {
+				want := len(tc.data) - i
+				if tc.indefinite {
+					want = LengthIndefinite
+				}
+				if got := r.Len(); got != want {
+					t.Errorf("r.Len() after %d bytes = %d, want %d", i, got, want)
+				}
+				if got := d.InputOffset(); got != int64(i) {
+					t.Errorf("d.InputOffset() after %d bytes = %d, want %d", i, got, i)
+				}
+				if _, err = r.ReadByte(); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatalf("r.ReadByte() returned an unexpected error: %q", err)
+				}
+			}
 		})
 	}
 }

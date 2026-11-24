@@ -17,11 +17,6 @@ import (
 // reader returns [io.EOF] before the value has been read completely,
 // [io.ErrUnexpectedEOF] is returned.
 //
-// A ValueReader is only valid until the next call to [Decoder.ReadHeader]. All
-// bytes of the value must be read or discarded before the next call to
-// [Decoder.ReadHeader] or [Decoder.PeekHeader]. The ValueReader must not be
-// used after that call.
-//
 // Errors from the underlying reader may be wrapped before being returned.
 type ValueReader struct {
 	d *Decoder
@@ -112,6 +107,132 @@ func (v *ValueReader) Discard(n int) (discarded int, err error) {
 
 //endregion
 
+//region RawReader
+
+// RawReader reads the encoding of one complete data value: the header, the
+// contents and, for constructed values, the encodings of all nested values
+// including end-of-contents markers. The bytes are identical to the input. At
+// the end of the data value, RawReader returns [io.EOF].
+//
+// RawReader validates the TLV structure of the data value while it reads. It
+// does not validate the contents of primitive values.
+//
+// Errors from the underlying reader may be wrapped before being returned.
+type RawReader struct {
+	d     *Decoder
+	depth int    // stack depth of d before the data value
+	hdr   []byte // unread header bytes, refers to d.peekBuf
+	end   int64  // input offset after the data value, or -1 for indefinite length
+}
+
+// Len returns the number of bytes in the unread portion of the data value. If
+// the data value uses the indefinite-length format, Len returns
+// [LengthIndefinite].
+func (r *RawReader) Len() int {
+	if r.end < 0 {
+		return LengthIndefinite
+	}
+	return int(r.end - r.d.InputOffset())
+}
+
+// isValid indicates whether r belongs to the current data value of its
+// decoder.
+func (r *RawReader) isValid() bool {
+	return r.d != nil
+}
+
+// done indicates whether all bytes of the data value have been read.
+func (r *RawReader) done() bool {
+	if len(r.hdr) > 0 {
+		return false
+	}
+	depth := r.d.StackDepth()
+	// A constructed data value ends with its end-of-contents. The decoder
+	// advances past a primitive data value only in the next peekHeader call.
+	return depth == r.depth ||
+		depth == r.depth+1 && !r.d.curr.header.Constructed && r.d.val.Len() == 0
+}
+
+// next makes sure that r has unread header bytes or that r.d.val has unread
+// content bytes. At the end of the data value, next returns io.EOF.
+func (r *RawReader) next() error {
+	for len(r.hdr) == 0 && (!r.d.val.isValid() || r.d.val.Len() == 0) {
+		if r.done() {
+			return io.EOF
+		}
+		h, err := r.d.peekHeader()
+		if err != nil {
+			return err
+		}
+		r.hdr = r.d.peekBuf[:r.d.peekLen]
+		r.d.consumeHeader(h)
+	}
+	return nil
+}
+
+// Read implements [io.Reader].
+func (r *RawReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := r.next(); err != nil {
+		return 0, err
+	}
+	if len(r.hdr) > 0 {
+		n := copy(p, r.hdr)
+		r.hdr = r.hdr[n:]
+		return n, nil
+	}
+	n, err := r.d.val.Read(p)
+	if err == io.EOF {
+		// end of a primitive value, not of the encoding
+		err = nil
+	}
+	return n, err
+}
+
+// ReadByte implements [io.ByteReader].
+func (r *RawReader) ReadByte() (byte, error) {
+	if err := r.next(); err != nil {
+		return 0, err
+	}
+	if len(r.hdr) > 0 {
+		b := r.hdr[0]
+		r.hdr = r.hdr[1:]
+		return b, nil
+	}
+	return r.d.val.ReadByte()
+}
+
+// Discard discards up to n bytes from r. It returns the number of bytes
+// discarded. An error is returned iff discarded < n. If r reaches the end of
+// the data value, the error is [io.EOF].
+func (r *RawReader) Discard(n int) (discarded int, err error) {
+	if n < 0 {
+		return 0, errors.New("tlv: negative count")
+	}
+	for discarded < n {
+		if err = r.next(); err != nil {
+			return discarded, err
+		}
+		var m int
+		if len(r.hdr) > 0 {
+			m = min(n-discarded, len(r.hdr))
+			r.hdr = r.hdr[m:]
+		} else if m, err = r.d.val.Discard(n - discarded); err == io.EOF {
+			// end of a primitive value, not of the encoding
+			err = nil
+		}
+		discarded += m
+		if err != nil {
+			return discarded, err
+		}
+	}
+	return discarded, nil
+}
+
+//endregion
+
 //region Decoder
 
 // Decoder is a streaming decoder for the TLV format used by ASN.1 encoding
@@ -129,26 +250,23 @@ type Decoder struct {
 	}
 	buf bufferedReader // internal buffering
 	val ValueReader    // reused, saves allocations
+	raw RawReader      // reused, saves allocations
 
 	// peekBuf stores the bytes read during the last ReadHeader operation so we can
-	// recover from transient I/O errors. The maximum number of bytes for a valid
-	// header is:
+	// recover from transient I/O errors. These bytes are relative to state.offset.
+	// The maximum number of bytes for a valid header is:
 	//   - 1 identifier byte
 	//   - 2 bytes for the long-form tag (more would be too large or not minimally encoded)
 	//   - 1 byte for the number of length bytes
-	//   - up to 8 length bytes (more would overflow an int)
+	//   - up to 127 length bytes (leading zeros included)
 	// We add 2 extra bytes for "integer too large" bytes and for padding.
 	//
-	// peekAt indicates the next read/write position in peekBuf and peekLen the
-	// number of valid bytes in peekBuf. peekBytes is the number of bytes read
-	// during the last ReadHeader call. This is equal to peekLen unless the length
-	// bytes have leading zeros, in which case the leading zeros will not be added
-	// to peekBuf or peekLen.
+	// peekAt indicates the next read position in peekBuf and peekLen the number
+	// of valid bytes in peekBuf.
 
-	peekBuf   [14]byte
-	peekAt    int8
-	peekLen   int8
-	peekBytes int // relative to state.offset
+	peekBuf [133]byte
+	peekAt  int
+	peekLen int
 }
 
 // NewDecoder creates a new Decoder reading from r. If r does not implement
@@ -181,8 +299,8 @@ func (d *Decoder) Reset(r io.Reader) {
 		d.br = &d.buf
 	}
 	d.val.d = nil
+	d.raw.d = nil
 
-	d.peekBytes = 0
 	d.peekAt = 0
 	d.peekLen = 0
 }
@@ -195,9 +313,10 @@ func (d *Decoder) Reset(r io.Reader) {
 //
 // The second return value is non-nil iff the decoded Header indicates the use
 // of the primitive encoding. The [ValueReader] reads the contents of the
-// primitive TLV. All bytes of the value must be read or discarded before the
-// next call of [Decoder.ReadHeader] or [Decoder.PeekHeader], see [ValueReader]
-// for details.
+// primitive TLV. It is only valid until the next call to [Decoder.ReadHeader]
+// or [Decoder.ReadRawValue]. All bytes of the value must be read or discarded
+// before the next call to [Decoder.ReadHeader], [Decoder.ReadRawValue] or
+// [Decoder.PeekHeader].
 //
 // ReadHeader can be used in presence of transient errors. If the underlying
 // reader returns an error during the read operation, ReadHeader will return
@@ -208,15 +327,46 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 	if err != nil {
 		return h, nil, err
 	}
-	// successful parse, consume the header
+	return h, d.consumeHeader(h), nil
+}
 
+// ReadRawValue reads the next data value from the input. It returns the header
+// of the data value and a [RawReader] that reads the encoding of the data
+// value. If the next header is an end-of-contents marker, ReadRawValue returns
+// an error.
+//
+// The RawReader is only valid until the next call to [Decoder.ReadHeader] or
+// [Decoder.ReadRawValue]. All bytes of the data value must be read or
+// discarded before the next call to [Decoder.ReadHeader],
+// [Decoder.ReadRawValue] or [Decoder.PeekHeader].
+//
+// Errors are returned in the same way as by [Decoder.ReadHeader]. If an error
+// occurs, you can retry ReadRawValue.
+func (d *Decoder) ReadRawValue() (Header, *RawReader, error) {
+	h, err := d.PeekHeader()
+	if err != nil {
+		return h, nil, err
+	}
 	if h.Tag == TagEndOfContents {
-		d.state.pop(d.peekBytes)
+		return h, nil, errors.New("tlv: unexpected end-of-contents")
+	}
+	d.raw = RawReader{d: d, depth: d.StackDepth(), hdr: d.peekBuf[:d.peekLen], end: LengthIndefinite}
+	if h.Length != LengthIndefinite {
+		d.raw.end = d.offset + int64(d.peekLen) + int64(h.Length)
+	}
+	d.consumeHeader(h)
+	return h, &d.raw, nil
+}
+
+// consumeHeader advances d past the header h that was returned by the last
+// call to peekHeader. It returns the ValueReader for a primitive value.
+func (d *Decoder) consumeHeader(h Header) *ValueReader {
+	if h.Tag == TagEndOfContents {
+		d.state.pop(d.peekLen)
 	} else {
-		d.state.push(h, d.peekBytes)
+		d.state.push(h, d.peekLen)
 	}
 	d.peekLen = 0
-	d.peekBytes = 0
 
 	// adjust buffering
 	switch d.StackDepth() {
@@ -226,10 +376,10 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 		d.buf.SetLimit(0)
 	}
 	if d.curr.header.Constructed || h.Tag == TagEndOfContents {
-		return h, nil, nil
+		return nil
 	}
 	d.val = ValueReader{d, d.curr.remaining()}
-	return h, &d.val, nil
+	return &d.val
 }
 
 // PeekHeader reads the next TLV header from the input without advancing d. You
@@ -241,6 +391,17 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 // definite-length data values) and transient errors from the underlying reader
 // can be retried.
 func (d *Decoder) PeekHeader() (Header, error) {
+	if d.raw.isValid() {
+		if !d.raw.done() {
+			return Header{}, errors.New("tlv: value not read completely")
+		}
+		d.raw.d = nil
+	}
+	return d.peekHeader()
+}
+
+// peekHeader implements [Decoder.PeekHeader] without the checks for d.raw.
+func (d *Decoder) peekHeader() (Header, error) {
 	if d.val.isValid() {
 		if d.val.Len() > 0 && d.curr.header.Constructed {
 			// we have begun discarding the current value. We cannot read a TLV here
@@ -259,7 +420,7 @@ func (d *Decoder) PeekHeader() (Header, error) {
 		sErr := &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
 		//goland:noinspection GoDirectComparisonOfErrors
 		if err == io.ErrUnexpectedEOF {
-			sErr.ByteOffset += int64(d.peekBytes)
+			sErr.ByteOffset += int64(d.peekLen)
 		}
 		return h, sErr
 	}
@@ -291,7 +452,7 @@ func (d *Decoder) readHeader() (Header, error) {
 		err = errInvalidEOC
 	} else if !h.Constructed && h.Length == LengthIndefinite {
 		err = errors.New("indefinite-length primitive data value")
-	} else if h.Length != LengthIndefinite && uint(d.peekBytes+h.Length) > uint(d.curr.remaining()) {
+	} else if h.Length != LengthIndefinite && uint(d.peekLen+h.Length) > uint(d.curr.remaining()) {
 		// uint conversion takes care of indefinite length
 		err = errors.New("data value exceeds parent")
 	}
@@ -345,13 +506,6 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 				return h, errors.New("length too large")
 			}
 			h.Length = h.Length<<8 | int(b)
-
-			if h.Length == 0 {
-				// an actual read (no from d.peekBuf) returned a leading zero
-				// we do not store those in d.peekBuf
-				d.peekAt--
-				d.peekLen--
-			}
 		}
 		if h == (Header{}) {
 			return h, errInvalidEOC
@@ -360,23 +514,21 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 	return h, nil
 }
 
-// readByte reads a single byte from the underlying reader of d. If d.peekLen is
-// positive, reads are made from d.peekBuf first. If d.peekLen is negative, no
-// data is read at all and an error is returned.
+// readByte reads a single byte from the underlying reader of d. If d.peekBuf
+// has unread bytes, reads are made from d.peekBuf first.
 //
 // Reads from the underlying reader are stored in d.peekBuf to enable the retry
 // mechanism for transient errors.
 func (d *Decoder) readByte() (b byte, err error) {
-	if d.curr.remaining() == d.peekBytes {
+	if d.curr.remaining() == d.peekLen {
 		return 0, errTruncated
 	}
 
 	if d.peekAt < d.peekLen {
 		b = d.peekBuf[d.peekAt]
 	} else if b, err = d.br.ReadByte(); err == nil {
-		d.peekBuf[d.peekAt] = b
+		d.peekBuf[d.peekLen] = b
 		d.peekLen++
-		d.peekBytes++
 	} else if err != io.EOF {
 		return 0, &ioError{"read", err}
 	} else {
@@ -409,7 +561,7 @@ func (d *Decoder) discard() (err error) {
 	}
 	if !d.val.isValid() {
 		// pretend the current TLV uses primitive encoding to discard it
-		d.val = ValueReader{d, d.curr.remaining() - d.peekBytes}
+		d.val = ValueReader{d, d.curr.remaining() - d.peekLen}
 	}
 
 	if _, err = d.val.Discard(d.val.Len()); err != nil {
@@ -430,9 +582,8 @@ func (d *Decoder) valueDone() {
 	// We have read or discarded the entire data value.
 	// The next byte is the start of another TLV.
 	//
-	// d.peekBytes might be non-zero when discarding a constructed value
-	d.state.pop(d.curr.remaining() + d.peekBytes)
-	d.peekBytes = 0
+	// d.peekLen might be non-zero when discarding a constructed value
+	d.state.pop(d.curr.remaining() + d.peekLen)
 	d.peekLen = 0
 }
 
@@ -472,13 +623,20 @@ func (d *Decoder) DataValueOffset() int64 {
 //     current value.
 //   - If the current TLV uses the constructed encoding, it gives the location of
 //     the first byte of the next TLV header in the input.
+//   - If a [RawReader] is being read, it gives the location of the next byte
+//     that the RawReader returns.
 func (d *Decoder) InputOffset() int64 {
+	offset := d.offset
 	if d.val.isValid() {
 		// this never happens if d.curr.length is indefinite
-		// d.peekBytes can be non-zero when discarding a constructed element
-		return d.offset + int64(d.curr.length-d.val.Len()) + int64(d.peekBytes)
+		// d.peekLen can be non-zero when discarding a constructed element
+		offset += int64(d.curr.length-d.val.Len()) + int64(d.peekLen)
 	}
-	return d.offset
+	if d.raw.isValid() {
+		// d has consumed header bytes that d.raw has not returned yet
+		offset -= int64(len(d.raw.hdr))
+	}
+	return offset
 }
 
 // StackDepth returns the number of nested constructed TLVs of the current

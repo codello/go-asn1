@@ -16,10 +16,6 @@ import (
 // restricted to write at most the number of bytes indicated by the length of
 // the value.
 //
-// All bytes of the value must be written before the next call to
-// [Encoder.WriteHeader]. A ValueWriter is only valid until that call. The
-// ValueWriter must not be used after that call.
-//
 // When all bytes of a top-level value have been written, the [Encoder] writes
 // its buffered data to the underlying writer. If this fails, the error is
 // returned by the write operation. Use [Encoder.Flush] to try again.
@@ -167,7 +163,7 @@ func (e *Encoder) Reset(w io.Writer) {
 // If h indicates the use of the primitive encoding, WriteHeader returns a
 // [ValueWriter] that can be used to write the contents of the value. Before the
 // next call to WriteHeader, the full value (as indicated by h.Length) must be
-// written, see [ValueWriter] for details.
+// written. The ValueWriter is only valid until that call.
 //
 // WriteHeader can be used in presence of transient errors. If the underlying
 // writer returns an error during the write operation, WriteHeader will return
