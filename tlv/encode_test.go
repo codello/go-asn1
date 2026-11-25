@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/tlvinternal"
 )
 
 type testErrorWriter struct {
@@ -294,4 +295,83 @@ func TestValueWriter_Header(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestEncoder_ExpectHeader(t *testing.T) {
+	expect := func(e *Encoder, h Header) {
+		tlvinternal.ExpectHeader(e, h.Tag, h.Constructed, h.Length)
+	}
+	want := Header{asn1.TagSequence, true, 3}
+
+	t.Run("Match", func(t *testing.T) {
+		e := NewEncoder(io.Discard)
+		expect(e, want)
+		if _, err := e.WriteHeader(want); err != nil {
+			t.Fatalf("e.WriteHeader(%v) returned an unexpected error: %q", want, err)
+		}
+		// The expectation applies to one header only.
+		if _, err := e.WriteHeader(Header{asn1.TagInteger, false, 1}); err != nil {
+			t.Errorf("e.WriteHeader() after expected header returned an unexpected error: %q", err)
+		}
+	})
+
+	for name, h := range map[string]Header{
+		"Tag":           {asn1.TagSet, true, 3},
+		"Constructed":   {asn1.TagSequence, false, 3},
+		"Length":        {asn1.TagSequence, true, 4},
+		"EndOfContents": {},
+	} {
+		t.Run("Mismatch"+name, func(t *testing.T) {
+			var got bytes.Buffer
+			e := NewEncoder(&got)
+			expect(e, want)
+			if _, err := e.WriteHeader(h); err == nil {
+				t.Fatalf("e.WriteHeader(%v) with expected header %v returned no error", h, want)
+			}
+			if got.Len() != 0 || e.OutputOffset() != 0 {
+				t.Errorf("e.WriteHeader(%v) wrote %# x, offset %d, want no output", h, got.Bytes(), e.OutputOffset())
+			}
+			if _, err := e.WriteHeader(want); err != nil {
+				t.Errorf("e.WriteHeader(%v) after mismatch returned an unexpected error: %q", want, err)
+			}
+		})
+	}
+
+	t.Run("Removed", func(t *testing.T) {
+		e := NewEncoder(io.Discard)
+		expect(e, want)
+		expect(e, Header{})
+		if _, err := e.WriteHeader(Header{asn1.TagInteger, false, 1}); err != nil {
+			t.Errorf("e.WriteHeader() after removed expectation returned an unexpected error: %q", err)
+		}
+	})
+
+	t.Run("Reset", func(t *testing.T) {
+		e := NewEncoder(io.Discard)
+		expect(e, want)
+		e.Reset(io.Discard)
+		if _, err := e.WriteHeader(Header{asn1.TagInteger, false, 1}); err != nil {
+			t.Errorf("e.WriteHeader() after Reset returned an unexpected error: %q", err)
+		}
+	})
+
+	t.Run("TransientError", func(t *testing.T) {
+		var got bytes.Buffer
+		e := NewEncoder(&testErrorWriter{wr: &got, err: transientError(0)})
+		expect(e, want)
+		var tErr transientError
+		if _, err := e.WriteHeader(want); !errors.As(err, &tErr) {
+			t.Fatalf("e.WriteHeader(%v) error = %v, want transient error", want, err)
+		}
+		// The expectation stays until the header is written.
+		if _, err := e.WriteHeader(Header{asn1.TagInteger, false, 1}); err == nil {
+			t.Errorf("e.WriteHeader() with other header after transient error returned no error")
+		}
+		if _, err := e.WriteHeader(want); err != nil {
+			t.Fatalf("e.WriteHeader(%v) retry returned an unexpected error: %q", want, err)
+		}
+		if w := []byte{0x30, 0x03}; !bytes.Equal(got.Bytes(), w) {
+			t.Errorf("output = %# x, want %# x", got.Bytes(), w)
+		}
+	})
 }

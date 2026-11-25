@@ -5,6 +5,8 @@ import (
 	"io"
 	"math/bits"
 
+	"codello.dev/asn1"
+	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -85,6 +87,12 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 
 //region Encoder
 
+func init() {
+	tlvinternal.ExpectHeader = func(e any, tag asn1.Tag, constructed bool, length int) {
+		e.(*Encoder).expect = Header{tag, constructed, length}
+	}
+}
+
 // Encoder is a streaming encoder for the TLV format used by ASN.1 encoding
 // rules such as BER, DER or CER. It is used to write a stream of top-level
 // tag-length-value (TLV) constructs.
@@ -118,6 +126,10 @@ type Encoder struct {
 	peekBuf    [12]byte
 	peekAt     int8
 	peekLen    int8
+
+	// expect is the required header of the next data value, if not zero (see
+	// tlvinternal.ExpectHeader).
+	expect Header
 }
 
 // NewEncoder creates a new [Encoder] writing to w. If w does not implement
@@ -150,6 +162,7 @@ func (e *Encoder) Reset(w io.Writer) {
 	e.val.e = nil
 
 	e.peekLen = 0
+	e.expect = Header{}
 }
 
 // WriteHeader writes the next TLV header to the output. At the end of
@@ -171,6 +184,9 @@ func (e *Encoder) Reset(w io.Writer) {
 func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if err := e.finishPrimitive(); err != nil {
 		return nil, err
+	}
+	if e.expect != (Header{}) && h != e.expect {
+		return nil, errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
 	}
 	err := e.writeHeader(h)
 	if err == nil && e.StackDepth() == 0 && !h.Constructed && h.Length == 0 {
@@ -196,6 +212,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	// successfully written, invalidate peek
 	e.peekLen = 0
 	e.peekAt = 0
+	e.expect = Header{}
 
 	// when using buffering we prefer to write complete headers/values
 	e.buf.Flushable()

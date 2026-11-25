@@ -7,8 +7,17 @@
 // initialization.
 package tlvinternal
 
+import "codello.dev/asn1"
+
 // FinishPrimitive advances d, a *tlv.Decoder, past its current primitive data
 // value, if all of its bytes have been read. Otherwise, FinishPrimitive returns
 // an error. If the current data value is not primitive, FinishPrimitive has no
 // effect. FinishPrimitive does not read from the input.
 var FinishPrimitive func(d any) error
+
+// ExpectHeader sets the expected header of the next data value that e, a
+// *tlv.Encoder, writes. If the next header written by e is different, e returns
+// an error and does not write the header. The expectation is removed when e
+// writes the header. If the arguments are zero values, ExpectHeader removes the
+// expectation.
+var ExpectHeader func(e any, tag asn1.Tag, constructed bool, length int)
