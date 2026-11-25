@@ -92,7 +92,7 @@ func main() {
 
 	// decode from an io.Reader
 	var r io.Reader
-	err = ber.NewDecoder(r).Decode(&val)
+	err = ber.UnmarshalRead(r, &val)
 
 	// encode to a byte slice
 	data, err = ber.Marshal(val)

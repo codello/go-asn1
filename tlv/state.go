@@ -16,6 +16,10 @@ type stateEntry struct {
 	// length indicated by the header, but may be less if a surrounding TLV is more
 	// restrictive. length is [LengthIndefinite] if no restriction is known.
 	length int
+
+	// count is the number of data values that have been started within the
+	// value of the TLV.
+	count int
 }
 
 // remaining returns the remaining number of bytes within the value, or
@@ -63,6 +67,7 @@ func (s *state) root() bool {
 // octets in bytes.
 func (s *state) push(h Header, size int) {
 	s.curr.offset += size
+	s.curr.count++
 	s.stack = append(s.stack, s.curr)
 	s.curr = stateEntry{
 		header: h,

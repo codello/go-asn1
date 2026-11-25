@@ -21,6 +21,32 @@ func TestCodec_Explicit(t *testing.T) {
 	}, nil, nil)
 }
 
+func TestCodec_OptionalExplicit(t *testing.T) {
+	type optionalTest struct {
+		A int  `asn1:"optional,explicit,tag:0"`
+		B *int `asn1:"optional,explicit,tag:1"`
+		C int
+		D int `asn1:"optional,explicit,tag:2"`
+	}
+	two := 2
+	testCodec(t, nil, nil, map[string]testCase[optionalTest]{
+		"AllPresent": {val: optionalTest{1, &two, 3, 4}, data: []byte{0x30, 0x12,
+			0xA0, 0x03, 0x02, 0x01, 0x01,
+			0xA1, 0x03, 0x02, 0x01, 0x02,
+			0x02, 0x01, 0x03,
+			0xA2, 0x03, 0x02, 0x01, 0x04}},
+		"FirstAbsent": {val: optionalTest{0, &two, 3, 0}, data: []byte{0x30, 0x08,
+			0xA1, 0x03, 0x02, 0x01, 0x02,
+			0x02, 0x01, 0x03}},
+		"AllAbsent": {val: optionalTest{C: 3}, data: []byte{0x30, 0x03,
+			0x02, 0x01, 0x03}},
+		// the EXPLICIT tag matches, but the inner value does not fit the field
+		"InnerMismatch": {data: []byte{0x30, 0x08,
+			0xA0, 0x03, 0x01, 0x01, 0xFF,
+			0x02, 0x01, 0x03}, wantErr: &StructuralError{}},
+	})
+}
+
 func TestCodec_TagOverride(t *testing.T) {
 	type universalTest struct {
 		A string `asn1:"universal,tag:18"`

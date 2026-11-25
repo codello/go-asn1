@@ -58,21 +58,21 @@ type UnsupportedTypeError struct {
 
 func (e *UnsupportedTypeError) Error() string {
 	if e.msg != "" {
-		return e.msg
+		return "ber: " + e.msg
 	}
 	if e.Type == nil {
-		return "cannot encode or marshal nil value"
+		return "ber: cannot encode or marshal nil value"
 	}
 	if e.Type.Kind() == reflect.Pointer {
-		return "cannot encode nil pointer of type: " + e.Type.String()
+		return "ber: cannot encode nil pointer of type: " + e.Type.String()
 	} else if e.Type.Kind() == reflect.Interface {
-		return "cannot encode nil interface of type: " + e.Type.String()
+		return "ber: cannot encode nil interface of type: " + e.Type.String()
 	}
-	return "cannot encode value of type " + e.Type.String() + ": unsupported Go type"
+	return "ber: cannot encode value of type " + e.Type.String() + ": unsupported Go type"
 }
 
 // EncodeError indicates that a value failed validation during encoding. Errors
-// returned from a [BerDecoder] are wrapped in an EncodeError before they are
+// returned from a [BerEncoder] are wrapped in an EncodeError before they are
 // returned from the [Encoder].
 type EncodeError struct {
 	Value reflect.Value
@@ -81,7 +81,7 @@ type EncodeError struct {
 
 func (e *EncodeError) Error() string {
 	var s strings.Builder
-	s.WriteString("encode error")
+	s.WriteString("ber: encode error")
 	if e.Value.IsValid() {
 		s.WriteString(" for ")
 		s.WriteString(e.Value.Type().String())
@@ -182,7 +182,7 @@ func (s *Sequence) AppendWithParams(val any, params string) error {
 }
 
 // append adds a data value to the end of the sequence. The value is converted
-// into a [BerDecoder]. If the conversion fails, an [UnsupportedTypeError] is
+// into a [BerEncoder]. If the conversion fails, an [UnsupportedTypeError] is
 // returned. In particular if the type of v is supported, no error will be
 // returned. Validation is deferred to the BerEncode method.
 func (s *Sequence) append(v reflect.Value, params internal.FieldParameters) error {

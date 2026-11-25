@@ -37,6 +37,14 @@ func (w *ValueWriter) Len() int {
 	return w.n
 }
 
+// Header returns the header of the data value that w writes.
+func (w *ValueWriter) Header() Header {
+	if !w.isValid() {
+		panic("tlv: ValueWriter used after the Encoder has advanced")
+	}
+	return w.e.curr.header
+}
+
 // WriteByte implements [io.ByteWriter].
 func (w *ValueWriter) WriteByte(b byte) error {
 	if w.Len() == 0 {
@@ -174,11 +182,8 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if e.yield != nil {
 		e.yield(h, nil)
 	}
-	if e.val.isValid() {
-		if e.val.Len() > 0 {
-			return nil, errors.New("tlv: value not written completely")
-		}
-		e.valueDone()
+	if err := e.finishPrimitive(); err != nil {
+		return nil, err
 	}
 	err := e.writeHeader(h)
 	if err == nil && e.StackDepth() == 0 && !h.Constructed && h.Length == 0 {
@@ -327,16 +332,19 @@ func (e *Encoder) writeHeaderBytes() error {
 	return err
 }
 
-// valueDone advances e past a data value that has been written completely.
-func (e *Encoder) valueDone() {
-	if e.val.Len() != 0 {
-		panic("BUG: value is not completely written")
+// finishPrimitive advances e past the current primitive data value, if all of
+// its bytes have been written. Otherwise, an error is returned. finishPrimitive
+// does not write to the output.
+func (e *Encoder) finishPrimitive() error {
+	if e.val.isValid() {
+		if e.val.Len() > 0 {
+			return errors.New("tlv: value not written completely")
+		}
+		e.val.e = nil
+		// The next write is another TLV header.
+		e.state.pop(e.curr.remaining())
 	}
-	e.val.e = nil
-
-	// We have written the entire data value.
-	// Next another TLV header must follow.
-	e.state.pop(e.curr.remaining())
+	return nil
 }
 
 // flushTopLevel writes the buffered data of e to the underlying writer if the
@@ -387,15 +395,17 @@ func (e *Encoder) StackDepth() int { return len(e.stack) }
 
 // StackIndex returns information about the specified stack level.
 // It must be a number between 0 and [Encoder.StackDepth], inclusive.
+// StackIndex returns the header of the level and the number of data values
+// that have been written within the value of that level.
 //
 // The TLV header at level 0 represents the top level and is not written to the
 // output. The top-level TLV header is a constructed, indefinite-length data
 // value with tag 0.
-func (e *Encoder) StackIndex(i int) Header {
+func (e *Encoder) StackIndex(i int) (Header, int) {
 	if i == len(e.stack) {
-		return e.curr.header
+		return e.curr.header, e.curr.count
 	}
-	return e.stack[i].header
+	return e.stack[i].header, e.stack[i].count
 }
 
 //endregion

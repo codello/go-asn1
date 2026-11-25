@@ -316,8 +316,8 @@ func TestDecoder_Stack(t *testing.T) {
 			if d.StackDepth() != tc.depth {
 				t.Errorf("d.StackDepth() = %d, want %d", d.StackDepth(), tc.depth)
 			}
-			if d.StackIndex(d.StackDepth()) != tc.want {
-				t.Errorf("d.StackIndex(...) = %s, want %s", d.StackIndex(d.StackDepth()), tc.want)
+			if h, _ := d.StackIndex(d.StackDepth()); h != tc.want {
+				t.Errorf("d.StackIndex(...) = %s, want %s", h, tc.want)
 			}
 			if d.InputOffset() != tc.offset {
 				t.Errorf("d.InputOffset() = %d, want %d", d.InputOffset(), tc.offset)
@@ -633,5 +633,86 @@ func TestValueReader_Discard_UnexpectedEOF(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDecoder_StackIndexCount(t *testing.T) {
+	// SEQUENCE { INTEGER, SEQUENCE {}, INTEGER }, INTEGER
+	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x30, 0x00, 0x02, 0x01, 0x02, 0x00, 0x00, 0x02, 0x01, 0x03}))
+	// want holds the counts of all stack levels after each ReadHeader call.
+	want := [][]int{{1, 0}, {1, 1}, {1, 2, 0}, {1, 2}, {1, 3}, {1}, {2}}
+	for i, w := range want {
+		_, val, err := d.ReadHeader()
+		if err != nil {
+			t.Fatalf("d.ReadHeader() [%d] returned an unexpected error: %q", i, err)
+		}
+		if val != nil {
+			if _, err = val.Discard(val.Len()); err != nil {
+				t.Fatalf("val.Discard() [%d] returned an unexpected error: %q", i, err)
+			}
+		}
+		got := make([]int, d.StackDepth()+1)
+		for j := range got {
+			_, got[j] = d.StackIndex(j)
+		}
+		if val != nil {
+			// a primitive value is on the stack until the next call to ReadHeader
+			got = got[:len(got)-1]
+		}
+		if !reflect.DeepEqual(got, w) {
+			t.Errorf("counts after ReadHeader() [%d] = %v, want %v", i, got, w)
+		}
+	}
+}
+
+func TestValueReader_Header(t *testing.T) {
+	// a primitive value within a constructed value, followed by a primitive top-level value
+	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}))
+	for i := range 4 {
+		h, val, err := d.ReadHeader()
+		if err != nil {
+			t.Fatalf("d.ReadHeader() [%d] returned an unexpected error: %q", i, err)
+		}
+		if val == nil {
+			continue
+		}
+		if _, err = val.ReadByte(); err != nil {
+			t.Fatalf("val.ReadByte() [%d] returned an unexpected error: %q", i, err)
+		}
+		if got := val.Header(); got != h {
+			t.Errorf("val.Header() [%d] = %s, want %s", i, got, h)
+		}
+		if _, err = val.Discard(val.Len()); err != nil {
+			t.Fatalf("val.Discard() [%d] returned an unexpected error: %q", i, err)
+		}
+	}
+}
+
+func TestDecoder_UnexpectedEOF(t *testing.T) {
+	// If the input ends early, the error is io.ErrUnexpectedEOF and not a
+	// SyntaxError: the missing data might have been valid.
+	tests := map[string][]byte{
+		"TruncatedHeader":         {0x30},
+		"TruncatedLongFormTag":    {0x1F, 0x81},
+		"TruncatedLength":         {0x04, 0x82, 0x01},
+		"TruncatedChildHeader":    {0x30, 0x80, 0x02},
+		"MissingEndOfContents":    {0x30, 0x80, 0x02, 0x01, 0x15},
+		"TruncatedEndOfContents":  {0x30, 0x80, 0x02, 0x01, 0x15, 0x00},
+		"TruncatedDefiniteParent": {0x30, 0x06, 0x02, 0x01, 0x15},
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := NewDecoder(bytes.NewReader(data))
+			var err error
+			for err == nil {
+				var val *ValueReader
+				if _, val, err = d.ReadHeader(); err == nil && val != nil {
+					_, err = val.Discard(val.Len())
+				}
+			}
+			if err != io.ErrUnexpectedEOF {
+				t.Errorf("error = %v, want %v", err, io.ErrUnexpectedEOF)
+			}
+		})
 	}
 }

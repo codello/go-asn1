@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal"
+	"codello.dev/asn1/tlv"
 )
 
 // testCase represents an encoding or decoding test case. For encoding cases
@@ -70,6 +72,21 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 	}
 }
 
+// paramsOptions returns the options that correspond to the struct tag params.
+func paramsOptions(params string) []Option {
+	p := internal.ParseFieldParameters(params)
+	var opts []Option
+	if p.Tag != 0 && p.Explicit {
+		opts = append(opts, Explicit(p.Tag))
+	} else if p.Tag != 0 {
+		opts = append(opts, Implicit(p.Tag))
+	}
+	if p.Nullable {
+		opts = append(opts, Nullable())
+	}
+	return opts
+}
+
 // testUnmarshal unmarshalls the provided data into type T. The result is then
 // asserted against tc.val. If tc.wantErr is non-nil the unmarshalling process
 // is expected to return an error of the same type as tc.wantErr.
@@ -79,7 +96,7 @@ func testUnmarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 		t.Run(name, func(t *testing.T) {
 			t.Helper()
 			targetValue := reflect.New(reflect.TypeFor[T]())
-			err := UnmarshalWithParams(tc.data, targetValue.Interface(), tc.params)
+			err := Unmarshal(tc.data, targetValue.Interface(), paramsOptions(tc.params)...)
 			got := targetValue.Elem().Interface()
 			if tc.wantErr != nil {
 				errTarget := reflect.New(reflect.TypeOf(tc.wantErr))
@@ -281,7 +298,7 @@ func TestNullCodec(t *testing.T) {
 		"ContentBytes": {data: []byte{0x05, 0x01, 0x01}, params: "nullable", wantErr: &SyntaxError{}},
 	})
 	testCodec(t, nil, nil, map[string]testCase[*int]{"IntPointer": {data: []byte{0x05, 0x00}, val: nil, params: "nullable"}})
-	testCodec(t, nil, nil, map[string]testCase[*BerDecoder]{"InterfacePointer": {data: []byte{0x05, 0x00}, val: nil, params: "nullable"}})
+	testCodec(t, nil, nil, map[string]testCase[*Unmarshaler]{"InterfacePointer": {data: []byte{0x05, 0x00}, val: nil, params: "nullable"}})
 	testCodec(t, nil, nil, map[string]testCase[asn1.Null]{
 		"Null":        {data: []byte{0x05, 0x00}, val: asn1.Null{}},
 		"Constructed": {data: []byte{0x25, 0x00}, wantErr: &SyntaxError{}},
@@ -336,6 +353,7 @@ func TestFloatCodec(t *testing.T) {
 		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: 2.5e2},
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: 0},
+		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -356,6 +374,7 @@ func TestBigFloatCodec(t *testing.T) {
 		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: big.NewFloat(2.5e2)},
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: big.NewFloat(0)},
+		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -400,11 +419,11 @@ func TestUTF8StringCodec(t *testing.T) {
 	}, map[string]testCase[asn1.UTF8String]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x2C, 0x09,
-			0x0C, 0x02, 0x48, 0x65,
-			0x0C, 0x03, 0x6C, 0x6C, 0x6F}, val: "Hello"},
-		"InvalidConstructed": {data: []byte{0x2C, 0x06,
-			0x0C, 0x01, 0xC3,
-			0x0C, 0x01, 0x84}, wantErr: &SyntaxError{}},
+			0x04, 0x02, 0x48, 0x65,
+			0x04, 0x03, 0x6C, 0x6C, 0x6F}, val: "Hello"},
+		"ConstructedSplitCharacter": {data: []byte{0x2C, 0x06,
+			0x04, 0x01, 0xC3,
+			0x04, 0x01, 0x84}, val: "Ä"},
 		"Invalid": {data: []byte{0x0C, 0x02, 0xc3, 0x28}, wantErr: &SyntaxError{}},
 	})
 }
@@ -476,8 +495,8 @@ func TestNumericStringCodec(t *testing.T) {
 	}, map[string]testCase[asn1.NumericString]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x32, 0x0A,
-			0x12, 0x03, 0x31, 0x32, 0x33,
-			0x12, 0x03, 0x34, 0x35, 0x36}, val: "123456"},
+			0x04, 0x03, 0x31, 0x32, 0x33,
+			0x04, 0x03, 0x34, 0x35, 0x36}, val: "123456"},
 		"Invalid": {data: []byte{0x12, 0x02, 0xC2, 0x7B}, wantErr: &SyntaxError{}},
 	})
 }
@@ -497,8 +516,8 @@ func TestPrintableStringCodec(t *testing.T) {
 	}, map[string]testCase[asn1.PrintableString]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x33, 0x0F,
-			0x13, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
-			0x13, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
+			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
+			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
 		"Invalid": {data: []byte{0x13, 0x01, 0x40}, wantErr: &SyntaxError{}},
 	})
 }
@@ -519,8 +538,8 @@ func TestIA5StringCodec(t *testing.T) {
 	}, map[string]testCase[asn1.IA5String]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x36, 0x0F,
-			0x16, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
-			0x16, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
+			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
+			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
 		"Invalid": {data: []byte{0x16, 0x01, 0x85}, wantErr: &SyntaxError{}},
 	})
 }
@@ -538,8 +557,8 @@ func TestUTCTimeCodec(t *testing.T) {
 		// Unmarshal
 		"NoSeconds": {data: append([]byte{0x17, 0x0B}, []byte("9604152030Z")...), val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},
 		"Constructed": {data: []byte{0x37, 0x0F, // 9604152 + 030Z
-			0x17, 0x07, 0x39, 0x36, 0x30, 0x34, 0x31, 0x35, 0x32,
-			0x17, 0x04, 0x30, 0x33, 0x30, 0x5A}, val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},
+			0x04, 0x07, 0x39, 0x36, 0x30, 0x34, 0x31, 0x35, 0x32,
+			0x04, 0x04, 0x30, 0x33, 0x30, 0x5A}, val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},
 
 		"Invalid":          {data: append([]byte{0x17, 0x09}, []byte("96041030Z")...), wantErr: &SyntaxError{}},
 		"BeginsWithLetter": {data: append([]byte{0x17, 0x0B}, []byte("F205041030Z")...), wantErr: &SyntaxError{}},
@@ -557,8 +576,8 @@ func TestGeneralizedTimeCodec(t *testing.T) {
 		"PartialMinutes": {data: append([]byte{0x18, 0x10}, []byte("198511062106.456")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 360000000, time.Local))},
 		"PartialHours":   {data: append([]byte{0x18, 0x15}, []byte("1985110621.14159-0800")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 8, 29, 724000000, time.FixedZone("", -8*3600)))},
 		"Constructed": {data: []byte{0x38, 0x19,
-			0x18, 0x0A, 0x31, 0x39, 0x38, 0x38, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, // 19880415203000.0-0600
-			0x18, 0x0B, 0x33, 0x30, 0x30, 0x30, 0x2E, 0x30, 0x2D, 0x30, 0x36, 0x30, 0x30}, val: asn1.GeneralizedTime(time.Date(1988, 04, 15, 20, 30, 0, 0, time.FixedZone("", -6*60*60)))},
+			0x04, 0x0A, 0x31, 0x39, 0x38, 0x38, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, // 19880415203000.0-0600
+			0x04, 0x0B, 0x33, 0x30, 0x30, 0x30, 0x2E, 0x30, 0x2D, 0x30, 0x36, 0x30, 0x30}, val: asn1.GeneralizedTime(time.Date(1988, 04, 15, 20, 30, 0, 0, time.FixedZone("", -6*60*60)))},
 	})
 }
 
@@ -576,8 +595,8 @@ func TestVisibleStringCodec(t *testing.T) {
 	}, map[string]testCase[asn1.VisibleString]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x3A, 0x0C,
-			0x1A, 0x05, 0x46, 0x54, 0x41, 0x4D, 0x20,
-			0x1A, 0x03, 0x50, 0x43, 0x49}, val: "FTAM PCI"},
+			0x04, 0x05, 0x46, 0x54, 0x41, 0x4D, 0x20,
+			0x04, 0x03, 0x50, 0x43, 0x49}, val: "FTAM PCI"},
 		"NonVisible": {data: []byte{0x1A, 0x08, 0x46, 0x54, 0x41, 0x4D, 0x09, 0x50, 0x43, 0x49}, wantErr: &SyntaxError{}},
 	})
 }
@@ -592,11 +611,11 @@ func TestUniversalStringCodec(t *testing.T) {
 		"SingleRune": {val: "\U000102C8", data: []byte{0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8}},
 	}, nil, map[string]testCase[asn1.UniversalString]{
 		"Constructed": {data: []byte{0x3C, 0x0C,
-			0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8,
-			0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8}, val: "\U000102C8\U000102C8"},
-		"InvalidConstructed": {data: []byte{0x3C, 0x08,
-			0x1C, 0x02, 0x00, 0x01,
-			0x1C, 0x02, 0x02, 0xC8}, wantErr: &SyntaxError{}},
+			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8,
+			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8}, val: "\U000102C8\U000102C8"},
+		"ConstructedSplitCharacter": {data: []byte{0x3C, 0x08,
+			0x04, 0x02, 0x00, 0x01,
+			0x04, 0x02, 0x02, 0xC8}, val: asn1.UniversalString(rune(0x102C8))},
 	})
 }
 
@@ -611,11 +630,11 @@ func TestBMPStringCodec(t *testing.T) {
 	}, nil, map[string]testCase[asn1.BMPString]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x3E, 0x08,
-			0x1E, 0x02, 0x03, 0x91,
-			0x1E, 0x02, 0x03, 0x91}, val: "\u0391\u0391"},
-		"InvalidConstructed": {data: []byte{0x3E, 0x06,
-			0x1E, 0x01, 0x03,
-			0x1E, 0x01, 0x91}, wantErr: &SyntaxError{}},
+			0x04, 0x02, 0x03, 0x91,
+			0x04, 0x02, 0x03, 0x91}, val: "\u0391\u0391"},
+		"ConstructedSplitCharacter": {data: []byte{0x3E, 0x06,
+			0x04, 0x01, 0x03,
+			0x04, 0x01, 0x91}, val: asn1.BMPString(rune(0x0391))},
 	})
 }
 
@@ -720,6 +739,16 @@ func TestFlag(t *testing.T) {
 			t.Errorf("BerDecode() = %v, want %v", data.B, true)
 		}
 	})
+	t.Run("PresentConstructed", func(t *testing.T) {
+		data.B = false
+		err := Unmarshal([]byte{0x30, 0x08, 0x02, 0x01, 0x00, 0x30, 0x03, 0x02, 0x01, 0x00}, &data)
+		if err != nil {
+			t.Fatalf("BerDecode() error = %v, wantErr %v", err, nil)
+		}
+		if data.B != true {
+			t.Errorf("BerDecode() = %v, want %v", data.B, true)
+		}
+	})
 }
 
 //endregion
@@ -731,7 +760,7 @@ func TestRawValue(t *testing.T) {
 		"Primitive":   {val: &RawValue{asn1.ClassApplication | 6, false, []byte{0x01, 0x02}}, data: []byte{0x46, 0x02, 0x01, 0x02}},
 		"Constructed": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x01, 0x02}}, data: []byte{0x66, 0x03, 0x02, 0x01, 0x02}},
 	}, nil, map[string]testCase[*RawValue]{
-		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: &SyntaxError{}},
+		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: &tlv.SyntaxError{}},
 	})
 }
 

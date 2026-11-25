@@ -142,9 +142,3 @@ func TestWrite8(t *testing.T) {
 }
 
 //endregion
-
-func BenchmarkLength(b *testing.B) {
-	for b.Loop() {
-		Size(uint8(200))
-	}
-}

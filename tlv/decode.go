@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -32,6 +33,14 @@ func (v *ValueReader) isValid() bool {
 // Len returns the number of bytes in the unread portion of the value.
 func (v *ValueReader) Len() int {
 	return v.n
+}
+
+// Header returns the header of the data value that v reads.
+func (v *ValueReader) Header() Header {
+	if !v.isValid() {
+		panic("tlv: ValueReader used after the Decoder has advanced")
+	}
+	return v.d.curr.header
 }
 
 // Read implements [io.Reader].
@@ -235,6 +244,10 @@ func (r *RawReader) Discard(n int) (discarded int, err error) {
 
 //region Decoder
 
+func init() {
+	tlvinternal.FinishPrimitive = func(d any) error { return d.(*Decoder).finishPrimitive() }
+}
+
 // Decoder is a streaming decoder for the TLV format used by ASN.1 encoding
 // rules such as BER, DER or CER. It is used to read a stream of top-level
 // tag-length-value (TLV) constructs.
@@ -402,29 +415,38 @@ func (d *Decoder) PeekHeader() (Header, error) {
 
 // peekHeader implements [Decoder.PeekHeader] without the checks for d.raw.
 func (d *Decoder) peekHeader() (Header, error) {
-	if d.val.isValid() {
-		if d.val.Len() > 0 && d.curr.header.Constructed {
-			// we have begun discarding the current value. We cannot read a TLV here
-			return Header{}, errors.New("tlv: invalid state")
-		} else if d.val.Len() > 0 {
-			return Header{}, errors.New("tlv: value not read completely")
-		}
-		d.valueDone()
+	if err := d.finishPrimitive(); err != nil {
+		return Header{}, err
 	}
 	d.peekAt = 0
 	h, err := d.readHeader()
 	if err != nil {
-		if _, ok := err.(*ioError); err == io.EOF || ok {
+		if _, ok := err.(*ioError); err == io.EOF || err == io.ErrUnexpectedEOF || ok {
 			return h, err
 		}
-		sErr := &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
-		//goland:noinspection GoDirectComparisonOfErrors
-		if err == io.ErrUnexpectedEOF {
-			sErr.ByteOffset += int64(d.peekLen)
-		}
-		return h, sErr
+		return h, &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
 	}
 	return h, nil
+}
+
+// finishPrimitive advances d past the current primitive data value, if all of
+// its bytes have been read. Otherwise, an error is returned. finishPrimitive
+// does not read from the input.
+func (d *Decoder) finishPrimitive() error {
+	if d.val.isValid() {
+		if d.val.Len() > 0 && d.curr.header.Constructed {
+			// we have begun discarding the current value. We cannot read a TLV here
+			return errors.New("tlv: invalid state")
+		} else if d.val.Len() > 0 {
+			return errors.New("tlv: value not read completely")
+		}
+		d.val.d = nil
+		// The next byte is the start of another TLV. d.peekLen might be non-zero
+		// when discarding a constructed value.
+		d.state.pop(d.curr.remaining() + d.peekLen)
+		d.peekLen = 0
+	}
+	return nil
 }
 
 // readHeader decodes a TLV header from d. If decoding fails or an invalid TLV
@@ -567,24 +589,7 @@ func (d *Decoder) discard() (err error) {
 	if _, err = d.val.Discard(d.val.Len()); err != nil {
 		return noEOF(err)
 	}
-	d.valueDone()
-	return nil
-}
-
-// valueDone advances d past a data value that has been read or discarded
-// completely.
-func (d *Decoder) valueDone() {
-	if d.val.Len() != 0 {
-		panic("BUG: value is not completely read")
-	}
-	d.val.d = nil
-
-	// We have read or discarded the entire data value.
-	// The next byte is the start of another TLV.
-	//
-	// d.peekLen might be non-zero when discarding a constructed value
-	d.state.pop(d.curr.remaining() + d.peekLen)
-	d.peekLen = 0
+	return d.finishPrimitive()
 }
 
 // Skip discards the remainder of the current data value. If it uses the primitive
@@ -646,17 +651,18 @@ func (d *Decoder) InputOffset() int64 {
 // (virtual) top-level TLV.
 func (d *Decoder) StackDepth() int { return len(d.stack) }
 
-// StackIndex returns information about the specified stack level. It must be a
-// number between 0 and [Decoder.StackDepth], inclusive.
+// StackIndex returns the header of the level and the number of data values that
+// have been read within the value of that level. It must be a number between 0
+// and [Decoder.StackDepth], inclusive.
 //
 // The TLV header at level 0 represents the top level and is not present in the
 // input data. The top-level TLV header is a constructed, indefinite-length
 // data value with tag 0.
-func (d *Decoder) StackIndex(i int) Header {
+func (d *Decoder) StackIndex(i int) (Header, int) {
 	if i == len(d.stack) {
-		return d.curr.header
+		return d.curr.header, d.curr.count
 	}
-	return d.stack[i].header
+	return d.stack[i].header, d.stack[i].count
 }
 
 //endregion

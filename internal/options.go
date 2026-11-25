@@ -1,0 +1,47 @@
+// Copyright 2025 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package internal
+
+import "codello.dev/asn1"
+
+// Option is the common type of the options of the encoding packages. An Option
+// is a value type, so that passing options does not allocate. The zero Option
+// has no effect.
+type Option struct {
+	kind optionKind
+	tag  asn1.Tag
+}
+
+type optionKind uint8
+
+const (
+	_ optionKind = iota
+	implicitOption
+	explicitOption
+	nullableOption
+)
+
+// ImplicitOption returns an Option that sets an IMPLICIT tag.
+func ImplicitOption(tag asn1.Tag) Option { return Option{implicitOption, tag} }
+
+// ExplicitOption returns an Option that sets an EXPLICIT tag.
+func ExplicitOption(tag asn1.Tag) Option { return Option{explicitOption, tag} }
+
+// NullableOption returns an Option that allows NULL values.
+func NullableOption() Option { return Option{kind: nullableOption} }
+
+// Apply applies opts to p in order. A later option overrides an earlier one.
+func (p *FieldParameters) Apply(opts []Option) {
+	for _, o := range opts {
+		switch o.kind {
+		case implicitOption:
+			p.Tag, p.Explicit = o.tag, false
+		case explicitOption:
+			p.Tag, p.Explicit = o.tag, true
+		case nullableOption:
+			p.Nullable = true
+		}
+	}
+}

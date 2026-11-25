@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"testing"
 
 	"codello.dev/asn1"
@@ -338,5 +339,66 @@ func TestEncoder_Flush(t *testing.T) {
 	}
 	if want := []byte{0x02, 0x01, 0x15}; !bytes.Equal(got.Bytes(), want) {
 		t.Errorf("output = %# x, want %# x", got.Bytes(), want)
+	}
+}
+
+func TestEncoder_StackIndexCount(t *testing.T) {
+	e := NewEncoder(io.Discard)
+	headers := []Header{
+		{asn1.TagSequence, true, LengthIndefinite},
+		{asn1.TagInteger, false, 0},
+		{asn1.TagSequence, true, 0},
+		{TagEndOfContents, false, 0},
+		{TagEndOfContents, false, 0},
+		{asn1.TagInteger, false, 0},
+	}
+	// want holds the counts of all stack levels after each WriteHeader call.
+	want := [][]int{{1, 0}, {1, 1}, {1, 2, 0}, {1, 2}, {1}, {2}}
+	for i, h := range headers {
+		val, err := e.WriteHeader(h)
+		if err != nil {
+			t.Fatalf("e.WriteHeader() [%d] returned an unexpected error: %q", i, err)
+		}
+		got := make([]int, e.StackDepth()+1)
+		for j := range got {
+			_, got[j] = e.StackIndex(j)
+		}
+		if val != nil {
+			// a primitive value is on the stack until the next call to WriteHeader
+			got = got[:len(got)-1]
+		}
+		if !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("counts after WriteHeader() [%d] = %v, want %v", i, got, want[i])
+		}
+	}
+}
+
+func TestValueWriter_Header(t *testing.T) {
+	e := NewEncoder(io.Discard)
+	headers := []Header{
+		{asn1.TagSequence, true, 4},
+		{asn1.TagOctetString, false, 2},
+		{TagEndOfContents, false, 0},
+		{asn1.TagInteger, false, 1},
+	}
+	for i, h := range headers {
+		val, err := e.WriteHeader(h)
+		if err != nil {
+			t.Fatalf("e.WriteHeader() [%d] returned an unexpected error: %q", i, err)
+		}
+		if val == nil {
+			continue
+		}
+		if err = val.WriteByte(0x01); err != nil {
+			t.Fatalf("val.WriteByte() [%d] returned an unexpected error: %q", i, err)
+		}
+		if got := val.Header(); got != h {
+			t.Errorf("val.Header() [%d] = %s, want %s", i, got, h)
+		}
+		for val.Len() > 0 {
+			if err = val.WriteByte(0x01); err != nil {
+				t.Fatalf("val.WriteByte() [%d] returned an unexpected error: %q", i, err)
+			}
+		}
 	}
 }

@@ -24,12 +24,13 @@ import (
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal"
+	"codello.dev/asn1/tlv"
 )
 
-// berCodec is a helper type that combines the [BerEncoder] and [BerDecoder] types.
+// berCodec is a helper type that combines the [BerEncoder] and [Unmarshaler] types.
 type berCodec interface {
 	BerEncoder
-	BerDecoder
+	Unmarshaler
 }
 
 // codec is the base type for most implementations of BER encoding and decoding
@@ -268,13 +269,21 @@ func (c boolCodec) BerEncode() (h Header, w io.WriterTo, err error) {
 		bytes.NewReader(bs), nil
 }
 
-func (c boolCodec) BerMatch(tag asn1.Tag) bool {
+func (c boolCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagBoolean
 }
 
-func (c boolCodec) BerDecode(tag asn1.Tag, r Reader) error {
+func (c boolCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
 	if r.Len() != 1 {
-		return &SyntaxError{tag, errors.New("invalid boolean")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid boolean")}
 	}
 
 	bt, err := r.ReadByte()
@@ -350,19 +359,24 @@ func (c intCodec) BerEncode() (h Header, w io.WriterTo, err error) {
 		bytes.NewReader(bs[9-l:]), nil
 }
 
-func (c intCodec) BerMatch(tag asn1.Tag) bool {
+func (c intCodec) MatchBER(tag asn1.Tag) bool {
 	if c.enum {
-		if bm, ok := c.val.(BerMatcher); ok {
-			return bm.BerMatch(tag)
-		}
 		return tag == asn1.TagEnumerated
 	}
 	return tag == asn1.TagInteger
 }
 
-func (c intCodec) BerDecode(tag asn1.Tag, r Reader) error {
+func (c intCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
 	if r.Len() == 0 {
-		return &SyntaxError{tag, errors.New("empty integer")}
+		return &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
 	}
 	size := int(c.ref.Type().Size())
 	var signed bool
@@ -385,10 +399,10 @@ func (c intCodec) BerDecode(tag asn1.Tag, r Reader) error {
 	neg := b&0x80 != 0
 	val := uint64(b)
 	if neg && !signed {
-		return &StructuralError{tag, c.ref.Type(), errors.New("integer is signed")}
+		return &StructuralError{Tag: tag, Type: c.ref.Type(), Err: errors.New("integer is signed")}
 	}
 	read := 1
-	for r.More() && read < size {
+	for r.Len() > 0 && read < size {
 		b, err = r.ReadByte()
 		if err != nil {
 			return err
@@ -398,15 +412,15 @@ func (c intCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		val |= uint64(b)
 
 		if read == 2 && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
-			return &SyntaxError{tag, errors.New("integer not minimally-encoded")}
+			return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
 		} else if read == 2 && (val&0xff80 == 0x0080) && !signed {
 			// Pretend our integer is larger than it is because
 			// we do not need to store the leading 0x00 byte.
 			size++
 		}
 	}
-	if r.More() {
-		return &StructuralError{tag, c.ref.Type(), errors.New("integer too large")}
+	if r.Len() > 0 {
+		return &StructuralError{Tag: tag, Type: c.ref.Type(), Err: errors.New("integer too large")}
 	}
 
 	if signed {
@@ -425,7 +439,7 @@ func (c intCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		c.ref.SetUint(val)
 	}
 	if vv, ok := c.ref.Interface().(interface{ IsValid() bool }); ok && !vv.IsValid() {
-		return &StructuralError{tag, c.ref.Type(), errors.New("invalid value")}
+		return &StructuralError{Tag: tag, Type: c.ref.Type(), Err: errors.New("invalid value")}
 	}
 	return nil
 }
@@ -498,16 +512,21 @@ func (c bigIntCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	return h, wt, nil
 }
 
-func (c bigIntCodec) BerMatch(tag asn1.Tag) bool {
+func (c bigIntCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagInteger
 }
 
-func (c bigIntCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Len() == 0 {
-		return &SyntaxError{tag, errors.New("empty integer")}
+func (c bigIntCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
 	}
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed INTEGER")}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
+	if r.Len() == 0 {
+		return &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
 	}
 	bs := make([]byte, r.Len())
 	if _, err := io.ReadFull(r, bs); err != nil {
@@ -515,7 +534,7 @@ func (c bigIntCodec) BerDecode(tag asn1.Tag, r Reader) error {
 	}
 	// set to zero
 	if len(bs) > 1 && ((bs[0] == 0x00 && bs[1]&0x80 == 0x00) || (bs[0] == 0xFF && bs[1]&0x80 == 0x80)) {
-		return &SyntaxError{tag, errors.New("integer not minimally-encoded")}
+		return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
 	}
 	i := new(big.Int)
 	if bs[0]&0x80 == 0x80 {
@@ -572,53 +591,55 @@ func (c bitStringCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), nil
 }
 
-func (bitStringCodec) BerMatch(tag asn1.Tag) bool {
+func (bitStringCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagBitString
 }
 
-func (c bitStringCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	sr := NewStringReader(tag, r)
-	var buf bytes.Buffer
-	if r.Len() != LengthIndefinite {
-		buf.Grow(r.Len())
+func (c bitStringCodec) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
 	}
-	var er Reader
-	var err error
+	sr.Tag = asn1.TagBitString
+	h := sr.Header()
+	tag := h.Tag
+	var buf []byte
+	if h.Length != LengthIndefinite {
+		buf = make([]byte, 0, h.Length)
+	}
 	padding := byte(0)
-	for er, err = range sr.Strings() {
-		if err != nil {
-			break
-		}
-		if padding != 0 {
-			err = &SyntaxError{tag, errors.New("non-zero padding in constructed BIT STRING")}
-			break
-		}
-		if er.Len() == 0 {
-			err = &SyntaxError{tag, errors.New("zero length BIT STRING")}
-			break
-		}
-		padding, err = er.ReadByte()
+	for seg, err := range sr.Segments() {
 		if err != nil {
 			return err
 		}
-		if padding > 7 || er.Len() == 0 && padding > 0 {
-			err = &SyntaxError{tag, errors.New("invalid padding bits in BIT STRING")}
-			break
+		if padding != 0 {
+			return &SyntaxError{Tag: tag, Err: errors.New("non-zero padding in constructed BIT STRING")}
 		}
-		if _, err = buf.ReadFrom(er); err != nil {
-			break
+		if seg.Len() == 0 {
+			return &SyntaxError{Tag: tag, Err: errors.New("zero length BIT STRING")}
+		}
+		if padding, err = seg.ReadByte(); err != nil {
+			return err
+		}
+		if padding > 7 || seg.Len() == 0 && padding > 0 {
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid padding bits in BIT STRING")}
+		}
+		n := len(buf)
+		buf = slices.Grow(buf, seg.Len())[:n+seg.Len()]
+		if _, err = io.ReadFull(seg, buf[n:]); err != nil {
+			return err
 		}
 	}
 	bs := asn1.BitString{
-		BitLength: int(buf.Len())*8 - int(padding),
-		Bytes:     buf.Bytes(),
+		BitLength: len(buf)*8 - int(padding),
+		Bytes:     buf,
 	}
-	if err == nil && buf.Len() > 0 {
+	if len(buf) > 0 {
 		// zero out padding bits
 		bs.Bytes[len(bs.Bytes)-1] &= ^byte(1<<uint(padding) - 1)
 	}
 	c.ref.Set(reflect.ValueOf(bs))
-	return err
+	return nil
 }
 
 //endregion
@@ -646,13 +667,16 @@ func (c binaryMarshalerCodec) BerEncode() (Header, io.WriterTo, error) {
 // data value encoding is buffered into memory before the unmarshaler is invoked.
 type binaryUnmarshalerCodec codec[encoding.BinaryUnmarshaler]
 
-func (binaryUnmarshalerCodec) BerMatch(tag asn1.Tag) bool {
+func (binaryUnmarshalerCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagOctetString
 }
 
-func (c binaryUnmarshalerCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	sr := NewStringReader(tag, r)
-	buf, err := sr.Bytes()
+func (c binaryUnmarshalerCodec) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
+	}
+	buf, err := sr.AppendTo(nil)
 	if err != nil {
 		return err
 	}
@@ -691,13 +715,17 @@ func (c bytesCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), nil
 }
 
-func (bytesCodec) BerMatch(tag asn1.Tag) bool {
+func (bytesCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagOctetString
 }
 
-func (c bytesCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	s := NewStringReader(tag, r)
-	bs, err := s.Bytes()
+func (c bytesCodec) UnmarshalBER(d *tlv.Decoder) error {
+	s, err := NewStringReader(d)
+	if err != nil {
+		return err
+	}
+	tag := s.Header().Tag
+	bs, err := s.AppendTo(nil)
 	if err != nil {
 		return err
 	}
@@ -709,9 +737,9 @@ func (c bytesCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		copy(c.ref.Interface().([]byte), bs)
 	} else if c.ref.Kind() == reflect.Array {
 		if len(bs) > c.ref.Len() {
-			return &StructuralError{tag, c.ref.Type(), errors.New("too many bytes")}
+			return &StructuralError{Tag: tag, Type: c.ref.Type(), Err: errors.New("too many bytes")}
 		} else if len(bs) < c.ref.Len() {
-			return &StructuralError{tag, c.ref.Type(), errors.New("not enough bytes")}
+			return &StructuralError{Tag: tag, Type: c.ref.Type(), Err: errors.New("not enough bytes")}
 		}
 		copy(c.ref.Slice(0, c.ref.Len()).Interface().([]byte), bs)
 	} else {
@@ -737,13 +765,18 @@ func (c nullCodec) BerEncode() (Header, io.WriterTo, error) {
 	}, nil, nil
 }
 
-func (c nullCodec) BerMatch(tag asn1.Tag) bool {
+func (c nullCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagNull
 }
 
-func (c nullCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() || r.Len() > 0 {
-		return &SyntaxError{tag, errors.New("invalid NULL value")}
+func (c nullCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed || r.Len() > 0 {
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid NULL value")}
 	}
 	c.ref.Set(reflect.Zero(c.ref.Type()))
 	return nil
@@ -785,13 +818,21 @@ func (c oidCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), err
 }
 
-func (oidCodec) BerMatch(tag asn1.Tag) bool {
+func (oidCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagOID
 }
 
-func (c oidCodec) BerDecode(tag asn1.Tag, r Reader) error {
+func (c oidCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
 	if r.Len() == 0 {
-		return &SyntaxError{tag, errors.New("zero length OBJECT IDENTIFIER")}
+		return &SyntaxError{Tag: tag, Err: errors.New("zero length OBJECT IDENTIFIER")}
 	}
 
 	// The first varint is 40*value1 + value2:
@@ -893,11 +934,19 @@ func (c floatCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), nil
 }
 
-func (c floatCodec) BerMatch(tag asn1.Tag) bool {
+func (c floatCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagReal
 }
 
-func (c floatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
+func (c floatCodec) UnmarshalBER(d *tlv.Decoder) (err error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
 	var b byte
 	var ret float64
 	if r.Len() == 0 {
@@ -919,7 +968,7 @@ func (c floatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 			// negative 0
 			ret = math.Copysign(0, -1)
 		default:
-			return &SyntaxError{tag, errors.New("invalid special value")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 		}
 		goto done
 	} else if b&0x80 == 0x80 {
@@ -927,7 +976,10 @@ func (c floatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 	} else {
 		ret, err = c.parseDecimal(tag, b, r)
 	}
-	if err != nil {
+	if err == io.EOF {
+		// the data value ends within the encoding of the REAL value
+		return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+	} else if err != nil {
 		return err
 	}
 done:
@@ -941,7 +993,7 @@ done:
 
 // parseBinary parses a float from the REAL representation. b is the first byte
 // of the representation, r contains the remaining bytes.
-func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, err error) {
+func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err error) {
 	s, e, err := parseRealExp(tag, b, r)
 	if err != nil {
 		return 0, err
@@ -955,7 +1007,7 @@ func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, er
 				m >>= 8
 				e += 8
 			} else {
-				return 0, &SyntaxError{tag, errors.New("mantissa too large")}
+				return 0, &SyntaxError{Tag: tag, Err: errors.New("mantissa too large")}
 			}
 		}
 		m = m<<8 | uint64(b)
@@ -964,7 +1016,7 @@ func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, er
 		return 0, err
 	}
 	if m == 0 {
-		return 0, &SyntaxError{tag, errors.New("zero mantissa")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
 	}
 	zeros := bits.LeadingZeros64(m)
 	if zeros >= 11 {
@@ -973,7 +1025,7 @@ func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, er
 		// can shift without loss in precision
 		m >>= 11 - zeros
 	} else {
-		return 0, &SyntaxError{tag, errors.New("not enough precision")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
 	}
 	e += int64(11 - zeros)
 	// At this point m is normalized to 52 bits plus a leading 1 in the 53rd least significant bit.
@@ -982,12 +1034,12 @@ func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, er
 
 	e += 52
 	if e < -1022 || e > 1023 {
-		return 0, &SyntaxError{tag, errors.New("not enough precision")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
 	}
 	e += 1023
 	val := math.Float64frombits((uint64(s) << 63) | uint64(e)<<52 | m&^(1<<52))
 	if c.ref.OverflowFloat(val) {
-		return 0, &SyntaxError{tag, errors.New("float32 overflow")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("float32 overflow")}
 	}
 	return val, nil
 }
@@ -997,12 +1049,12 @@ func (c floatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (ret float64, er
 // encoding.
 //
 // See Section 8.5 of Rec. ITU-T X.690, in particular Section 8.5.7.
-func parseRealExp(tag asn1.Tag, b byte, r Reader) (s byte, e int64, err error) {
+func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, err error) {
 	s = (b & 0x40) >> 6     // bit 7 of b
 	base := (b & 0x30) >> 4 // bit 6 and 5 of b
 	// we keep the binary code of the base for simpler computations later on
 	if base > 2 {
-		return s, e, &SyntaxError{tag, errors.New("invalid base")}
+		return s, e, &SyntaxError{Tag: tag, Err: errors.New("invalid base")}
 	}
 	f := (b & 0x0C) >> 2 // bit 4 and 3 of b
 	es := 1 + (b & 0x03) // bit 2 and 1 of b
@@ -1011,20 +1063,20 @@ func parseRealExp(tag asn1.Tag, b byte, r Reader) (s byte, e int64, err error) {
 			return s, e, err
 		}
 		if b == 0 {
-			return s, e, &SyntaxError{tag, errors.New("invalid exponent size")}
+			return s, e, &SyntaxError{Tag: tag, Err: errors.New("invalid exponent size")}
 		}
 		es = 3 + b
 	}
 	for i := byte(0); i < es; i++ {
 		if i == 8 {
-			return s, e, &SyntaxError{tag, errors.New("exponent too large")}
+			return s, e, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
 		}
 		if b, err = r.ReadByte(); err != nil {
 			return s, e, err
 		}
 		e = e<<8 | int64(b)
 		if i == 1 && (e&0xFF80 == 0xFF80 || e&0xFF80 == 0x0000) {
-			return s, e, &SyntaxError{tag, errors.New("non-minimal exponent")}
+			return s, e, &SyntaxError{Tag: tag, Err: errors.New("non-minimal exponent")}
 		}
 	}
 	// Shift up and down in order to sign extend the exponent.
@@ -1041,7 +1093,7 @@ func parseRealExp(tag asn1.Tag, b byte, r Reader) (s byte, e int64, err error) {
 // parseDecimal parses a float64 value from the decimal representation of a REAL
 // value. b contains the first byte of the representation, r the remaining
 // bytes.
-func (c floatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (float64, error) {
+func (c floatCodec) parseDecimal(tag asn1.Tag, b byte, r *tlv.ValueReader) (float64, error) {
 	bs := make([]byte, r.Len())
 	_, err := io.ReadFull(r, bs)
 	if err != nil {
@@ -1049,7 +1101,7 @@ func (c floatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (float64, error
 	}
 	nr := b & 0x3F
 	if nr == 0 || nr > 3 {
-		return 0, &SyntaxError{tag, errors.New("invalid decimal number representation")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
 	}
 	s := unsafe.String(unsafe.SliceData(bs), len(bs))
 	s = strings.TrimLeft(s, " ")
@@ -1057,12 +1109,12 @@ func (c floatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (float64, error
 	// strconv.ParseFloat accepts number that we don't so we do syntax validation
 	ok := validateDecimalReal(s, nr)
 	if !ok {
-		return 0, &SyntaxError{tag, errors.New("invalid decimal number")}
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number")}
 	}
 
 	f, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return 0, &SyntaxError{tag, err}
+		return 0, &SyntaxError{Tag: tag, Err: err}
 	}
 	return f, nil
 }
@@ -1217,11 +1269,19 @@ func (c bigFloatCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), nil
 }
 
-func (c bigFloatCodec) BerMatch(tag asn1.Tag) bool {
+func (c bigFloatCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagReal
 }
 
-func (c bigFloatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
+func (c bigFloatCodec) UnmarshalBER(d *tlv.Decoder) (err error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
+	}
 	var b byte
 	var ret *big.Float
 	if r.Len() == 0 {
@@ -1243,14 +1303,17 @@ func (c bigFloatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 			// negative 0
 			ret = big.NewFloat(math.Copysign(0, -1))
 		default:
-			return &SyntaxError{tag, errors.New("invalid special value")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 		}
 	} else if b&0x80 == 0x80 {
 		ret, err = c.parseBinary(tag, b, r)
 	} else {
 		ret, err = c.parseDecimal(tag, b, r)
 	}
-	if err != nil {
+	if err == io.EOF {
+		// the data value ends within the encoding of the REAL value
+		return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+	} else if err != nil {
 		return err
 	}
 	c.ref.Set(reflect.ValueOf(*ret))
@@ -1258,13 +1321,13 @@ func (c bigFloatCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 }
 
 // parseBinary parses a REAL in binary representation into a big.Float.
-func (c bigFloatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (*big.Float, error) {
+func (c bigFloatCodec) parseBinary(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, error) {
 	s, e, err := parseRealExp(tag, b, r)
 	if err != nil {
 		return nil, err
 	}
 	if int64(int(e)) != e {
-		return nil, &SyntaxError{tag, errors.New("exponent too large")}
+		return nil, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
 	}
 
 	mbs := make([]byte, r.Len())
@@ -1273,7 +1336,7 @@ func (c bigFloatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (*big.Float, 
 	}
 	m := new(big.Int).SetBytes(mbs)
 	if m.Sign() == 0 {
-		return nil, &SyntaxError{tag, errors.New("zero mantissa")}
+		return nil, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
 	}
 	ret := new(big.Float).SetMantExp(new(big.Float).SetInt(m), int(e))
 	if s != 0 {
@@ -1283,7 +1346,7 @@ func (c bigFloatCodec) parseBinary(tag asn1.Tag, b byte, r Reader) (*big.Float, 
 }
 
 // parseDecimal parses a REAL in decimal representation into a big.Float.
-func (c bigFloatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (*big.Float, error) {
+func (c bigFloatCodec) parseDecimal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, error) {
 	bs := make([]byte, r.Len())
 	_, err := io.ReadFull(r, bs)
 	if err != nil {
@@ -1291,7 +1354,7 @@ func (c bigFloatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (*big.Float,
 	}
 	nr := b & 0x3F
 	if nr == 0 || nr > 3 {
-		return nil, &SyntaxError{tag, errors.New("invalid decimal number representation")}
+		return nil, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
 	}
 	s := unsafe.String(unsafe.SliceData(bs), len(bs))
 	s = strings.TrimLeft(s, " ")
@@ -1299,12 +1362,12 @@ func (c bigFloatCodec) parseDecimal(tag asn1.Tag, b byte, r Reader) (*big.Float,
 	// strconv.ParseFloat accepts number that we don't so we do syntax validation
 	ok := validateDecimalReal(s, nr)
 	if !ok {
-		return nil, &SyntaxError{tag, errors.New("invalid decimal number")}
+		return nil, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number")}
 	}
 
 	f, _, err := new(big.Float).SetPrec(128).Parse(s, 10)
 	if err != nil {
-		return nil, &SyntaxError{tag, err}
+		return nil, &SyntaxError{Tag: tag, Err: err}
 	}
 	return f, nil
 }
@@ -1339,35 +1402,27 @@ func (c stringCodec[T]) BerEncode() (h Header, w io.WriterTo, err error) {
 	}, strings.NewReader(string(c.val)), err
 }
 
-func (c stringCodec[T]) BerMatch(tag asn1.Tag) bool {
+func (c stringCodec[T]) MatchBER(tag asn1.Tag) bool {
 	return tag == c.tag
 }
 
-func (c stringCodec[T]) BerDecode(tag asn1.Tag, r Reader) error {
-	rs := NewStringReader(tag, r)
-	var sb strings.Builder
-	var buf []byte
-	if r.Len() != LengthIndefinite {
-		sb.Grow(r.Len())
+func (c stringCodec[T]) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
 	}
-	for er, err := range rs.Strings() {
-		if err != nil {
-			return err
-		}
-		buf = slices.Grow(buf[:0], er.Len())[:er.Len()]
-		_, err = io.ReadFull(er, buf)
-		if err != nil {
-			return err
-		}
-		if !T(buf).IsValid() {
-			return &SyntaxError{tag, errors.New("UTF8String contains invalid characters")}
-		}
-		sb.Write(buf)
+	h := sr.Header()
+	str, err := sr.ReadString()
+	if err != nil {
+		return err
+	}
+	if !T(str).IsValid() {
+		return &SyntaxError{Tag: h.Tag, Err: errors.New(c.tag.String() + " contains invalid characters")}
 	}
 	if c.ref.Kind() == reflect.String {
-		c.ref.SetString(sb.String())
+		c.ref.SetString(str)
 	} else {
-		c.ref.Set(reflect.ValueOf(sb.String()))
+		c.ref.Set(reflect.ValueOf(str))
 	}
 	return nil
 }
@@ -1402,13 +1457,18 @@ func (c relativeOIDCodec) BerEncode() (Header, io.WriterTo, error) {
 	}), nil
 }
 
-func (relativeOIDCodec) BerMatch(tag asn1.Tag) bool {
+func (relativeOIDCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagRelativeOID
 }
 
-func (c relativeOIDCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("primitive encoding")}
+func (c relativeOIDCodec) UnmarshalBER(d *tlv.Decoder) (err error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	var s []uint
 	if c.val != nil && len(c.val) >= r.Len() {
@@ -1465,16 +1525,21 @@ func (c timeCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (c timeCodec) BerMatch(tag asn1.Tag) bool {
+func (c timeCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagTime
 }
 
-func (c timeCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed encoding")}
+func (c timeCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	_, err = io.ReadFull(r, bs)
 	if err != nil {
 		return err
 	}
@@ -1502,10 +1567,10 @@ func (c timeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		month = atoiN[time.Month](datePart[5:], 2)
 		day = atoiN[int](datePart[8:], 2)
 		if datePart[4] != '-' || datePart[7] != '-' {
-			return &SyntaxError{tag, errors.New("invalid TIME")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
 		}
 	default:
-		return &SyntaxError{tag, errors.New("invalid TIME")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
 	}
 	var dur time.Duration
 	loc := time.Local
@@ -1513,12 +1578,12 @@ func (c timeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		var ext, ok bool
 		dur, loc, ext, ok = parseISOTime(timePart)
 		if !ok || extended != ext {
-			return &SyntaxError{tag, errors.New("invalid TIME")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
 		}
 	}
 	ret := time.Date(year, month, day, 0, 0, 0, 0, loc)
 	if ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return &SyntaxError{tag, errors.New("invalid TIME")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
 	}
 	ret = ret.Add(dur)
 
@@ -1630,14 +1695,18 @@ func (c setCodec) BerEncode() (Header, io.WriterTo, error) {
 	return seq.BerEncode()
 }
 
-func (c setCodec) BerMatch(tag asn1.Tag) bool {
-	if bm, ok := c.val.(BerMatcher); ok {
-		return bm.BerMatch(tag)
-	}
+func (setCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagSet
 }
 
-func (c setCodec) BerDecode(_ asn1.Tag, r Reader) (err error) {
+func (c setCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, _, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	if !h.Constructed {
+		return &SyntaxError{Err: errPrimitive}
+	}
 	keyType := c.ref.Type().Key()
 	empty := reflect.ValueOf(struct{}{})
 	if c.ref.IsNil() {
@@ -1645,25 +1714,21 @@ func (c setCodec) BerDecode(_ asn1.Tag, r Reader) (err error) {
 	} else {
 		c.ref.Clear()
 	}
-	var (
-		params internal.FieldParameters
-		h      Header
-		er     Reader
-	)
-	for err == nil {
-		if h, er, err = r.Next(); err != nil {
+	for {
+		next, err := d.PeekHeader()
+		if err != nil {
+			return err
+		}
+		if next.Tag == tlv.TagEndOfContents {
 			break
 		}
 		v := reflect.New(keyType).Elem()
-		if err = decodeValue(h.Tag, er, v, params); err != nil {
-			break
+		if err = decodeValue(d, v, internal.FieldParameters{}); err != nil {
+			return err
 		}
 		c.ref.SetMapIndex(v, empty)
-		err = er.Close()
 	}
-	if err == io.EOF {
-		err = nil
-	}
+	_, _, err = d.ReadHeader() // end-of-contents
 	return err
 }
 
@@ -1691,17 +1756,22 @@ func (c utcTimeCodec) BerEncode() (h Header, w io.WriterTo, err error) {
 	}), err
 }
 
-func (utcTimeCodec) BerMatch(tag asn1.Tag) bool {
+func (utcTimeCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagUTCTime
 }
 
-func (c utcTimeCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
-	s, err := NewStringReader(tag, r).String()
+func (c utcTimeCodec) UnmarshalBER(d *tlv.Decoder) (err error) {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
+	}
+	tag := sr.Header().Tag
+	s, err := sr.ReadString()
 	if err != nil {
 		return err
 	}
 	if len(s) < 11 || len(s) > 17 {
-		return &SyntaxError{tag, errors.New("invalid UTCTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
 	}
 	year := atoiN[int](s, 2)
 	month := atoiN[time.Month](s[2:], 2)
@@ -1717,12 +1787,12 @@ func (c utcTimeCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 	}
 	loc := parseLocation(s)
 	if loc == nil {
-		return &SyntaxError{tag, errors.New("invalid UTCTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
 	}
 
 	// UTCTime only encodes times prior to 2050. See https://tools.ietf.org/html/rfc5280#section-4.1.2.5.1
 	if year < 0 {
-		return &SyntaxError{tag, errors.New("invalid UTCTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
 	} else if year <= 49 {
 		year += 2000
 	} else {
@@ -1730,7 +1800,7 @@ func (c utcTimeCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
 	}
 	ret := time.Date(year, month, day, hour, minute, second, 0, loc)
 	if ret.Year() != year || ret.Month() != month || ret.Day() != day || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return &SyntaxError{tag, errors.New("invalid UTCTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
 	}
 	c.ref.Set(reflect.ValueOf(ret).Convert(c.ref.Type()))
 	return nil
@@ -1793,24 +1863,29 @@ func (c generalizedTimeCodec) BerEncode() (h Header, wt io.WriterTo, err error) 
 	}), err
 }
 
-func (c generalizedTimeCodec) BerMatch(tag asn1.Tag) bool {
+func (c generalizedTimeCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagGeneralizedTime
 }
 
-func (c generalizedTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	s, err := NewStringReader(tag, r).String()
+func (c generalizedTimeCodec) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
+	}
+	tag := sr.Header().Tag
+	s, err := sr.ReadString()
 	if err != nil {
 		return err
 	}
 	if len(s) < 10 {
-		return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 	}
 	year := atoiN[int](s, 4)
 	month := atoiN[time.Month](s[4:], 2)
 	day := atoiN[int](s[6:], 2)
 	hour := atoiN[time.Duration](s[8:], 2)
 	if hour < 0 || 23 < hour {
-		return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 	}
 	s = s[10:]
 	dur := hour * time.Hour
@@ -1822,7 +1897,7 @@ func (c generalizedTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 			unit = time.Minute
 			s = s[2:]
 		} else {
-			return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 		}
 	}
 	if len(s) >= 2 && '0' <= s[0] && s[0] <= '9' {
@@ -1832,7 +1907,7 @@ func (c generalizedTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 			dur += second * time.Second
 			s = s[2:]
 		} else {
-			return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 		}
 	}
 	if len(s) > 0 && (s[0] == '.' || s[0] == ',') {
@@ -1845,7 +1920,7 @@ func (c generalizedTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 			dur += time.Duration(s[i]-'0') * unit
 		}
 		if i == 1 {
-			return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 		}
 		s = s[i:]
 	}
@@ -1855,13 +1930,13 @@ func (c generalizedTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 	} else {
 		loc = parseLocation(s)
 		if loc == nil {
-			return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 		}
 	}
 	ret := time.Date(year, month, day, 0, 0, 0, 0, loc)
 	ret = ret.Add(dur)
 	if ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return &SyntaxError{tag, errors.New("invalid GeneralizedTime")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
 	}
 	c.ref.Set(reflect.ValueOf(ret).Convert(c.ref.Type()))
 	return nil
@@ -1897,47 +1972,38 @@ func (c universalStringCodec) BerEncode() (h Header, wt io.WriterTo, err error) 
 	}), err
 }
 
-func (universalStringCodec) BerMatch(tag asn1.Tag) bool {
+func (universalStringCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagUniversalString
 }
 
-func (c universalStringCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
-	sr := NewStringReader(tag, r)
-	var sb strings.Builder
-	if r.Len() != LengthIndefinite {
-		sb.Grow(r.Len())
+func (c universalStringCodec) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
 	}
-	for er, err := range sr.Strings() {
-		if err != nil {
-			return err
+	h := sr.Header()
+	buf, err := sr.AppendTo(nil)
+	if err != nil {
+		return err
+	}
+	if len(buf)%4 != 0 {
+		return &SyntaxError{Tag: h.Tag, Err: errors.New("length of UniversalString is no multiple of 4")}
+	}
+	var sb strings.Builder
+	sb.Grow(len(buf) / 4)
+	for i := 0; i < len(buf); i += 4 {
+		x := rune(binary.BigEndian.Uint32(buf[i:]))
+		if !utf8.ValidRune(x) {
+			return &SyntaxError{Tag: h.Tag, Err: errors.New("UniversalString contains invalid characters")}
 		}
-		if er.Len()%4 != 0 {
-			return &SyntaxError{tag, errors.New("length of UniversalString is no multiple of 4")}
-		}
-		sb.Grow(er.Len() / 4)
-		for err == nil {
-			var bs [4]byte
-			if _, err = io.ReadFull(er, bs[:]); err != nil {
-				continue
-			}
-			x := uint32(bs[0])<<24 | uint32(bs[1])<<16 | uint32(bs[2])<<8 | uint32(bs[3])
-			if !utf8.ValidRune(rune(x)) {
-				err = &SyntaxError{tag, errors.New("UniversalString contains invalid characters")}
-				sb.WriteRune(utf8.RuneError)
-			} else {
-				sb.WriteRune(rune(x))
-			}
-		}
-		if err != io.EOF {
-			return err
-		}
+		sb.WriteRune(x)
 	}
 	if c.ref.Kind() == reflect.String {
 		c.ref.SetString(sb.String())
 	} else {
 		c.ref.Set(reflect.ValueOf(sb.String()))
 	}
-	return err
+	return nil
 }
 
 //endregion
@@ -1971,30 +2037,27 @@ func (c bmpStringCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (bmpStringCodec) BerMatch(tag asn1.Tag) bool {
+func (bmpStringCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagBMPString
 }
 
-func (c bmpStringCodec) BerDecode(tag asn1.Tag, r Reader) (err error) {
-	sr := NewStringReader(tag, r)
-	var sb strings.Builder
-	if r.Len() != LengthIndefinite {
-		sb.Grow(r.Len())
+func (c bmpStringCodec) UnmarshalBER(d *tlv.Decoder) error {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return err
 	}
-	for er, err := range sr.Strings() {
-		if err != nil {
-			return err
-		}
-		if er.Len()%2 != 0 {
-			return &SyntaxError{tag, errors.New("odd-length BMP string")}
-		}
-		for er.More() {
-			var bs [2]byte
-			if _, err = io.ReadFull(er, bs[:]); err != nil {
-				return err
-			}
-			sb.WriteRune(rune(bs[0])<<8 | rune(bs[1]))
-		}
+	h := sr.Header()
+	buf, err := sr.AppendTo(nil)
+	if err != nil {
+		return err
+	}
+	if len(buf)%2 != 0 {
+		return &SyntaxError{Tag: h.Tag, Err: errors.New("odd-length BMP string")}
+	}
+	var sb strings.Builder
+	sb.Grow(len(buf) / 2)
+	for i := 0; i < len(buf); i += 2 {
+		sb.WriteRune(rune(binary.BigEndian.Uint16(buf[i:])))
 	}
 	if c.ref.Kind() == reflect.String {
 		c.ref.SetString(sb.String())
@@ -2028,16 +2091,21 @@ func (c dateCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (c dateCodec) BerMatch(tag asn1.Tag) bool {
+func (c dateCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagDate
 }
 
-func (c dateCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed encoding")}
+func (c dateCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	_, err = io.ReadFull(r, bs)
 	if err != nil {
 		return err
 	}
@@ -2058,7 +2126,7 @@ func (c dateCodec) BerDecode(tag asn1.Tag, r Reader) error {
 	}
 	ret := time.Date(year, month, day, 0, 0, 0, 0, time.Local)
 	if !ok || ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return &SyntaxError{tag, errors.New("invalid DATE")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid DATE")}
 	}
 	c.ref.Set(reflect.ValueOf(ret).Convert(c.ref.Type()))
 	return nil
@@ -2088,16 +2156,21 @@ func (c timeOfDayCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (c timeOfDayCodec) BerMatch(tag asn1.Tag) bool {
+func (c timeOfDayCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagTimeOfDay
 }
 
-func (c timeOfDayCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed encoding")}
+func (c timeOfDayCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	_, err = io.ReadFull(r, bs)
 	if err != nil {
 		return err
 	}
@@ -2115,11 +2188,11 @@ func (c timeOfDayCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		second = atoiN[int](s[6:], 2)
 		ok = s[2] == ':' && s[5] == ':'
 	default:
-		return &SyntaxError{tag, errors.New("invalid TIME-OF-DAY")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME-OF-DAY")}
 	}
 	ret := time.Date(1, 1, 1, hour, minute, second, 0, time.Local)
 	if !ok || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return &SyntaxError{tag, errors.New("invalid TIME-OF-DAY")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid TIME-OF-DAY")}
 	}
 	c.ref.Set(reflect.ValueOf(ret).Convert(c.ref.Type()))
 	return nil
@@ -2149,16 +2222,21 @@ func (c dateTimeCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (c dateTimeCodec) BerMatch(tag asn1.Tag) bool {
+func (c dateTimeCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagDateTime
 }
 
-func (c dateTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed encoding")}
+func (c dateTimeCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	_, err = io.ReadFull(r, bs)
 	if err != nil {
 		return err
 	}
@@ -2185,12 +2263,12 @@ func (c dateTimeCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		second = atoiN[int](s[17:], 2)
 		ok = s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':'
 	default:
-		return &SyntaxError{tag, errors.New("invalid DATE-TIME")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid DATE-TIME")}
 	}
 
 	ret := time.Date(year, month, day, hour, minute, second, 0, time.Local)
 	if !ok || ret.Year() != year || ret.Month() != month || ret.Day() != day || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return &SyntaxError{tag, errors.New("invalid DATE-TIME")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid DATE-TIME")}
 	}
 	c.ref.Set(reflect.ValueOf(ret).Convert(c.ref.Type()))
 	return nil
@@ -2217,23 +2295,28 @@ func (c durationCodec) BerEncode() (h Header, wt io.WriterTo, err error) {
 	}), err
 }
 
-func (c durationCodec) BerMatch(tag asn1.Tag) bool {
+func (c durationCodec) MatchBER(tag asn1.Tag) bool {
 	return tag == asn1.TagDuration
 }
 
-func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	if r.Constructed() {
-		return &SyntaxError{tag, errors.New("constructed encoding")}
+func (c durationCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	_, err = io.ReadFull(r, bs)
 	if err != nil {
 		return err
 	}
 	s := unsafe.String(unsafe.SliceData(bs), len(bs))
 	var val time.Duration
 	if len(s) == 0 {
-		return &SyntaxError{tag, errors.New("invalid DURATION")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 	}
 	sign := time.Duration(1)
 	if s[0] == '+' || s[0] == '-' {
@@ -2241,7 +2324,7 @@ func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
 		s = s[1:]
 	}
 	if !strings.HasPrefix(s, "PT") {
-		return &SyntaxError{tag, errors.New("invalid DURATION")}
+		return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 	}
 	s = s[2:]
 	unit := 2 * time.Hour
@@ -2249,7 +2332,7 @@ func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
 	for len(s) > 0 {
 		if frac != "" {
 			// we have content after a fractional unit
-			return &SyntaxError{tag, errors.New("invalid DURATION")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 		}
 		var n time.Duration
 		sign := time.Duration(1)
@@ -2273,12 +2356,12 @@ func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
 				}
 			}
 			if j == i {
-				return &SyntaxError{tag, errors.New("invalid DURATION")}
+				return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 			}
 			frac = s[j:i]
 		}
 		if i == 0 || i == len(s) {
-			return &SyntaxError{tag, errors.New("invalid DURATION")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 		}
 		newUnit := 10 * time.Hour
 		switch s[i] {
@@ -2290,7 +2373,7 @@ func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
 			newUnit = time.Second
 		}
 		if newUnit >= unit {
-			return &SyntaxError{tag, errors.New("invalid DURATION")}
+			return &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
 		}
 		unit = newUnit
 		val += sign * n * unit
@@ -2313,9 +2396,12 @@ func (c durationCodec) BerDecode(tag asn1.Tag, r Reader) error {
 // not supported.
 type flagCodec codec[Flag]
 
-func (c flagCodec) BerDecode(_ asn1.Tag, _ Reader) error {
+func (c flagCodec) UnmarshalBER(d *tlv.Decoder) error {
+	if _, _, err := d.ReadHeader(); err != nil {
+		return err
+	}
 	c.ref.SetBool(true)
-	return nil
+	return d.Skip()
 }
 
 func (flagCodec) BerEncode() (h Header, w io.WriterTo, err error) {
@@ -2338,33 +2424,54 @@ func (c rawValueCodec) BerEncode() (Header, io.WriterTo, error) {
 	return Header{c.val.Tag, len(c.val.Bytes), c.val.Constructed}, bytes.NewReader(c.val.Bytes), nil
 }
 
-func (c rawValueCodec) BerMatch(tag asn1.Tag) bool {
+func (c rawValueCodec) MatchBER(tag asn1.Tag) bool {
 	return c.val.Tag == 0 || tag == c.val.Tag
 }
 
-func (c rawValueCodec) BerDecode(tag asn1.Tag, r Reader) error {
-	rv := RawValue{
-		Tag:         tag,
-		Constructed: r.Constructed(),
-	}
-	if !r.Constructed() {
-		rv.Bytes = make([]byte, r.Len())
-		_, err := io.ReadFull(r, rv.Bytes)
-		c.ref.Set(reflect.ValueOf(rv))
+func (c rawValueCodec) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
 		return err
 	}
-	buf := bytes.Buffer{}
-	if r.Len() != LengthIndefinite {
-		buf.Grow(r.Len())
+	rv := RawValue{
+		Tag:         h.Tag,
+		Constructed: h.Constructed,
 	}
-	lr := r.(*reader).R
-	r.(*reader).R = &limitReader{io.TeeReader(lr, &buf), lr.N}
-
-	// Validate the syntax and read the content octets
-	err := r.Close()
+	if !h.Constructed {
+		rv.Bytes = make([]byte, r.Len())
+		if _, err := io.ReadFull(r, rv.Bytes); err != nil {
+			return err
+		}
+		c.ref.Set(reflect.ValueOf(rv))
+		return nil
+	}
+	// The contents of a constructed data value are the encodings of its children.
+	var buf bytes.Buffer
+	if h.Length != LengthIndefinite {
+		buf.Grow(h.Length)
+	}
+	for {
+		next, err := d.PeekHeader()
+		if err != nil {
+			return err
+		}
+		if next.Tag == tlv.TagEndOfContents {
+			break
+		}
+		_, raw, err := d.ReadRawValue()
+		if err != nil {
+			return err
+		}
+		if _, err = buf.ReadFrom(raw); err != nil {
+			return err
+		}
+	}
+	if _, _, err := d.ReadHeader(); err != nil { // end-of-contents
+		return err
+	}
 	rv.Bytes = buf.Bytes()
 	c.ref.Set(reflect.ValueOf(rv))
-	return err
+	return nil
 }
 
 // endregion

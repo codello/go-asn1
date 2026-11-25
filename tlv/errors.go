@@ -48,12 +48,7 @@ func (e *SyntaxError) Error() string {
 		b = append(b, e.Header.String()...)
 	}
 	if e.ByteOffset > 0 {
-		//goland:noinspection GoDirectComparisonOfErrors
-		if e.Err == io.ErrUnexpectedEOF {
-			b = strconv.AppendInt(append(b, " at offset "...), e.ByteOffset, 10)
-		} else {
-			b = strconv.AppendInt(append(b, " for TLV beginning at offset "...), e.ByteOffset, 10)
-		}
+		b = strconv.AppendInt(append(b, " for TLV beginning at offset "...), e.ByteOffset, 10)
 	}
 	if e.Err != nil {
 		b = append(b, ": "...)

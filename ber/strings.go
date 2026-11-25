@@ -5,169 +5,201 @@
 package ber
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"iter"
+	"slices"
 	"unsafe"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/tlv"
 )
 
-// StringReader implements reading of BER-encoded ASN.1 string types. String
-// types can use the primitive or constructed encoding. When using the
-// constructed encoding strings can be arbitrarily nested. StringReader
-// understands both types of encodings and offers a flexible interface to read
-// arbitrary string types.
+// StringReader reads the contents of a BER-encoded ASN.1 string type. String
+// types can use the primitive or the constructed encoding. In the constructed
+// encoding, the contents are split into segments that can be arbitrarily
+// nested. StringReader reads the contents of all segments as one byte stream.
+//
+// A StringReader reads exactly one data value from its [tlv.Decoder]. At the
+// end of the data value, StringReader returns [io.EOF].
 //
 // A StringReader must be created via [NewStringReader].
 type StringReader struct {
-	t asn1.Tag
-	r Reader
+	// Tag defines the tag that all segments of the constructed encoding must
+	// use (even if the string itself uses an IMPLICIT tag). NewStringReader
+	// sets Tag to [UNIVERSAL 4]. If Tag is zero, the tags of the segments are
+	// not checked. Tag must not be changed after reading has started.
+	Tag asn1.Tag
 
-	curr     *StringReader
-	currLeaf Reader
+	d     *tlv.Decoder
+	h     tlv.Header       // header of the string
+	depth int              // stack depth of d before the string
+	val   *tlv.ValueReader // current primitive segment
 }
 
-// NewStringReader creates a new [StringReader] reading from r. r can be
-// constructed or primitive. If r is using the constructed encoding, every
-// subsequent data value must use the class and tag identified by the specified
-// tag.
-func NewStringReader(tag asn1.Tag, r Reader) *StringReader {
-	return &StringReader{t: tag, r: r}
+// NewStringReader creates a new [StringReader] that reads the next data value
+// from d. NewStringReader immediately reads next header from d. If this fails,
+// an error is returned. The tag of the data value is not checked. The tags of
+// the following segments are checked against [StringReader.Tag].
+func NewStringReader(d *tlv.Decoder) (*StringReader, error) {
+	// NewStringReader is small enough to be inlined, so that r can stay on the
+	// stack of the caller.
+	r := new(StringReader)
+	if err := r.reset(d); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
-// Constructed indicates whether r is using the constructed or primitive
-// encoding.
-func (r *StringReader) Constructed() bool {
-	return r.r.Constructed()
+// reset initializes r and reads the header of the string from d.
+func (r *StringReader) reset(d *tlv.Decoder) error {
+	r.d, r.Tag = d, asn1.TagOctetString
+	r.depth = r.d.StackDepth()
+	h, err := r.d.PeekHeader()
+	if err != nil {
+		return err
+	}
+	if h.Tag == tlv.TagEndOfContents {
+		return &SyntaxError{ByteOffset: r.d.InputOffset(), Err: errors.New("missing string value")}
+	}
+	r.h, r.val, err = r.d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
-// next returns the next data value encoding in r that uses the primitive
-// encoding. The returned reader may be empty. If no more data values follow,
-// io.EOF is returned.
-func (r *StringReader) next() (er Reader, err error) {
-	if !r.Constructed() {
-		if r.curr == nil {
-			r.curr = r
-			r.currLeaf = r.r
-			return r.currLeaf, nil
-		} else {
-			r.currLeaf = nil
-			return nil, io.EOF
+// next makes sure that r.val has unread bytes, advancing r to the next
+// non-empty primitive segment if needed. At the end of the string, next returns
+// io.EOF.
+func (r *StringReader) next() error {
+	for r.val == nil || r.val.Len() == 0 {
+		if !r.h.Constructed || r.d.StackDepth() == r.depth {
+			return io.EOF
+		}
+		if _, err := r.nextSegment(); err != nil {
+			return err
 		}
 	}
-	var h Header
-	r.currLeaf = nil
-	for r.currLeaf == nil {
-		if r.curr == nil {
-			h, er, err = r.r.Next()
-			if err != nil {
-				// err may be io.EOF
-				return er, err
-			}
-			if h.Tag != r.t {
-				return er, &SyntaxError{r.t, errors.New("non-matching encoding " + h.Tag.String() + " in constructed string")}
-			}
-			if !er.Constructed() {
-				r.currLeaf = er
-				break
-			}
-			r.curr = NewStringReader(h.Tag, er)
-		}
-		r.currLeaf, err = r.curr.next()
-		if err == io.EOF {
-			r.curr = nil
-			continue
-		} else if err != nil {
-			r.curr = nil
-			r.currLeaf = nil
+	return nil
+}
+
+// nextSegment reads the header of the next primitive segment of a constructed
+// string and returns its reader. The segment may be empty. At the end of the
+// string, nextSegment returns io.EOF.
+func (r *StringReader) nextSegment() (val *tlv.ValueReader, err error) {
+	var h tlv.Header
+	for r.d.StackDepth() > r.depth {
+		offset := r.d.InputOffset()
+		h, r.val, err = r.d.ReadHeader()
+		if err != nil {
 			return nil, err
 		}
-		if h.Tag != r.t {
-			return er, &SyntaxError{r.t, errors.New("non-matching encoding " + h.Tag.String() + " in constructed string")}
-		}
-	}
-	return r.currLeaf, nil
-}
-
-// Strings returns a sequence of Reader values for data value encodings that all
-// use the primitive encoding. There will be nor further items after an item
-// where the error is non-nil. The sequence ends when io.EOF is encountered.
-// Note that there will be no sequence item with an io.EOF error.
-//
-// If reading has already begun via Read or ReadByte, the sequence will only
-// contain data value encodings that are completely unread. Any primitive
-// encoding that has been partially read is discarded.
-func (r *StringReader) Strings() iter.Seq2[Reader, error] {
-	return func(yield func(Reader, error) bool) {
-		er, err := r.next()
-		for err == nil {
-			if !yield(er, nil) {
-				return
-			}
-			er, err = r.next()
-		}
-		if err != io.EOF {
-			yield(nil, err)
-		}
-	}
-}
-
-// Read reads the encoded string as a sequence of bytes. This method takes care
-// of combining strings that use the constructed encoding. After the whole
-// string has been read, io.EOF is returned.
-func (r *StringReader) Read(p []byte) (n int, err error) {
-	var n0 int
-	// read as many bytes as possible
-	for n < len(p) && err == nil {
-		if r.currLeaf == nil {
-			// r.Next() sets r.currLeaf
-			_, err = r.next()
+		if h.Tag == tlv.TagEndOfContents {
 			continue
 		}
-		n0, err = r.currLeaf.Read(p[n:])
-		if err == io.EOF {
-			r.currLeaf = nil
-			err = nil
+		if r.Tag != 0 && h.Tag != r.Tag {
+			return nil, &SyntaxError{Tag: r.h.Tag, ByteOffset: offset,
+				Err: errors.New("segment " + h.Tag.String() + " in constructed " + r.Tag.String())}
 		}
-		n += n0
+		if r.val != nil {
+			return r.val, nil
+		}
+	}
+	r.val = nil
+	return nil, io.EOF
+}
+
+// Header returns the header of the string.
+func (r *StringReader) Header() tlv.Header {
+	return r.h
+}
+
+// Constructed reports whether the string uses the constructed encoding.
+func (r *StringReader) Constructed() bool {
+	return r.h.Constructed
+}
+
+// Segments returns an iterator over the primitive segments of r. A string that
+// uses the primitive encoding has exactly one segment. All bytes of a segment
+// must be read or discarded before the next iteration. The iteration stops after
+// the first error.
+//
+// Segments must be called before r is read with other methods.
+func (r *StringReader) Segments() iter.Seq2[*tlv.ValueReader, error] {
+	return func(yield func(*tlv.ValueReader, error) bool) {
+		if !r.h.Constructed {
+			yield(r.val, nil)
+			return
+		}
+		for {
+			val, err := r.nextSegment()
+			if err == io.EOF {
+				return
+			}
+			if !yield(val, err) || err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Read implements [io.Reader]. Read combines the segments of a string that uses
+// the constructed encoding.
+func (r *StringReader) Read(p []byte) (n int, err error) {
+	for n < len(p) {
+		if err = r.next(); err != nil {
+			break
+		}
+		var m int
+		m, err = r.val.Read(p[n:])
+		n += m
+		if err == io.EOF {
+			// end of a segment, not of the string
+			err = nil
+		} else if err != nil {
+			break
+		}
 	}
 	return n, err
 }
 
-// ReadByte complements Read by only reading a single byte from r.
-func (r *StringReader) ReadByte() (b byte, err error) {
-	for err == nil {
-		if r.currLeaf == nil {
-			// r.next() sets r.currLeaf
-			_, err = r.next()
-			continue
-		}
-		if b, err = r.currLeaf.ReadByte(); err == nil {
-			break
-		}
-		if err == io.EOF {
-			r.currLeaf = nil
-			err = nil
-		}
+// ReadByte implements [io.ByteReader].
+func (r *StringReader) ReadByte() (byte, error) {
+	if err := r.next(); err != nil {
+		return 0, err
 	}
-	return b, err
+	return r.val.ReadByte()
 }
 
-// Bytes returns all unread bytes from r in a new byte slice. The returned slice
-// may be retained by the caller. If a read error occurs, it is returned.
-func (r *StringReader) Bytes() ([]byte, error) {
-	var buf bytes.Buffer
-	if r.r.Len() != LengthIndefinite {
-		buf.Grow(r.r.Len())
+// AppendTo appends all unread bytes of r to dst and returns the extended
+// buffer. If an error occurs, AppendTo returns the bytes that have been
+// appended up to the error.
+func (r *StringReader) AppendTo(dst []byte) ([]byte, error) {
+	if r.h.Length != tlv.LengthIndefinite {
+		// For a constructed string this slightly over-allocates
+		// due to segment headers.
+		dst = slices.Grow(dst, r.h.Length)
 	}
-	_, err := buf.ReadFrom(r)
-	return buf.Bytes(), err
+	for {
+		if err := r.next(); err == io.EOF {
+			return dst, nil
+		} else if err != nil {
+			return dst, err
+		}
+		n := len(dst)
+		dst = slices.Grow(dst, r.val.Len())[:n+r.val.Len()]
+		m, err := io.ReadFull(r.val, dst[n:])
+		dst = dst[:n+m]
+		if err != nil {
+			return dst, err
+		}
+	}
 }
 
-// String returns all unread bytes from r as a string.
-func (r *StringReader) String() (string, error) {
-	buf, err := r.Bytes()
-	return unsafe.String(unsafe.SliceData(buf), len(buf)), err
+// ReadString returns all unread bytes of r as a string.
+func (r *StringReader) ReadString() (string, error) {
+	b, err := r.AppendTo(nil)
+	// b is not used after this point, so the string can share its memory.
+	return unsafe.String(unsafe.SliceData(b), len(b)), err
 }
