@@ -39,8 +39,24 @@ import (
 	"strconv"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 )
+
+func init() {
+	tlvinternal.FinishPrimitive = func(c any) error {
+		switch c := c.(type) {
+		case *Decoder:
+			return c.finishPrimitive()
+		case *Encoder:
+			return c.finishPrimitive()
+		}
+		panic("tlvinternal.FinishPrimitive: invalid type")
+	}
+	tlvinternal.ExpectHeader = func(e any, tag asn1.Tag, constructed bool, length int) {
+		e.(*Encoder).expect = Header{tag, constructed, length}
+	}
+}
 
 // TagEndOfContents is the tag that signifies the end of a constructed data
 // value. You can use this constant for clarity, the following are the same:

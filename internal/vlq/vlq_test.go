@@ -68,6 +68,9 @@ func testWrite[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](t *testing.T, tc 
 	if got := buf.Bytes(); !slices.Equal(got, tc.want) {
 		t.Errorf("Write(%d) = %# x, want %# x", tc.value, got, tc.want)
 	}
+	if got := Append([]byte{0xFF}, tc.value); !slices.Equal(got[1:], tc.want) || got[0] != 0xFF {
+		t.Errorf("Append(0xFF, %d) = %# x, want 0xff %# x", tc.value, got, tc.want)
+	}
 }
 
 //endregion

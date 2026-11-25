@@ -1,6 +1,6 @@
 module codello.dev/asn1
 
-go 1.24
+go 1.27
 
 tool golang.org/x/tools/cmd/stringer
 

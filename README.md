@@ -99,7 +99,7 @@ func main() {
 
 	// encode into an io.Writer
 	var w io.Writer
-	err = ber.NewEncoder(w).Encode(val)
+	err = ber.MarshalWrite(w, val)
 }
 ```
 

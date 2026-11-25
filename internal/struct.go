@@ -5,11 +5,12 @@
 package internal
 
 import (
-	"iter"
 	"math/bits"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"codello.dev/asn1"
 )
@@ -68,31 +69,42 @@ func ParseFieldParameters(str string) (ret FieldParameters) {
 // ExtensibleType is the type of asn1.Extensible.
 var ExtensibleType = reflect.TypeFor[asn1.Extensible]()
 
-// StructFields returns a sequence that iterates over the fields of the struct
-// identified by v. Struct fields with a `asn1:"-"` tag are ignored, as are
-// non-exported struct fields. Fields of embedded structs returned as if they
-// were fields of the containing struct, except for fields of type
-// asn1.Extensible.
-func StructFields(v reflect.Value) iter.Seq2[reflect.Value, FieldParameters] {
-	return func(yield func(reflect.Value, FieldParameters) bool) {
-		t := v.Type()
-		for i := range t.NumField() {
-			field := t.Field(i)
-			params := ParseFieldParameters(field.Tag.Get("asn1"))
-			if params.Ignore || !field.IsExported() {
-				continue
-			}
-			if field.Anonymous && params.Tag == 0 && field.Type.Kind() == reflect.Struct && field.Type != ExtensibleType {
-				for vv, params := range StructFields(v.Field(i)) {
-					if !yield(vv, params) {
-						return
-					}
-				}
-				continue
-			}
-			if !yield(v.Field(i), params) {
-				return
-			}
-		}
+// Field is a struct field that holds an ASN.1 data value.
+type Field struct {
+	Index  []int        // index sequence for [reflect.Value.FieldByIndex]
+	Type   reflect.Type // type of the field
+	Params FieldParameters
+}
+
+// fieldCache maps struct types to their []Field.
+var fieldCache sync.Map
+
+// StructFields returns the fields of the struct type t. Struct fields with a
+// `asn1:"-"` tag are ignored, as are non-exported struct fields. Fields of
+// embedded structs are returned as if they were fields of the containing struct.
+func StructFields(t reflect.Type) []Field {
+	if fields, ok := fieldCache.Load(t); ok {
+		return fields.([]Field)
 	}
+	fields, _ := fieldCache.LoadOrStore(t, appendFields(nil, t, nil))
+	return fields.([]Field)
+}
+
+// appendFields appends the fields of the struct type t to fields. index is the
+// index sequence of t in the containing struct.
+func appendFields(fields []Field, t reflect.Type, index []int) []Field {
+	for i := range t.NumField() {
+		field := t.Field(i)
+		params := ParseFieldParameters(field.Tag.Get("asn1"))
+		if params.Ignore || !field.IsExported() {
+			continue
+		}
+		fi := append(slices.Clip(index), i)
+		if field.Anonymous && params.Tag == 0 && field.Type.Kind() == reflect.Struct && field.Type != ExtensibleType {
+			fields = appendFields(fields, field.Type, fi)
+			continue
+		}
+		fields = append(fields, Field{fi, field.Type, params})
+	}
+	return fields
 }

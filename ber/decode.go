@@ -274,7 +274,7 @@ var flagType = reflect.TypeFor[Flag]()
 // InvalidDecodeError.
 func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters) (ret Unmarshaler, err error) {
 	if params.Nullable && h.Tag == asn1.TagNull {
-		return nullCodec{ref: v}, nil
+		return nullDecoder{ref: v}, nil
 	}
 
 	// if we encounter a (potentially nested) nil pointer we store it in field and
@@ -329,7 +329,7 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 			if v.IsNil() {
 				if v.NumMethod() == 0 {
 					// v has type interface{}
-					return codecFor(v, nil, h.Tag), nil
+					return decoderFor(v, nil, h.Tag), nil
 				}
 			} else if e := v.Elem(); e.Kind() == reflect.Pointer && !e.IsNil() {
 				// Load value from interface, but only if the result will be usefully
@@ -347,7 +347,7 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 		// In this case we pretend the value was set to nil and continue.
 		if v.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v {
 			v = v.Elem()
-			return codecFor(v, nil, h.Tag), nil
+			return decoderFor(v, nil, h.Tag), nil
 		}
 		if v.IsNil() {
 			// Allocate a value for the pointer so that we can invoke methods. We do not set
@@ -368,7 +368,7 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 		case Unmarshaler:
 			return vv, nil
 		case encoding.BinaryUnmarshaler:
-			return binaryUnmarshalerCodec{v, vv}, nil
+			return binaryUnmarshalerDecoder{v, vv}, nil
 		}
 
 		if haveAddr {
@@ -388,9 +388,9 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 	case Unmarshaler:
 		return vv, nil
 	case encoding.BinaryUnmarshaler:
-		return binaryUnmarshalerCodec{v, vv}, nil
+		return binaryUnmarshalerDecoder{v, vv}, nil
 	}
-	if dec := codecFor(v, vif, params.Tag); dec != nil {
+	if dec := decoderFor(v, vif, params.Tag); dec != nil {
 		return dec, nil
 	}
 
@@ -412,7 +412,7 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 // Decoding overwrites any previous contents of the slice or array. Decoding
 // into an array requires exactly as many data values as the array has
 // elements.
-type sequenceDecoder codec[any] // slice or array type
+type sequenceDecoder decoder[any] // slice or array type
 
 // MatchBER reports whether tag indicates a SEQUENCE or SET.
 func (sequenceDecoder) MatchBER(tag asn1.Tag) bool {
@@ -483,7 +483,7 @@ func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParame
 
 // structDecoder decodes a constructed data value into the fields of a struct.
 // Anonymous struct fields are processed recursively.
-type structDecoder codec[any] // struct type
+type structDecoder decoder[any] // struct type
 
 // MatchBER reports whether tag indicates a SEQUENCE.
 func (structDecoder) MatchBER(tag asn1.Tag) bool {
@@ -499,8 +499,8 @@ func (c structDecoder) UnmarshalBER(d *tlv.Decoder) error {
 		return &SyntaxError{Err: errPrimitive}
 	}
 	extensible := false
-	for field, params := range internal.StructFields(c.ref) {
-		if field.Type() == internal.ExtensibleType {
+	for _, f := range internal.StructFields(c.ref.Type()) {
+		if f.Type == internal.ExtensibleType {
 			extensible = true
 			continue
 		}
@@ -509,14 +509,14 @@ func (c structDecoder) UnmarshalBER(d *tlv.Decoder) error {
 			return err
 		}
 		if next.Tag == tlv.TagEndOfContents {
-			if !params.Optional {
+			if !f.Params.Optional {
 				return &StructuralError{Type: c.ref.Type(), Err: errors.New("not enough values")}
 			}
 			continue
 		}
 		offset := d.InputOffset()
-		err = decodeValue(d, field, params)
-		if params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
+		err = decodeValue(d, c.ref.FieldByIndex(f.Index), f.Params)
+		if f.Params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
 			continue
 		} else if err != nil {
 			return err
@@ -591,7 +591,7 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...Option) error {
 		return &InvalidDecodeError{Value: rv}
 	}
 	var params internal.FieldParameters
-	params.Apply(opts)
+	params.Apply(opts...)
 	return decodeValue(d, rv.Elem(), params)
 }
 
@@ -610,7 +610,7 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...Option) error {
 		return &InvalidDecodeError{Value: rv, msg: "cannot decode all values into " + rv.Elem().Type().String()}
 	}
 	var params internal.FieldParameters
-	params.Apply(opts)
+	params.Apply(opts...)
 	return decodeElements(d, rv.Elem(), params)
 }
 

@@ -8,41 +8,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"slices"
-	"strconv"
 	"testing"
 )
-
-func Test_encodeBase128Int(t *testing.T) {
-	tests := []struct {
-		value uint
-		want  []byte
-	}{
-		{0, []byte{0x00}},
-		{25, []byte{25}},
-		{641, []byte{0x85, 0x01}},
-	}
-	for _, tt := range tests {
-		t.Run(strconv.FormatUint(uint64(tt.value), 10), func(t *testing.T) {
-			l := base128IntLength(tt.value)
-			if l != len(tt.want) {
-				t.Errorf("base128IntLength() = %d, want %d", l, len(tt.want))
-			}
-			var buf bytes.Buffer
-			buf.Grow(l)
-			n, err := writeBase128Int(&buf, tt.value)
-			if err != nil {
-				t.Fatalf("writeBase128Int(%v) error = %v, want nil", tt.value, err)
-			}
-			if n != int64(len(tt.want)) {
-				t.Errorf("writeBase128Int(%v) n = %d, want %d", tt.value, n, len(tt.want))
-			}
-			if got := buf.Bytes(); !slices.Equal(got, tt.want) {
-				t.Errorf("writeBase128Int(%v) = % X, want % X", tt.value, got, tt.want)
-			}
-		})
-	}
-}
 
 func Test_decodeBase128(t *testing.T) {
 	tests := map[string]struct {

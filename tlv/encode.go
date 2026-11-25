@@ -5,8 +5,6 @@ import (
 	"io"
 	"math/bits"
 
-	"codello.dev/asn1"
-	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -86,12 +84,6 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 //endregion
 
 //region Encoder
-
-func init() {
-	tlvinternal.ExpectHeader = func(e any, tag asn1.Tag, constructed bool, length int) {
-		e.(*Encoder).expect = Header{tag, constructed, length}
-	}
-}
 
 // Encoder is a streaming encoder for the TLV format used by ASN.1 encoding
 // rules such as BER, DER or CER. It is used to write a stream of top-level

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func Test_structFields(t *testing.T) {
+func TestStructFields(t *testing.T) {
 	type Embedded struct{ A, B int }
 	tests := map[string]struct {
 		value any
@@ -36,13 +36,25 @@ func Test_structFields(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := 0
-			for range StructFields(reflect.ValueOf(tt.value)) {
-				got++
-			}
-			if got != tt.want {
-				t.Errorf("structFields() = %v, want %v", got, tt.want)
+			if got := len(StructFields(reflect.TypeOf(tt.value))); got != tt.want {
+				t.Errorf("len(StructFields()) = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStructFields_Index(t *testing.T) {
+	type Embedded struct{ A, B int }
+	type outer struct {
+		X string
+		Embedded
+	}
+	v := reflect.ValueOf(outer{"x", Embedded{1, 2}})
+	var got []any
+	for _, f := range StructFields(v.Type()) {
+		got = append(got, v.FieldByIndex(f.Index).Interface())
+	}
+	if want := []any{"x", 1, 2}; !reflect.DeepEqual(got, want) {
+		t.Errorf("fields = %v, want %v", got, want)
 	}
 }

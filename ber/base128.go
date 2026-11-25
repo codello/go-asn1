@@ -56,34 +56,3 @@ func decodeBase128(r io.ByteReader) (uint, error) {
 	}
 	return ret, err
 }
-
-// base128IntLength returns the number of bytes needed to encode n as a base 128
-// integer.
-func base128IntLength(n uint) int {
-	if n == 0 {
-		return 1
-	}
-	l := 0
-	for i := n; i > 0; i >>= 7 {
-		l++
-	}
-	return l
-}
-
-// writeBase128Int encodes i as a base 128 integer into w. Any error returned by
-// w is returned by this function.
-func writeBase128Int(w io.ByteWriter, i uint) (n int64, err error) {
-	l := base128IntLength(i)
-
-	j := l - 1
-	for ; j >= 0 && err == nil; j-- {
-		b := byte(i >> (j * 7))
-		b &= 0x7f
-		if j != 0 {
-			b |= 0x80
-		}
-		err = w.WriteByte(b)
-	}
-
-	return int64(l - 1 - j), err
-}

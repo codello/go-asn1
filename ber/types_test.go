@@ -54,19 +54,19 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Helper()
-			got, err := MarshalWithParams(tc.val, tc.params)
+			got, err := Marshal(tc.val, paramsOptions(tc.params)...)
 			if tc.wantErr != nil {
 				errTarget := reflect.New(reflect.TypeOf(tc.wantErr))
 				//goland:noinspection GoErrorsAs
 				if !errors.As(err, errTarget.Interface()) {
-					t.Errorf("BerEncode() error = %v, wantErr = %v", err, tc.wantErr)
+					t.Errorf("Marshal() error = %v, wantErr = %v", err, tc.wantErr)
 				}
 				return
 			} else if err != nil {
-				t.Errorf("BerEncode() error = %v, wantErr = nil", err)
+				t.Errorf("Marshal() error = %v, wantErr = nil", err)
 			}
 			if !bytes.Equal(got, tc.data) {
-				t.Errorf("BerEncode() = % X, want % X", got, tc.data)
+				t.Errorf("Marshal() = % X, want % X", got, tc.data)
 			}
 		})
 	}
@@ -165,6 +165,13 @@ func TestIntCodec(t *testing.T) {
 		"LargeNegative": {val: -258, data: []byte{0x02, 0x02, 0xFE, 0xFE}},
 		"InnerFF80":     {val: 0x01FF80, data: []byte{0x02, 0x03, 0x01, 0xFF, 0x80}},
 		"InnerZeros":    {val: 0x010000, data: []byte{0x02, 0x03, 0x01, 0x00, 0x00}},
+		"Positive128":   {val: 128, data: []byte{0x02, 0x02, 0x00, 0x80}},
+		"Positive255":   {val: 255, data: []byte{0x02, 0x02, 0x00, 0xFF}},
+		"MinusOne":      {val: -1, data: []byte{0x02, 0x01, 0xFF}},
+		"Negative128":   {val: -128, data: []byte{0x02, 0x01, 0x80}},
+		"Negative129":   {val: -129, data: []byte{0x02, 0x02, 0xFF, 0x7F}},
+		"MaxInt":        {val: math.MaxInt64, data: []byte{0x02, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
+		"MinInt":        {val: math.MinInt64, data: []byte{0x02, 0x08, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 	}, nil, map[string]testCase[int]{
 		// Unmarshal
 		"Empty":              {data: []byte{0x02, 0x00}, wantErr: &SyntaxError{}},
@@ -189,6 +196,11 @@ func TestBigIntCodec(t *testing.T) {
 		"Zero":     {val: big.NewInt(0), data: []byte{0x02, 0x01, 0x00}},
 		"Positive": {val: big.NewInt(723), data: []byte{0x02, 0x02, 0x02, 0xD3}},
 		"Negative": {val: big.NewInt(-2), data: []byte{0x02, 0x01, 0xFE}},
+		"Pos128":   {val: big.NewInt(128), data: []byte{0x02, 0x02, 0x00, 0x80}},
+		"MinusOne": {val: big.NewInt(-1), data: []byte{0x02, 0x01, 0xFF}},
+		"Neg128":   {val: big.NewInt(-128), data: []byte{0x02, 0x01, 0x80}},
+		"Neg129":   {val: big.NewInt(-129), data: []byte{0x02, 0x02, 0xFF, 0x7F}},
+		"Neg256":   {val: big.NewInt(-256), data: []byte{0x02, 0x02, 0xFF, 0x00}},
 	}, nil, map[string]testCase[*big.Int]{
 		// Unmarshal
 		"Empty":      {data: []byte{0x02, 0x00}, wantErr: &SyntaxError{}},
@@ -208,6 +220,8 @@ func TestBitStringCodec(t *testing.T) {
 		// Marshal
 		"HalfByte":    {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 4}, data: []byte{0x03, 0x02, 0x04, 0xF0}},
 		"PartialByte": {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
+		"ExtraBytes":  {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
+		"Empty":       {val: asn1.BitString{}, data: []byte{0x03, 0x01, 0x00}},
 	}, map[string]testCase[asn1.BitString]{
 		// Unmarshal
 		"SingleByte":  {data: []byte{0x03, 0x02, 0x00, 0xF1}, val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}},
@@ -289,7 +303,7 @@ func TestNullCodec(t *testing.T) {
 		// Marshal
 		"AnyPointer":       {val: (*any)(nil), params: "nullable", data: []byte{0x05, 0x00}},
 		"IntPointer":       {val: (*int)(nil), params: "nullable", data: []byte{0x05, 0x00}},
-		"InterfacePointer": {val: (*BerEncoder)(nil), params: "nullable", data: []byte{0x05, 0x00}},
+		"InterfacePointer": {val: (*Marshaler)(nil), params: "nullable", data: []byte{0x05, 0x00}},
 		"Null":             {val: new(asn1.Null), data: []byte{0x05, 0x00}},
 	}, nil)
 	// Unmarshal
@@ -759,7 +773,13 @@ func TestRawValue(t *testing.T) {
 	testCodec(t, map[string]testCase[*RawValue]{
 		"Primitive":   {val: &RawValue{asn1.ClassApplication | 6, false, []byte{0x01, 0x02}}, data: []byte{0x46, 0x02, 0x01, 0x02}},
 		"Constructed": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x01, 0x02}}, data: []byte{0x66, 0x03, 0x02, 0x01, 0x02}},
-	}, nil, map[string]testCase[*RawValue]{
+	}, map[string]testCase[*RawValue]{
+		"ConstructedIndefiniteElement": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00}},
+			data: []byte{0x66, 0x07, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00}},
+		"InvalidConstructed":   {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x02, 0x01}}, wantErr: &tlv.SyntaxError{}},
+		"TruncatedConstructed": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x01, 0x01, 0x05}}, wantErr: &EncodeError{}},
+		"MissingTag":           {val: &RawValue{Bytes: []byte{0x01}}, wantErr: &EncodeError{}},
+	}, map[string]testCase[*RawValue]{
 		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: &tlv.SyntaxError{}},
 	})
 }

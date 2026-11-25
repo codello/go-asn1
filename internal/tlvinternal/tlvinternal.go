@@ -9,11 +9,12 @@ package tlvinternal
 
 import "codello.dev/asn1"
 
-// FinishPrimitive advances d, a *tlv.Decoder, past its current primitive data
-// value, if all of its bytes have been read. Otherwise, FinishPrimitive returns
-// an error. If the current data value is not primitive, FinishPrimitive has no
-// effect. FinishPrimitive does not read from the input.
-var FinishPrimitive func(d any) error
+// FinishPrimitive advances c, a *tlv.Decoder or *tlv.Encoder, past its current
+// primitive data value, if all of its bytes have been read or written.
+// Otherwise, FinishPrimitive returns an error. If the current data value is not
+// primitive, FinishPrimitive has no effect. FinishPrimitive does not read from
+// the input or write to the output.
+var FinishPrimitive func(c any) error
 
 // ExpectHeader sets the expected header of the next data value that e, a
 // *tlv.Encoder, writes. If the next header written by e is different, e returns

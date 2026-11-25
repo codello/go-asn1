@@ -42,8 +42,9 @@ type Flag bool
 
 // A RawValue represents an un-decoded data value. During decoding, the syntax of
 // structured encodings is validated so the Bytes are guaranteed to contain a
-// valid data value encoding. During encoding, the bytes are written as-is
-// without any validation.
+// valid data value encoding. During encoding, the bytes of a primitive data
+// value are written as-is. The bytes of a constructed data value must contain
+// valid data value encodings.
 type RawValue struct {
 	Tag         asn1.Tag
 	Constructed bool

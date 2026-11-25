@@ -6,8 +6,13 @@ package ber
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"testing"
+	"time"
+
+	"codello.dev/asn1"
+	"codello.dev/asn1/tlv"
 )
 
 func TestMarshal(t *testing.T) {
@@ -46,40 +51,234 @@ func TestMarshal(t *testing.T) {
 	}
 }
 
-func TestEncoder_Encode(t *testing.T) {
+func TestMarshal_Extensible(t *testing.T) {
+	type extensible struct {
+		A int
+		asn1.Extensible
+	}
+	got, err := Marshal(extensible{A: 1})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	if want := []byte{0x30, 0x03, 0x02, 0x01, 0x01}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+}
+
+func TestMarshalWrite(t *testing.T) {
 	// The writer intentionally does not implement io.ByteWriter.
 	var buf bytes.Buffer
 	w := struct{ io.Writer }{&buf}
 	want := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}
-	if err := NewEncoder(w).Encode(struct{ A, B int }{5, 6}); err != nil {
-		t.Fatalf("Encode() error = %v, want nil", err)
+	if err := MarshalWrite(w, struct{ A, B int }{5, 6}); err != nil {
+		t.Fatalf("MarshalWrite() error = %v, want nil", err)
 	}
 	if !bytes.Equal(buf.Bytes(), want) {
-		t.Errorf("Encode() wrote % X, want % X", buf.Bytes(), want)
+		t.Errorf("MarshalWrite() wrote % X, want % X", buf.Bytes(), want)
+	}
+
+	buf.Reset()
+	if err := MarshalWrite(w, struct{ A, B any }{5, make(chan int)}); err == nil {
+		t.Errorf("MarshalWrite() with unsupported type returned no error")
+	}
+	if buf.Len() != 0 {
+		t.Errorf("MarshalWrite() with unsupported type wrote % X, want nothing", buf.Bytes())
 	}
 }
 
-func TestSequenceOf(t *testing.T) {
+func TestMarshalEncode(t *testing.T) {
+	var buf bytes.Buffer
+	e := tlv.NewEncoder(&buf)
+	if err := MarshalEncode(e, 5); err != nil {
+		t.Fatalf("MarshalEncode() error = %v, want nil", err)
+	}
+	// The encoder is positioned after the data value.
+	if e.StackDepth() != 0 || e.OutputOffset() != 3 {
+		t.Errorf("after MarshalEncode(): StackDepth() = %d, OutputOffset() = %d, want 0, 3", e.StackDepth(), e.OutputOffset())
+	}
+	if err := MarshalEncode(e, true, Implicit(asn1.ClassContextSpecific|1)); err != nil {
+		t.Fatalf("MarshalEncode() error = %v, want nil", err)
+	}
+	if want := []byte{0x02, 0x01, 0x05, 0x81, 0x01, 0xFF}; !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("MarshalEncode() wrote % X, want % X", buf.Bytes(), want)
+	}
+}
+
+func TestSequence(t *testing.T) {
+	var s Sequence
+	s.Append(5)
+	s.Append("A", Implicit(asn1.ClassContextSpecific|0))
+	s.Append(true, Explicit(asn1.ClassContextSpecific|1))
+	got, err := Marshal(&s)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	want := []byte{0x30, 0x0B,
+		0x02, 0x01, 0x05,
+		0x80, 0x01, 'A',
+		0xA1, 0x03, 0x01, 0x01, 0xFF}
+	if !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+
+	t.Run("Tag", func(t *testing.T) {
+		s := Sequence{Tag: asn1.TagSet}
+		s.Append(5)
+		got, err := Marshal(&s)
+		if err != nil {
+			t.Fatalf("Marshal() error = %v, want nil", err)
+		}
+		if want := []byte{0x31, 0x03, 0x02, 0x01, 0x05}; !bytes.Equal(got, want) {
+			t.Errorf("Marshal() = % X, want % X", got, want)
+		}
+	})
+
+	t.Run("Error", func(t *testing.T) {
+		var s Sequence
+		s.Append(make(chan int))
+		if _, _, err := s.MarshalBER(); !errors.As(err, new(*UnsupportedTypeError)) {
+			t.Errorf("s.MarshalBER() error = %v, want UnsupportedTypeError", err)
+		}
+	})
+
+	t.Run("IndefiniteElement", func(t *testing.T) {
+		var s Sequence
+		s.Append(&testMarshaler{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}})
+		h, _, err := s.MarshalBER()
+		if err != nil {
+			t.Fatalf("s.MarshalBER() error = %v, want nil", err)
+		}
+		if h.Length != tlv.LengthIndefinite {
+			t.Errorf("s.MarshalBER() length = %d, want LengthIndefinite", h.Length)
+		}
+	})
+}
+
+// testMarshaler is a Marshaler that returns h and writes its data value with
+// write. If write is nil, the data value is written correctly.
+type testMarshaler struct {
+	h     tlv.Header
+	err   error
+	write func(e *tlv.Encoder, h tlv.Header) error
+}
+
+func (m *testMarshaler) MarshalBER() (tlv.Header, Writer, error) {
+	if m.write == nil {
+		return m.h, WriterFunc(writeEmpty), m.err
+	}
+	return m.h, WriterFunc(m.write), m.err
+}
+
+// writeEmpty writes h and empty contents.
+func writeEmpty(e *tlv.Encoder, h tlv.Header) error {
+	if _, err := e.WriteHeader(h); err != nil {
+		return err
+	}
+	if h.Constructed {
+		_, err := e.WriteHeader(tlv.EndOfContents)
+		return err
+	}
+	return nil
+}
+
+func TestMarshaler(t *testing.T) {
+	null := tlv.Header{Tag: asn1.TagNull}
 	tests := map[string]struct {
-		val  any
-		want []byte
+		m       *testMarshaler
+		opts    []Option
+		want    []byte
+		wantErr bool
 	}{
-		"Struct": {struct{ A, B int }{5, 6}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
-		"Slice":  {[]int{5, 6}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
+		"Primitive": {m: &testMarshaler{h: null}, want: []byte{0x05, 0x00}},
+		"Implicit": {m: &testMarshaler{h: null}, opts: []Option{Implicit(asn1.ClassContextSpecific | 2)},
+			want: []byte{0x82, 0x00}},
+		"Explicit": {m: &testMarshaler{h: null}, opts: []Option{Explicit(asn1.ClassContextSpecific | 2)},
+			want: []byte{0xA2, 0x02, 0x05, 0x00}},
+		"ConstructedIndefinite": {m: &testMarshaler{
+			h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite},
+			write: func(e *tlv.Encoder, h tlv.Header) error {
+				if _, err := e.WriteHeader(h); err != nil {
+					return err
+				}
+				for i := range 2 {
+					if err := MarshalEncode(e, i); err != nil {
+						return err
+					}
+				}
+				_, err := e.WriteHeader(tlv.EndOfContents)
+				return err
+			}}, want: []byte{0x30, 0x80, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01, 0x00, 0x00}},
+		"MarshalError": {m: &testMarshaler{h: null, err: errors.New("test")}, wantErr: true},
+		"MissingTag":   {m: &testMarshaler{h: tlv.Header{Length: 0}}, wantErr: true},
+		"IndefinitePrimitive": {m: &testMarshaler{h: tlv.Header{Tag: asn1.TagOctetString, Length: tlv.LengthIndefinite}},
+			wantErr: true},
+		"WrongHeader": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
+			_, err := e.WriteHeader(tlv.Header{Tag: asn1.TagBoolean, Length: 0})
+			return err
+		}}, wantErr: true},
+		"NoValue": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
+			return nil
+		}}, wantErr: true},
+		"TwoValues": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
+			if _, err := e.WriteHeader(h); err != nil {
+				return err
+			}
+			_, err := e.WriteHeader(h)
+			return err
+		}}, wantErr: true},
+		"Partial": {m: &testMarshaler{h: tlv.Header{Tag: asn1.TagOctetString, Length: 2}, write: func(e *tlv.Encoder, h tlv.Header) error {
+			w, err := e.WriteHeader(h)
+			if err != nil {
+				return err
+			}
+			return w.WriteByte(0x01)
+		}}, wantErr: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			s, err := SequenceOf(tt.val)
-			if err != nil {
-				t.Fatalf("SequenceOf() error = %v, want nil", err)
+			got, err := Marshal(tt.m, tt.opts...)
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("Marshal() = % X, want error", got)
+				}
+				return
 			}
-			got, err := Marshal(s)
 			if err != nil {
 				t.Fatalf("Marshal() error = %v, want nil", err)
 			}
 			if !bytes.Equal(got, tt.want) {
-				t.Errorf("Marshal(SequenceOf()) = % X, want % X", got, tt.want)
+				t.Errorf("Marshal() = % X, want % X", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestMarshaler_ErrorType(t *testing.T) {
+	_, err := Marshal(&testMarshaler{h: tlv.Header{Tag: asn1.TagNull}, err: errTest})
+	var ee *EncodeError
+	if !errors.As(err, &ee) || !errors.Is(err, errTest) {
+		t.Errorf("Marshal() error = %v, want EncodeError wrapping %v", err, errTest)
+	}
+}
+
+var errTest = errors.New("test error")
+
+// zeroIfEven is zero for all even values.
+type zeroIfEven int
+
+func (z zeroIfEven) IsZero() bool { return z%2 == 0 }
+
+func TestMarshal_OmitZeroIsZero(t *testing.T) {
+	type omit struct {
+		A zeroIfEven `asn1:"omitzero"`
+		B zeroIfEven `asn1:"omitzero"`
+		C time.Time  `asn1:"omitzero"`
+	}
+	got, err := Marshal(omit{A: 2, B: 3})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	if want := []byte{0x30, 0x03, 0x0A, 0x01, 0x03}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
 	}
 }

@@ -33,7 +33,7 @@ func ExplicitOption(tag asn1.Tag) Option { return Option{explicitOption, tag} }
 func NullableOption() Option { return Option{kind: nullableOption} }
 
 // Apply applies opts to p in order. A later option overrides an earlier one.
-func (p *FieldParameters) Apply(opts []Option) {
+func (p *FieldParameters) Apply(opts ...Option) {
 	for _, o := range opts {
 		switch o.kind {
 		case implicitOption:

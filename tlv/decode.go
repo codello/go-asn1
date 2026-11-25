@@ -6,7 +6,6 @@ import (
 	"math"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -243,10 +242,6 @@ func (r *RawReader) Discard(n int) (discarded int, err error) {
 //endregion
 
 //region Decoder
-
-func init() {
-	tlvinternal.FinishPrimitive = func(d any) error { return d.(*Decoder).finishPrimitive() }
-}
 
 // Decoder is a streaming decoder for the TLV format used by ASN.1 encoding
 // rules such as BER, DER or CER. It is used to read a stream of top-level

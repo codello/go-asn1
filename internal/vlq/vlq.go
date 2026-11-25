@@ -96,3 +96,11 @@ func Write[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](w io.ByteWriter, i T)
 
 	return l - 1 - j, err
 }
+
+// Append appends the VLQ encoding of i to dst and returns the extended buffer.
+func Append[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](dst []byte, i T) []byte {
+	for j := Size(i) - 1; j > 0; j-- {
+		dst = append(dst, byte(i>>(j*7))|0x80)
+	}
+	return append(dst, byte(i)&0x7f)
+}
