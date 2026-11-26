@@ -32,8 +32,8 @@ type marshalFunc func(p *encodePlan, v reflect.Value, tag asn1.Tag) error
 type unmarshalFunc func(d *tlv.Decoder, v reflect.Value) error
 
 // A codec encodes and decodes values of one Go type as one ASN.1 type. Codecs
-// are cached per [reflect.Type]. A Go type that cannot be encoded or decoded
-// has a nil marshal or unmarshal function.
+// are cached per [reflect.Type]. If a Go type cannot be encoded or decoded, the
+// marshal or unmarshal function returns an error.
 type codec struct {
 	marshal   marshalFunc
 	unmarshal unmarshalFunc
@@ -42,8 +42,7 @@ type codec struct {
 	// nil, all data values match.
 	match func(v reflect.Value, tag asn1.Tag) bool
 
-	// isZero reports whether v is zero. If isZero is nil, [reflect.Value.IsZero]
-	// decides.
+	// isZero reports whether v is zero.
 	isZero func(v reflect.Value) bool
 }
 
@@ -65,8 +64,7 @@ var nullCodec = makeNullCodec()
 // codecCache maps types to their *codec.
 var codecCache sync.Map
 
-// codecFor returns the codec for values of type t, or nil if t is not
-// supported. t must not be a pointer or interface type.
+// codecFor returns the codec for values of type t.
 //
 // The methods of t and *t take precedence over the built-in codecs in this
 // order: [Marshaler] and [Unmarshaler], known types of the asn1 package and
@@ -76,16 +74,131 @@ func codecFor(t reflect.Type) *codec {
 	if c, ok := codecCache.Load(t); ok {
 		return c.(*codec)
 	}
-	c := makeKnownTypeCodec(t)
-	if c == nil {
-		c = makeBinaryCodec(t, makeKindCodec(t))
-	}
-	c = makeMethodCodec(t, c)
-	if c.marshal == nil && c.unmarshal == nil {
-		c = nil
+	var c *codec
+	switch t.Kind() {
+	case reflect.Pointer:
+		c = makePointerCodec(t)
+	case reflect.Interface:
+		c = makeInterfaceCodec(t)
+	default:
+		c = makeKnownTypeCodec(t)
+		if c == nil {
+			c = makeKindCodec(t)
+			c = makeBinaryCodec(t, c)
+		}
+		c = makeMethodCodec(t, c)
+		if c.marshal == nil {
+			c.marshal = func(*encodePlan, reflect.Value, asn1.Tag) error {
+				return &UnsupportedTypeError{Type: t}
+			}
+		}
+		if c.unmarshal == nil {
+			c.unmarshal = func(_ *tlv.Decoder, v reflect.Value) error {
+				return &InvalidDecodeError{Value: v}
+			}
+		}
+		if c.isZero == nil {
+			c.isZero = reflect.Value.IsZero
+		}
 	}
 	actual, _ := codecCache.LoadOrStore(t, c)
 	return actual.(*codec)
+}
+
+// makePointerCodec returns the codec for the pointer type t. It uses the codec
+// of the element type. A nil pointer cannot be encoded. Decoding allocates a
+// new value for a nil pointer. A pointer is zero if it is nil, or if the
+// element type has an IsZero method that reports true.
+func makePointerCodec(t reflect.Type) *codec {
+	// The element codec is resolved on first use, so that recursive types do
+	// not recurse in codecFor.
+	elem := sync.OnceValue(func() *codec { return codecFor(t.Elem()) })
+	// A pointer to an interface can refer to itself:
+	//     var v any
+	//     v = &v
+	selfRef := func(v reflect.Value) bool {
+		return t.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v
+	}
+	_, hasIsZero := implements(t.Elem(), zeroerType)
+	return &codec{
+		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
+			if v.IsNil() {
+				return &EncodeError{v, errors.New("nil pointer")}
+			}
+			if selfRef(v) {
+				return &UnsupportedTypeError{Type: t.Elem(), msg: "cannot encode self-referential value"}
+			}
+			return elem().marshal(p, v.Elem(), tag)
+		},
+		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
+			if v.IsNil() {
+				v.Set(reflect.New(t.Elem()))
+			} else if selfRef(v) {
+				// Decode as if the interface was nil.
+				return unmarshalAny(d, v.Elem())
+			}
+			return elem().unmarshal(d, v.Elem())
+		},
+		match: func(v reflect.Value, tag asn1.Tag) bool {
+			c := elem()
+			switch {
+			case c.match == nil:
+				return true
+			case v.IsNil():
+				return c.match(reflect.Zero(t.Elem()), tag)
+			case selfRef(v):
+				// unmarshalAny accepts all tags.
+				return true
+			}
+			return c.match(v.Elem(), tag)
+		},
+		isZero: func(v reflect.Value) bool {
+			return v.IsNil() || hasIsZero && elem().isZero(v.Elem())
+		},
+	}
+}
+
+// makeInterfaceCodec returns the codec for the interface type t. It uses the
+// codec of the dynamic type. A nil interface cannot be encoded. Decoding into a
+// nil empty interface selects the Go type by the tag. Otherwise, the interface
+// must hold a non-nil pointer. An interface is zero if it is nil.
+func makeInterfaceCodec(t reflect.Type) *codec {
+	// pointer returns the non-nil pointer held by v, or an invalid value.
+	pointer := func(v reflect.Value) reflect.Value {
+		if v.IsNil() || v.Elem().Kind() != reflect.Pointer || v.Elem().IsNil() {
+			return reflect.Value{}
+		}
+		return v.Elem()
+	}
+	return &codec{
+		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
+			if v.IsNil() {
+				return &EncodeError{v, errors.New("nil interface")}
+			}
+			return codecFor(v.Elem().Type()).marshal(p, v.Elem(), tag)
+		},
+		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
+			if v.IsNil() && t.NumMethod() == 0 {
+				return unmarshalAny(d, v)
+			}
+			e := pointer(v)
+			if !e.IsValid() {
+				return &InvalidDecodeError{Value: v}
+			}
+			return codecFor(e.Type()).unmarshal(d, e)
+		},
+		match: func(v reflect.Value, tag asn1.Tag) bool {
+			e := pointer(v)
+			if !e.IsValid() {
+				// unmarshalAny accepts all tags. Otherwise, unmarshal reports
+				// the error.
+				return true
+			}
+			c := codecFor(e.Type())
+			return c.match == nil || c.match(e, tag)
+		},
+		isZero: func(v reflect.Value) bool { return v.IsNil() },
+	}
 }
 
 // makeMethodCodec returns c with the functions replaced that the methods of t

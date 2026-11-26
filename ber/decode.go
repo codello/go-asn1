@@ -177,11 +177,11 @@ func (e *StructuralError) Unwrap() error {
 
 // decodeValue decodes the next data value of d into v. If v does not match the
 // data value, decodeValue returns an error wrapping errTagMismatch before it
-// reads any part of the data value.
+// reads any part of the data value. c must be the codec for the type of v.
 //
 // A zero Tag or ByteOffset of a SyntaxError or StructuralError is set to the
 // tag or offset of the data value.
-func decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
 	h, err := d.PeekHeader()
 	if err != nil {
 		return err
@@ -194,11 +194,14 @@ func decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameter
 			Err: fmt.Errorf("expected %s: %w", params.Tag.String(), errTagMismatch)}
 	}
 	if params.Explicit {
-		return decodeExplicit(d, h, v, params)
+		return c.decodeExplicit(d, h, v, params)
 	}
-	unmarshal, v, err := makeUnmarshaler(h, v, params)
-	if err != nil {
-		return err
+	unmarshal := c.unmarshal
+	if params.Nullable && h.Tag == asn1.TagNull {
+		unmarshal = nullCodec.unmarshal
+	} else if params.Tag == 0 && c.match != nil && !c.match(v, h.Tag) {
+		// A tag from struct tags or options has already been checked.
+		return &StructuralError{Tag: h.Tag, Type: v.Type(), Err: errTagMismatch}
 	}
 
 	offset := d.InputOffset()
@@ -217,8 +220,9 @@ func decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameter
 	return err
 }
 
-// decodeExplicit decodes a data value with the EXPLICIT tag h into v.
-func decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params internal.FieldParameters) error {
+// decodeExplicit decodes a data value with the EXPLICIT tag h into v. c must be
+// the codec for the type of v.
+func (c *codec) decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params internal.FieldParameters) error {
 	offset := d.InputOffset()
 	if !h.Constructed {
 		return &SyntaxError{Tag: h.Tag, ByteOffset: offset, Err: errors.New("primitive encoding of EXPLICIT tag")}
@@ -238,7 +242,7 @@ func decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params intern
 		v.SetBool(true)
 	} else {
 		params.Tag, params.Explicit = 0, false
-		if err = decodeValue(d, v, params); err != nil {
+		if err = c.decodeValue(d, v, params); err != nil {
 			return err
 		}
 	}
@@ -254,68 +258,6 @@ func decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params intern
 
 // flagType is the type of Flag.
 var flagType = reflect.TypeFor[Flag]()
-
-// makeUnmarshaler walks down v allocating pointers as needed, until it gets to a
-// non-pointer, and returns the unmarshal function for the value that it finds.
-// If the value does not match h, an error wrapping errTagMismatch is returned.
-// If v cannot be decoded, makeUnmarshaler returns an InvalidDecodeError.
-func makeUnmarshaler(h tlv.Header, v reflect.Value, params internal.FieldParameters) (unmarshalFunc, reflect.Value, error) {
-	if params.Nullable && h.Tag == asn1.TagNull {
-		return nullCodec.unmarshal, v, nil
-	}
-
-	// if we encounter a (potentially nested) nil pointer we store it in field and
-	// continue to operate on a newValue. If we find a match we set field to the
-	// newValue.
-	var field, fieldValue reflect.Value
-	for v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer {
-		if v.Kind() == reflect.Interface {
-			if v.IsNil() && v.NumMethod() == 0 {
-				return unmarshalAny, v, nil
-			}
-			// Load value from interface, but only if the result will be usefully
-			// addressable.
-			if e := v.Elem(); !v.IsNil() && e.Kind() == reflect.Pointer && !e.IsNil() {
-				v = e
-				continue
-			}
-			return nil, v, &InvalidDecodeError{Value: v}
-		}
-
-		// Prevent infinite loop if v is an interface pointing to its own address:
-		//     var v interface{}
-		//     v = &v
-		// In this case we pretend the value was set to nil and continue.
-		if v.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v {
-			return unmarshalAny, v.Elem(), nil
-		}
-		if v.IsNil() {
-			// Allocate a value for the pointer so that we can invoke methods. We do not set
-			// the value immediately because we don't know yet if the value matches the type.
-			if field.IsValid() {
-				v.Set(reflect.New(v.Type().Elem()))
-			} else {
-				field = v
-				fieldValue = reflect.New(v.Type().Elem())
-				v = fieldValue
-			}
-		}
-		v = v.Elem()
-	}
-
-	c := codecFor(v.Type())
-	if c == nil || c.unmarshal == nil {
-		return nil, v, &InvalidDecodeError{Value: v}
-	}
-	// A tag from struct tags or options has already been checked.
-	if params.Tag == 0 && c.match != nil && !c.match(v, h.Tag) {
-		return nil, v, &StructuralError{Tag: h.Tag, Type: v.Type(), Err: errTagMismatch}
-	}
-	if field.IsValid() {
-		field.Set(fieldValue)
-	}
-	return c.unmarshal, v, nil
-}
 
 // universalTypes maps UNIVERSAL tags to the Go types that are used when
 // decoding into an interface{}. Other data values are decoded as [RawValue].
@@ -367,9 +309,10 @@ func unmarshalAny(d *tlv.Decoder, v reflect.Value) error {
 }
 
 // decodeElements decodes the remaining data values of the current constructed
-// data value of d into the slice or array v. decodeElements also reads the
-// end-of-contents. At the top level of d, decodeElements reads until io.EOF.
-func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
+// data value of d into the slice or array v. c must be the codec for the
+// element type of v. decodeElements also reads the end-of-contents. At the top
+// level of d, decodeElements reads until io.EOF.
+func (c *codec) decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
 	slice := v
 	if v.Kind() == reflect.Slice {
 		if v.IsNil() {
@@ -397,7 +340,7 @@ func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParame
 		}
 		// allocate a new addressable zero value
 		vp := reflect.New(v.Type().Elem())
-		if err = decodeValue(d, vp.Elem(), params); err != nil {
+		if err = c.decodeValue(d, vp.Elem(), params); err != nil {
 			return err
 		}
 		if v.Kind() == reflect.Slice {
@@ -497,7 +440,7 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...Option) error {
 	}
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	return decodeValue(d, rv.Elem(), params)
+	return codecFor(rv.Elem().Type()).decodeValue(d, rv.Elem(), params)
 }
 
 // UnmarshalDecodeAll decodes the remaining data values of the current
@@ -516,7 +459,7 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...Option) error {
 	}
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	return decodeElements(d, rv.Elem(), params)
+	return codecFor(rv.Elem().Type().Elem()).decodeElements(d, rv.Elem(), params)
 }
 
 //endregion

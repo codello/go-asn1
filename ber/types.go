@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -101,10 +102,10 @@ func makeKindCodec(t reflect.Type) *codec {
 		if t.Elem().Kind() == reflect.Uint8 {
 			return makeBytesCodec()
 		}
-		return makeSequenceCodec()
+		return makeSequenceCodec(t)
 	case reflect.Map:
 		if t.Elem() == emptyStructType {
-			return makeSetCodec()
+			return makeSetCodec(t)
 		}
 	case reflect.Struct:
 		return makeStructCodec(t)
@@ -114,7 +115,7 @@ func makeKindCodec(t reflect.Type) *codec {
 			y := t.In(0)
 			if y.Kind() == reflect.Func && y.NumIn() == 1 && y.NumOut() == 1 && !y.IsVariadic() &&
 				y.Out(0).Kind() == reflect.Bool {
-				return makeSeqCodec()
+				return makeSeqCodec(y.In(0))
 			}
 		}
 	}
@@ -1542,14 +1543,17 @@ tz:
 
 // The SEQUENCE type is also implemented by Sequence.
 
-// makeSequenceCodec returns the codec for slices and arrays as SEQUENCE OF.
-func makeSequenceCodec() *codec {
+// makeSequenceCodec returns the codec for the slice or array type t as
+// SEQUENCE OF.
+func makeSequenceCodec(t reflect.Type) *codec {
+	elem := sync.OnceValue(func() *codec { return codecFor(t.Elem()) })
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))
 			defer p.endConstructed()
+			c := elem()
 			for j := range v.Len() {
-				if err := p.addValue(v.Index(j), internal.FieldParameters{}); err != nil {
+				if err := c.planValue(p, v.Index(j), internal.FieldParameters{}); err != nil {
 					return err
 				}
 			}
@@ -1566,7 +1570,7 @@ func makeSequenceCodec() *codec {
 			if !h.Constructed {
 				return &SyntaxError{Err: errPrimitive}
 			}
-			return decodeElements(d, v, internal.FieldParameters{})
+			return elem().decodeElements(d, v, internal.FieldParameters{})
 		},
 		match: func(_ reflect.Value, tag asn1.Tag) bool {
 			return tag == asn1.TagSequence || tag == asn1.TagSet
@@ -1589,15 +1593,27 @@ func makeStructCodec(t reflect.Type) *codec {
 			},
 		}
 	}
+	// The field codecs are resolved on first use, so that recursive types do
+	// not recurse in codecFor.
+	codecs := sync.OnceValue(func() []*codec {
+		cs := make([]*codec, len(fields))
+		for i, f := range fields {
+			if f.Type != internal.ExtensibleType {
+				cs[i] = codecFor(f.Type)
+			}
+		}
+		return cs
+	})
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))
 			defer p.endConstructed()
-			for _, f := range fields {
+			cs := codecs()
+			for i, f := range fields {
 				if f.Type == internal.ExtensibleType {
 					continue
 				}
-				if err := p.addValue(v.FieldByIndex(f.Index), f.Params); err != nil {
+				if err := cs[i].planValue(p, v.FieldByIndex(f.Index), f.Params); err != nil {
 					return err
 				}
 			}
@@ -1612,7 +1628,8 @@ func makeStructCodec(t reflect.Type) *codec {
 				return &SyntaxError{Err: errPrimitive}
 			}
 			extensible := false
-			for _, f := range fields {
+			cs := codecs()
+			for i, f := range fields {
 				if f.Type == internal.ExtensibleType {
 					extensible = true
 					continue
@@ -1628,7 +1645,7 @@ func makeStructCodec(t reflect.Type) *codec {
 					continue
 				}
 				offset := d.InputOffset()
-				err = decodeValue(d, v.FieldByIndex(f.Index), f.Params)
+				err = cs[i].decodeValue(d, v.FieldByIndex(f.Index), f.Params)
 				if f.Params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
 					continue
 				} else if err != nil {
@@ -1662,21 +1679,26 @@ func makeStructCodec(t reflect.Type) *codec {
 	}
 }
 
-// makeSeqCodec returns the codec for iterator functions as SEQUENCE OF with
-// indefinite length. A nil function is an empty SEQUENCE OF.
-func makeSeqCodec() *codec {
+// makeSeqCodec returns the codec for iterator functions that yield values of
+// type elem, as SEQUENCE OF with indefinite length. A nil function is an empty
+// SEQUENCE OF.
+func makeSeqCodec(elem reflect.Type) *codec {
+	c := sync.OnceValue(func() *codec { return codecFor(elem) })
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			h := tlv.Header{Tag: cmp.Or(tag, asn1.TagSequence), Constructed: true, Length: tlv.LengthIndefinite}
-			p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v}})
+			p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v, c()}})
 			return nil
 		},
 	}
 }
 
 // seqDataValue is the [DataValue] for an iterator function. It encodes each
-// element when the function yields it.
-type seqDataValue struct{ v reflect.Value }
+// element with the codec c when the function yields it.
+type seqDataValue struct {
+	v reflect.Value
+	c *codec
+}
 
 func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	if _, err := e.WriteHeader(h); err != nil {
@@ -1684,7 +1706,7 @@ func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	}
 	if !sv.v.IsNil() {
 		for x := range sv.v.Seq() {
-			if err := encodeValue(e, x, internal.FieldParameters{}); err != nil {
+			if err := sv.c.encodeValue(e, x, internal.FieldParameters{}); err != nil {
 				return err
 			}
 		}
@@ -1697,14 +1719,16 @@ func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 
 //region [UNIVERSAL 17] SET
 
-// makeSetCodec returns the codec for the ASN.1 SET type.
-func makeSetCodec() *codec {
+// makeSetCodec returns the codec for the map type t as the ASN.1 SET type.
+func makeSetCodec(t reflect.Type) *codec {
+	key := sync.OnceValue(func() *codec { return codecFor(t.Key()) })
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			p.beginConstructed(cmp.Or(tag, asn1.TagSet))
 			defer p.endConstructed()
+			c := key()
 			for iter := v.MapRange(); iter.Next(); {
-				if err := p.addValue(iter.Key(), internal.FieldParameters{}); err != nil {
+				if err := c.planValue(p, iter.Key(), internal.FieldParameters{}); err != nil {
 					return err
 				}
 			}
@@ -1720,6 +1744,7 @@ func makeSetCodec() *codec {
 				return &SyntaxError{Err: errPrimitive}
 			}
 			keyType := v.Type().Key()
+			c := key()
 			empty := reflect.ValueOf(struct{}{})
 			if v.IsNil() {
 				v.Set(reflect.MakeMap(v.Type()))
@@ -1735,7 +1760,7 @@ func makeSetCodec() *codec {
 					break
 				}
 				k := reflect.New(keyType).Elem()
-				if err = decodeValue(d, k, internal.FieldParameters{}); err != nil {
+				if err = c.decodeValue(d, k, internal.FieldParameters{}); err != nil {
 					return err
 				}
 				v.SetMapIndex(k, empty)

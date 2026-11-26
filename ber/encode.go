@@ -85,11 +85,6 @@ func (e *UnsupportedTypeError) Error() string {
 	if e.Type == nil {
 		return "ber: cannot encode or marshal nil value"
 	}
-	if e.Type.Kind() == reflect.Pointer {
-		return "ber: cannot encode nil pointer of type: " + e.Type.String()
-	} else if e.Type.Kind() == reflect.Interface {
-		return "ber: cannot encode nil interface of type: " + e.Type.String()
-	}
 	return "ber: cannot encode value of type " + e.Type.String() + ": unsupported Go type"
 }
 
@@ -149,6 +144,10 @@ type sequenceElement struct {
 func (s *Sequence) Append(v any, opts ...Option) {
 	e := sequenceElement{v: reflect.ValueOf(v)}
 	e.params.Apply(opts...)
+	if s.elements == nil {
+		// Most sequences have a few elements, so this saves allocations.
+		s.elements = make([]sequenceElement, 0, 4)
+	}
 	s.elements = append(s.elements, e)
 }
 
@@ -159,54 +158,15 @@ func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 	p := &encodePlan{values: make([]planEntry, 0, len(s.elements))}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
-		if err := p.addValue(e.v, e.params); err != nil {
+		if !e.v.IsValid() {
+			return tlv.Header{}, nil, &UnsupportedTypeError{}
+		}
+		if err := codecFor(e.v.Type()).planValue(p, e.v, e.params); err != nil {
 			return tlv.Header{}, nil, err
 		}
 	}
 	h.Length = p.finalize()
 	return h, p, nil
-}
-
-//endregion
-
-//region makeMarshaler
-
-// makeMarshaler walks down v through pointers and interfaces and returns the
-// marshal function for the value that it finds. If v is to be omitted, the
-// function is nil.
-func makeMarshaler(v reflect.Value, params internal.FieldParameters) (marshalFunc, reflect.Value, error) {
-	if !v.IsValid() {
-		return nil, v, &UnsupportedTypeError{}
-	}
-	for (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
-		// Prevent infinite loop if v is an interface pointing to its own address:
-		//     var v interface{}
-		//     v = &v
-		if v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v {
-			return nil, v, &UnsupportedTypeError{Type: v.Elem().Type(), msg: "cannot encode self-referential value"}
-		}
-		v = v.Elem()
-	}
-
-	var c *codec
-	if v.Kind() != reflect.Interface && v.Kind() != reflect.Pointer {
-		c = codecFor(v.Type())
-	}
-	if c != nil && c.marshal == nil {
-		c = nil
-	}
-	if params.OmitZero || params.Nullable {
-		if c == nil || (c.isZero != nil && c.isZero(v)) || (c.isZero == nil && v.IsZero()) {
-			if params.OmitZero {
-				return nil, v, nil
-			}
-			return nullCodec.marshal, v, nil
-		}
-	}
-	if c == nil {
-		return nil, v, &UnsupportedTypeError{Type: v.Type()}
-	}
-	return c.marshal, v, nil
 }
 
 //endregion
@@ -222,12 +182,15 @@ type encodePlan struct {
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
 }
 
-// addValue adds the data value for v to p. If v is omitted, addValue adds
-// nothing to p.
-func (p *encodePlan) addValue(v reflect.Value, params internal.FieldParameters) error {
-	marshal, v, err := makeMarshaler(v, params)
-	if marshal == nil || err != nil {
-		return err
+// planValue adds the data value for v to p. c must be the codec for the type of
+// v. If v is omitted, planValue adds nothing to p.
+func (c *codec) planValue(p *encodePlan, v reflect.Value, params internal.FieldParameters) error {
+	marshal := c.marshal
+	if (params.OmitZero || params.Nullable) && c.isZero(v) {
+		if params.OmitZero {
+			return nil
+		}
+		marshal = nullCodec.marshal
 	}
 	tag := params.Tag
 	if params.Explicit {
@@ -455,7 +418,11 @@ func Marshal(v any, opts ...Option) ([]byte, error) {
 	defer s.release()
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	if err := s.addValue(reflect.ValueOf(v), params); err != nil {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return nil, &UnsupportedTypeError{}
+	}
+	if err := codecFor(rv.Type()).planValue(&s.encodePlan, rv, params); err != nil {
 		return nil, err
 	}
 	if n := s.finalize(); n != tlv.LengthIndefinite {
@@ -478,7 +445,11 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 	defer s.release()
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	if err := s.addValue(reflect.ValueOf(v), params); err != nil {
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return &UnsupportedTypeError{}
+	}
+	if err := codecFor(rv.Type()).planValue(&s.encodePlan, rv, params); err != nil {
 		return err
 	}
 	s.finalize()
@@ -491,14 +462,19 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 func MarshalEncode(e *tlv.Encoder, v any, opts ...Option) error {
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	return encodeValue(e, reflect.ValueOf(v), params)
+	rv := reflect.ValueOf(v)
+	if !rv.IsValid() {
+		return &UnsupportedTypeError{}
+	}
+	return codecFor(rv.Type()).encodeValue(e, rv, params)
 }
 
-// encodeValue plans and writes the data value for v to e.
-func encodeValue(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
+// encodeValue plans and writes the data value for v to e. c must be the codec
+// for the type of v.
+func (c *codec) encodeValue(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
 	s := newEncodeState()
 	defer s.release()
-	if err := s.addValue(v, params); err != nil {
+	if err := c.planValue(&s.encodePlan, v, params); err != nil {
 		return err
 	}
 	s.finalize()
