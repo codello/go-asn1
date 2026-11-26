@@ -30,6 +30,12 @@ func TestStructFields(t *testing.T) {
 				Embedded
 			}{}, 3,
 		},
+		"EmbeddedTag": {
+			struct {
+				X        string
+				Embedded `asn1:"tag:1,optional"`
+			}{}, 2,
+		},
 		"NonExported": {
 			struct {
 				a int
@@ -132,11 +138,22 @@ func TestStructFields_Error(t *testing.T) {
 	type Embedded struct {
 		A int `asn1:"optinal"`
 	}
+	type A struct{ X int }
 	tests := map[string]any{
 		"Field": struct {
 			A int `asn1:"tag:99999"`
 		}{},
 		"Embedded": struct{ Embedded }{},
+		"EmbeddedOptional": struct {
+			A `asn1:"optional"`
+		}{},
+		"EmbeddedNullable": struct {
+			A `asn1:"nullable"`
+		}{},
+		"Extensible": struct {
+			B int
+			A asn1.Extensible `asn1:"omitzero"`
+		}{},
 	}
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {

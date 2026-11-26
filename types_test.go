@@ -170,6 +170,27 @@ func TestItoaN(t *testing.T) {
 	}
 }
 
+func TestBitString_String(t *testing.T) {
+	tests := map[string]struct {
+		s    BitString
+		want string
+	}{
+		"Empty":         {BitString{}, "''B"},
+		"LeadingZeros":  {BitString{[]byte{0x05}, 8}, "'00000101'B"},
+		"Padding":       {BitString{[]byte{0xA0}, 3}, "'101'B"},
+		"MultipleBytes": {BitString{[]byte{0x0F, 0xF0, 0x80}, 17}, "'00001111111100001'B"},
+		"ExtraBytes":    {BitString{[]byte{0xFF, 0xFF}, 4}, "'1111'B"},
+		"Invalid":       {BitString{[]byte{0x80}, 12}, "'10000000'B"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.s.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBMPString_IsValid(t *testing.T) {
 	tests := map[string]struct {
 		s    BMPString

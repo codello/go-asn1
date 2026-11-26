@@ -152,6 +152,13 @@ func appendFields(fields []Field, t reflect.Type, index []int) ([]Field, error) 
 		if params.Ignore || !field.IsExported() && !embedded {
 			continue
 		}
+		switch {
+		case params == FieldParameters{}:
+		case embedded:
+			return nil, fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)
+		case field.Type == ExtensibleType:
+			return nil, fmt.Errorf("struct field %s of type asn1.Extensible cannot have options", field.Name)
+		}
 		fi := append(slices.Clip(index), i)
 		if embedded {
 			if fields, err = appendFields(fields, field.Type, fi); err != nil {

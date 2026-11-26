@@ -43,15 +43,14 @@
 //
 // ASN.1 data can be defined via Go structs. Take the following example:
 //
-//	DEFINITIONS
-//	IMPLICIT TAGS
-//	BEGIN
+//	MyModule DEFINITIONS IMPLICIT TAGS ::= BEGIN
 //
 //	MyType ::= SEQUENCE {
-//		Num                  INTEGER
-//		Str                  UTF8String   OPTIONAL
-//		Data [APPLICATION 5] OCTET STRING
+//		num                  INTEGER,
+//		str                  UTF8String   OPTIONAL,
+//		data [APPLICATION 5] OCTET STRING
 //	}
+//
 //	END
 //
 // This could be translated into the following Go type:
@@ -182,7 +181,7 @@ func (t Tag) Number() uint {
 // String returns a string representation t in a format similar to the one used
 // in ASN.1 notation. The tag number is enclosed by square brackets and prefixed
 // with the class used. To avoid ambiguity, the UNIVERSAL word is used for
-// universal tags, although this is not valid ASN.1 syntax.
+// universal tags.
 func (t Tag) String() string {
 	n := strconv.FormatUint(uint64(t.Number()), 10)
 	switch t.Class() {

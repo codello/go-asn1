@@ -20,16 +20,15 @@ by using standard Go types such as `struct`s as base building blocks.
 Consider the following data structure:
 
 ```asn1
-DEFINITIONS
-IMPLICIT TAGS
-BEGIN
+MyModule DEFINITIONS IMPLICIT TAGS ::= BEGIN
 
 MyType ::= SEQUENCE {
-    Num                  INTEGER
-    Str                  UTF8String   OPTIONAL
-    Data [APPLICATION 5] OCTET STRING
+    num                  INTEGER,
+    str                  UTF8String   OPTIONAL,
+    data [APPLICATION 5] OCTET STRING,
     ...
 }
+
 END
 ```
 
@@ -79,27 +78,37 @@ package main
 
 import (
 	"io"
+	"log"
 
 	"codello.dev/asn1/ber"
 )
 
-var val *MyType // see example above
+var val MyType // see example above
 
 func main() {
 	// decode from a byte slice
 	var data []byte
-	err := ber.Unmarshal(data, &val)
+	if err := ber.Unmarshal(data, &val); err != nil {
+		log.Fatal(err)
+	}
 
 	// decode from an io.Reader
 	var r io.Reader
-	err = ber.UnmarshalRead(r, &val)
+	if err := ber.UnmarshalRead(r, &val); err != nil {
+		log.Fatal(err)
+	}
 
 	// encode to a byte slice
-	data, err = ber.Marshal(val)
+	data, err := ber.Marshal(val)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// encode into an io.Writer
 	var w io.Writer
-	err = ber.MarshalWrite(w, val)
+	if err := ber.MarshalWrite(w, val); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 

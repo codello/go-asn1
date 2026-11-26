@@ -72,19 +72,17 @@ func (s BitString) RightAlign() []byte {
 	return a
 }
 
-// String formats s into a readable binary representation. Bits will be grouped
-// into bytes. The last group may have fewer than 8 characters.
+// String returns the ASN.1 value notation of s as a bstring, for example
+// '0101'B.
 func (s BitString) String() string {
-	if len(s.Bytes) == 0 {
-		return ""
-	}
+	n := min(max(s.BitLength, 0), len(s.Bytes)*8)
 	var sb strings.Builder
-	sb.Grow(s.BitLength)
-	for _, b := range s.Bytes[:len(s.Bytes)-1] {
-		sb.WriteString(strconv.FormatUint(uint64(b), 2))
-		sb.WriteByte(' ')
+	sb.Grow(n + 3)
+	sb.WriteByte('\'')
+	for i := range n {
+		sb.WriteByte('0' + s.Bytes[i/8]>>(7-i%8)&1)
 	}
-	sb.WriteString(strconv.FormatUint(uint64(s.Bytes[len(s.Bytes)-1]>>s.BitLength), 2))
+	sb.WriteString("'B")
 	return sb.String()
 }
 
@@ -104,6 +102,9 @@ func (s BitString) String() string {
 //
 // See also section 24 of Rec. ITU-T X.680.
 type Null struct{}
+
+// String returns the ASN.1 value notation of NULL.
+func (Null) String() string { return "NULL" }
 
 //endregion
 
