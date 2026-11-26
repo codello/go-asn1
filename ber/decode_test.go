@@ -472,3 +472,50 @@ func TestUnmarshalDecode_FinishesValue(t *testing.T) {
 		}
 	})
 }
+
+// valueMatcher has MatchBER on the value receiver and UnmarshalBER on the
+// pointer receiver.
+type valueMatcher struct{ testUnmarshaler }
+
+func (valueMatcher) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBoolean }
+
+func TestUnmarshal_MatcherValueReceiver(t *testing.T) {
+	type target struct {
+		A valueMatcher `asn1:"optional"`
+		B int
+	}
+	t.Run("Absent", func(t *testing.T) {
+		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
+		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x15}, &v); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		if v.A.Tag != 0 || v.B != 0x15 {
+			t.Errorf("Unmarshal() = %+v, want A absent, B = 21", v)
+		}
+	})
+	t.Run("Present", func(t *testing.T) {
+		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
+		if err := Unmarshal([]byte{0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x15}, &v); err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		if v.A.Tag != asn1.TagBoolean || v.B != 0x15 {
+			t.Errorf("Unmarshal() = %+v, want A with BOOLEAN, B = 21", v)
+		}
+	})
+}
+
+// bmpName is a string type that matches BMPString instead of UTF8String.
+type bmpName string
+
+func (bmpName) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBMPString }
+
+func TestUnmarshal_MatcherSelectsType(t *testing.T) {
+	// The tag of the data value selects the decoding: BMPString, not UTF8String.
+	var got bmpName
+	if err := Unmarshal([]byte{0x1E, 0x02, 0x00, 0x41}, &got); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if got != "A" {
+		t.Errorf("Unmarshal() = %q, want %q", got, "A")
+	}
+}

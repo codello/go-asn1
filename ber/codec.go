@@ -5,59 +5,21 @@
 package ber
 
 import (
+	"cmp"
 	"encoding"
+	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/tlvinternal"
+	"codello.dev/asn1/tlv"
 )
 
-// makeEncoder walks down v through pointers and interfaces and returns the
-// marshal function for the value that it finds. If v is to be omitted, the
-// function is nil.
-func makeEncoder(v reflect.Value, params internal.FieldParameters) (marshalFunc, reflect.Value, error) {
-	if !v.IsValid() {
-		return nil, v, &UnsupportedTypeError{}
-	}
-	// If v is a named type and is addressable, start with its address, so that if
-	// the type has pointer methods, we find them.
-	if v.Kind() != reflect.Pointer && v.Type().Name() != "" && v.CanAddr() {
-		v = v.Addr()
-	}
-	for (v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer) && !v.IsNil() {
-		if v.Kind() == reflect.Pointer {
-			// For a pointer type, only Marshaler and encoding.BinaryMarshaler
-			// provide a codec.
-			if c := codecFor(v.Type()); c != nil {
-				return c.marshal, v, nil
-			}
-			// Prevent infinite loop if v is an interface pointing to its own address:
-			//     var v interface{}
-			//     v = &v
-			if v.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v {
-				return nil, v, &UnsupportedTypeError{Type: v.Elem().Type(), msg: "cannot encode self-referential value"}
-			}
-		}
-		v = v.Elem()
-	}
-
-	var c *codec
-	if v.Kind() != reflect.Interface && v.Kind() != reflect.Pointer {
-		c = codecFor(v.Type())
-	}
-	if params.OmitZero || params.Nullable {
-		if c == nil || (c.isZero != nil && c.isZero(v)) || (c.isZero == nil && v.IsZero()) {
-			if params.OmitZero {
-				return nil, v, nil
-			}
-			return nullCodec.marshal, v, nil
-		}
-	}
-	if c == nil {
-		return nil, v, &UnsupportedTypeError{Type: v.Type()}
-	}
-	return c.marshal, v, nil
+// matchTag returns a match function that accepts only data values with tag t.
+func matchTag(t asn1.Tag) func(reflect.Value, asn1.Tag) bool {
+	return func(_ reflect.Value, tag asn1.Tag) bool { return tag == t }
 }
 
 //region type codec
@@ -66,10 +28,19 @@ func makeEncoder(v reflect.Value, params internal.FieldParameters) (marshalFunc,
 // the tag of the data value.
 type marshalFunc func(p *encodePlan, v reflect.Value, tag asn1.Tag) error
 
-// A codec encodes values of one Go type as one ASN.1 type. Codecs are cached
-// per [reflect.Type].
+// unmarshalFunc decodes the next data value of d into v. v must be settable.
+type unmarshalFunc func(d *tlv.Decoder, v reflect.Value) error
+
+// A codec encodes and decodes values of one Go type as one ASN.1 type. Codecs
+// are cached per [reflect.Type]. A Go type that cannot be encoded or decoded
+// has a nil marshal or unmarshal function.
 type codec struct {
-	marshal marshalFunc
+	marshal   marshalFunc
+	unmarshal unmarshalFunc
+
+	// match reports whether a data value with the tag matches v. If match is
+	// nil, all data values match.
+	match func(v reflect.Value, tag asn1.Tag) bool
 
 	// isZero reports whether v is zero. If isZero is nil, [reflect.Value.IsZero]
 	// decides.
@@ -79,9 +50,12 @@ type codec struct {
 type zeroer interface{ IsZero() bool }
 
 var (
-	marshalerType       = reflect.TypeFor[Marshaler]()
-	binaryMarshalerType = reflect.TypeFor[encoding.BinaryMarshaler]()
-	zeroerType          = reflect.TypeFor[zeroer]()
+	marshalerType         = reflect.TypeFor[Marshaler]()
+	unmarshalerType       = reflect.TypeFor[Unmarshaler]()
+	matcherType           = reflect.TypeFor[Matcher]()
+	binaryMarshalerType   = reflect.TypeFor[encoding.BinaryMarshaler]()
+	binaryUnmarshalerType = reflect.TypeFor[encoding.BinaryUnmarshaler]()
+	zeroerType            = reflect.TypeFor[zeroer]()
 )
 
 // nullCodec is the codec for nil values and zero values that are encoded as
@@ -92,28 +66,117 @@ var nullCodec = makeNullCodec()
 var codecCache sync.Map
 
 // codecFor returns the codec for values of type t, or nil if t is not
-// supported.
+// supported. t must not be a pointer or interface type.
+//
+// The methods of t and *t take precedence over the built-in codecs in this
+// order: [Marshaler] and [Unmarshaler], known types of the asn1 package and
+// this package, [encoding.BinaryMarshaler] and [encoding.BinaryUnmarshaler],
+// types selected by their kind.
 func codecFor(t reflect.Type) *codec {
 	if c, ok := codecCache.Load(t); ok {
 		return c.(*codec)
 	}
-	var c *codec
-	switch {
-	case t.Implements(marshalerType):
-		c = makeMarshalerCodec()
-	case t.Implements(binaryMarshalerType):
-		c = makeBinaryMarshalerCodec()
-	default:
-		c = builtinCodec(t)
+	c := makeKnownTypeCodec(t)
+	if c == nil {
+		c = makeBinaryCodec(t, makeKindCodec(t))
 	}
-	if c != nil && t.Implements(zeroerType) {
-		c.isZero = func(v reflect.Value) bool { return v.Interface().(zeroer).IsZero() }
+	c = makeMethodCodec(t, c)
+	if c.marshal == nil && c.unmarshal == nil {
+		c = nil
 	}
 	actual, _ := codecCache.LoadOrStore(t, c)
 	return actual.(*codec)
 }
 
+// makeMethodCodec returns c with the functions replaced that the methods of t
+// or *t provide. c can be nil.
+func makeMethodCodec(t reflect.Type, c *codec) *codec {
+	if c == nil {
+		c = new(codec)
+	}
+	if needAddr, ok := implements(t, marshalerType); ok {
+		c.marshal = func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
+			h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER()
+			if err != nil {
+				if _, ok := errors.AsType[*EncodeError](err); !ok {
+					err = &EncodeError{v, err}
+				}
+				return err
+			}
+			h.Tag = cmp.Or(tag, h.Tag)
+			switch {
+			case h.Tag == 0:
+				return &EncodeError{v, errors.New("missing class or tag")}
+			case !h.Constructed && h.Length == tlv.LengthIndefinite:
+				return &EncodeError{v, errors.New("primitive, indefinite length encoding")}
+			case w == nil:
+				return &EncodeError{v, errors.New("nil Writer")}
+			}
+			p.values = append(p.values, dataValue{h: h, w: w})
+			return nil
+		}
+	}
+	if needAddr, ok := implements(t, unmarshalerType); ok {
+		name := t.String()
+		if needAddr {
+			name = "*" + name
+		}
+		c.unmarshal = func(d *tlv.Decoder, v reflect.Value) error {
+			depth := d.StackDepth()
+			_, count := d.StackIndex(depth)
+			if err := receiver(v, needAddr).(Unmarshaler).UnmarshalBER(d); err != nil {
+				return err
+			}
+			// Exactly one data value must have been read completely.
+			single := tlvinternal.FinishPrimitive(d) == nil && d.StackDepth() == depth
+			if single {
+				_, n := d.StackIndex(depth)
+				single = n == count+1
+			}
+			if !single {
+				return fmt.Errorf("ber: %s.UnmarshalBER: must read exactly one data value", name)
+			}
+			return nil
+		}
+		c.match = nil
+	}
+	if needAddr, ok := implements(t, matcherType); ok {
+		c.match = func(v reflect.Value, tag asn1.Tag) bool {
+			return receiver(v, needAddr).(Matcher).MatchBER(tag)
+		}
+	}
+	if needAddr, ok := implements(t, zeroerType); ok {
+		c.isZero = func(v reflect.Value) bool {
+			return receiver(v, needAddr).(zeroer).IsZero()
+		}
+	}
+	return c
+}
+
 //endregion
+
+//region helpers
+
+// implements reports whether t or *t implements iface. needAddr reports whether
+// only *t implements iface.
+func implements(t, iface reflect.Type) (needAddr, ok bool) {
+	switch {
+	case t.Implements(iface):
+		return false, true
+	case reflect.PointerTo(t).Implements(iface):
+		return true, true
+	}
+	return false, false
+}
+
+// receiver returns the receiver for a method of v. If needAddr is true, the
+// receiver is a pointer to v, or to a copy of v if v is not addressable.
+func receiver(v reflect.Value, needAddr bool) any {
+	if needAddr {
+		return addressable(v).Addr().Interface()
+	}
+	return v.Interface()
+}
 
 // valueOf returns the value of v as a T. The underlying type of v must be the
 // underlying type of T. This is effectively equal t o v.Interface().(T), but it
@@ -122,7 +185,7 @@ func valueOf[T any](v reflect.Value) T {
 	if v.CanAddr() {
 		return *(*T)(v.Addr().UnsafePointer())
 	}
-	if x, ok := v.Interface().(T); ok {
+	if x, ok := reflect.TypeAssert[T](v); ok {
 		return x
 	}
 	// The type of v is a different named type, so a copy is needed.
@@ -133,10 +196,18 @@ func valueOf[T any](v reflect.Value) T {
 // addressable, the pointer points to a copy. The underlying type of v must be
 // the underlying type of T.
 func pointerTo[T any](v reflect.Value) *T {
-	if !v.CanAddr() {
-		c := reflect.New(v.Type()).Elem()
-		c.Set(v)
-		v = c
-	}
-	return (*T)(v.Addr().UnsafePointer())
+	return (*T)(addressable(v).Addr().UnsafePointer())
 }
+
+// addressable returns v if it is addressable. Otherwise, it returns an
+// addressable copy of v.
+func addressable(v reflect.Value) reflect.Value {
+	if v.CanAddr() {
+		return v
+	}
+	c := reflect.New(v.Type()).Elem()
+	c.Set(v)
+	return c
+}
+
+//endregion

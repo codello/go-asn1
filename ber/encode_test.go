@@ -282,3 +282,34 @@ func TestMarshal_OmitZeroIsZero(t *testing.T) {
 		t.Errorf("Marshal() = % X, want % X", got, want)
 	}
 }
+
+func TestMarshaler_PointerReceiver(t *testing.T) {
+	// The value is not addressable, but the method of its pointer type is used.
+	m := testMarshaler{h: tlv.Header{Tag: asn1.TagNull}}
+	got, err := Marshal(m)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if want := []byte{0x05, 0x00}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+}
+
+func TestMarshal_KnownTypeBeforeBinaryMarshaler(t *testing.T) {
+	// time.Time implements encoding.BinaryMarshaler, but is a TIME.
+	v := time.Date(2025, 11, 25, 13, 45, 12, 0, time.UTC)
+	data, err := Marshal(v)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if data[0] != byte(asn1.TagTime) {
+		t.Errorf("Marshal() tag = %#x, want %#x", data[0], byte(asn1.TagTime))
+	}
+	var got time.Time
+	if err = Unmarshal(data, &got); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if !got.Equal(v) {
+		t.Errorf("Unmarshal() = %v, want %v", got, v)
+	}
+}

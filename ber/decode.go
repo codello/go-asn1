@@ -7,13 +7,13 @@ package ber
 import (
 	"bytes"
 	"cmp"
-	"encoding"
 	"errors"
 	"fmt"
 	"io"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal"
@@ -194,35 +194,22 @@ func decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameter
 	if params.Explicit {
 		return decodeExplicit(d, h, v, params)
 	}
-	dec, err := makeDecoder(h, v, params)
+	unmarshal, v, err := makeUnmarshaler(h, v, params)
 	if err != nil {
 		return err
 	}
 
-	// Run the decoder and check that it holds up its contract
 	offset := d.InputOffset()
-	depth := d.StackDepth()
-	_, count := d.StackIndex(depth)
-	err = dec.UnmarshalBER(d)
+	err = unmarshal(d, v)
 	if err == nil {
-		// Exactly one data value must have been read completely. The decoding of
-		// the data value is done, so d can advance past it.
-		single := tlvinternal.FinishPrimitive(d) == nil && d.StackDepth() == depth
-		if single {
-			_, n := d.StackIndex(depth)
-			single = n == count+1
-		}
-		if !single {
-			err = fmt.Errorf("ber: %T.UnmarshalBER: must read exactly one data value", dec)
-		}
+		// The decoding of the data value is done, so d can advance past it.
+		err = tlvinternal.FinishPrimitive(d)
 	}
 
-	var se *SyntaxError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[*SyntaxError](err); ok {
 		se.Tag, se.ByteOffset = cmp.Or(se.Tag, h.Tag), cmp.Or(se.ByteOffset, offset)
 	}
-	var ste *StructuralError
-	if errors.As(err, &ste) {
+	if ste, ok := errors.AsType[*StructuralError](err); ok {
 		ste.Tag, ste.ByteOffset = cmp.Or(ste.Tag, h.Tag), cmp.Or(ste.ByteOffset, offset)
 	}
 	return err
@@ -266,79 +253,31 @@ func decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params intern
 // flagType is the type of Flag.
 var flagType = reflect.TypeFor[Flag]()
 
-// makeDecoder walks down v allocating pointers as needed, until it gets to a
-// non-pointer. If it encounters a type that implements [Unmarshaler] or
-// [encoding.BinaryUnmarshaler], makeDecoder stops and returns that. If the
-// decoder for v does not match h, an error wrapping errTagMismatch is
-// returned. If no decoder is available for v, makeDecoder returns an
-// InvalidDecodeError.
-func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters) (ret Unmarshaler, err error) {
+// makeUnmarshaler walks down v allocating pointers as needed, until it gets to a
+// non-pointer, and returns the unmarshal function for the value that it finds.
+// If the value does not match h, an error wrapping errTagMismatch is returned.
+// If v cannot be decoded, makeUnmarshaler returns an InvalidDecodeError.
+func makeUnmarshaler(h tlv.Header, v reflect.Value, params internal.FieldParameters) (unmarshalFunc, reflect.Value, error) {
 	if params.Nullable && h.Tag == asn1.TagNull {
-		return nullDecoder{ref: v}, nil
+		return nullCodec.unmarshal, v, nil
 	}
 
 	// if we encounter a (potentially nested) nil pointer we store it in field and
 	// continue to operate on a newValue. If we find a match we set field to the
 	// newValue.
 	var field, fieldValue reflect.Value
-	// matcher is the Matcher of the Go value, if any
-	var matcher Matcher
-
-	defer func() {
-		if ret == nil {
-			return
-		}
-		// A tag from struct tags or options has already been checked.
-		if params.Tag == 0 && v.Kind() != reflect.Interface {
-			if matcher == nil {
-				matcher, _ = ret.(Matcher)
-			}
-			if matcher != nil && !matcher.MatchBER(h.Tag) {
-				ret = nil
-				err = &StructuralError{Tag: h.Tag, Type: v.Type(), Err: errTagMismatch}
-				return
-			}
-		}
-		if field.IsValid() {
-			field.Set(fieldValue)
-		}
-	}()
-
-	// Issue #24153 indicates that it is generally not a guaranteed property
-	// that you may round-trip a reflect.Value by calling Value.Addr().Elem()
-	// and expect the value to still be settable for values derived from
-	// unexported embedded struct fields.
-	//
-	// The logic below effectively does this when it first addresses the value
-	// (to satisfy possible pointer methods) and continues to dereference
-	// subsequent pointers as necessary.
-	//
-	// After the first round-trip, we set v back to the original value to
-	// preserve the original RW flags contained in reflect.Value.
-	v0 := v
-	haveAddr := false
-
-	// If v is a named type and is addressable, start with its address, so that if
-	// the type has pointer methods, we find them.
-	if v.Kind() != reflect.Pointer && v.Type().Name() != "" && v.CanAddr() {
-		v = v.Addr()
-		haveAddr = true
-	}
 	for v.Kind() == reflect.Interface || v.Kind() == reflect.Pointer {
 		if v.Kind() == reflect.Interface {
-			if v.IsNil() {
-				if v.NumMethod() == 0 {
-					// v has type interface{}
-					return decoderFor(v, nil, h.Tag), nil
-				}
-			} else if e := v.Elem(); e.Kind() == reflect.Pointer && !e.IsNil() {
-				// Load value from interface, but only if the result will be usefully
-				// addressable.
-				haveAddr = false
+			if v.IsNil() && v.NumMethod() == 0 {
+				return unmarshalAny, v, nil
+			}
+			// Load value from interface, but only if the result will be usefully
+			// addressable.
+			if e := v.Elem(); !v.IsNil() && e.Kind() == reflect.Pointer && !e.IsNil() {
 				v = e
 				continue
 			}
-			return nil, &InvalidDecodeError{Value: v}
+			return nil, v, &InvalidDecodeError{Value: v}
 		}
 
 		// Prevent infinite loop if v is an interface pointing to its own address:
@@ -346,8 +285,7 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 		//     v = &v
 		// In this case we pretend the value was set to nil and continue.
 		if v.Elem().Kind() == reflect.Interface && v.Elem().Elem() == v {
-			v = v.Elem()
-			return decoderFor(v, nil, h.Tag), nil
+			return unmarshalAny, v.Elem(), nil
 		}
 		if v.IsNil() {
 			// Allocate a value for the pointer so that we can invoke methods. We do not set
@@ -360,74 +298,70 @@ func makeDecoder(h tlv.Header, v reflect.Value, params internal.FieldParameters)
 				v = fieldValue
 			}
 		}
-		vif := v.Interface()
-		if m, ok := vif.(Matcher); ok && matcher == nil {
-			matcher = m
-		}
-		switch vv := vif.(type) {
-		case Unmarshaler:
-			return vv, nil
-		case encoding.BinaryUnmarshaler:
-			return binaryUnmarshalerDecoder{v, vv}, nil
-		}
-
-		if haveAddr {
-			v = v0 // restore original value after round-trip Value.Addr().Elem()
-			haveAddr = false
-		} else {
-			v = v.Elem()
-		}
+		v = v.Elem()
 	}
 
-	vif := v.Interface()
-	if m, ok := vif.(Matcher); ok && matcher == nil {
-		matcher = m
+	c := codecFor(v.Type())
+	if c == nil || c.unmarshal == nil {
+		return nil, v, &InvalidDecodeError{Value: v}
 	}
-	// handle value types that implement these interfaces and known Go types
-	switch vv := vif.(type) {
-	case Unmarshaler:
-		return vv, nil
-	case encoding.BinaryUnmarshaler:
-		return binaryUnmarshalerDecoder{v, vv}, nil
+	// A tag from struct tags or options has already been checked.
+	if params.Tag == 0 && c.match != nil && !c.match(v, h.Tag) {
+		return nil, v, &StructuralError{Tag: h.Tag, Type: v.Type(), Err: errTagMismatch}
 	}
-	if dec := decoderFor(v, vif, params.Tag); dec != nil {
-		return dec, nil
+	if field.IsValid() {
+		field.Set(fieldValue)
 	}
-
-	switch v.Kind() {
-	case reflect.Slice, reflect.Array:
-		return sequenceDecoder{v, vif}, nil
-	case reflect.Struct:
-		return structDecoder{v, vif}, nil
-	default:
-		return nil, &InvalidDecodeError{Value: v}
-	}
+	return c.unmarshal, v, nil
 }
 
-//endregion
-
-//region type sequenceDecoder
-
-// sequenceDecoder decodes a constructed data value into a slice or array.
-// Decoding overwrites any previous contents of the slice or array. Decoding
-// into an array requires exactly as many data values as the array has
-// elements.
-type sequenceDecoder decoder[any] // slice or array type
-
-// MatchBER reports whether tag indicates a SEQUENCE or SET.
-func (sequenceDecoder) MatchBER(tag asn1.Tag) bool {
-	return tag == asn1.TagSequence || tag == asn1.TagSet
+// universalTypes maps UNIVERSAL tags to the Go types that are used when
+// decoding into an interface{}. Other data values are decoded as [RawValue].
+var universalTypes = map[asn1.Tag]reflect.Type{
+	asn1.TagBoolean:         reflect.TypeFor[bool](),
+	asn1.TagInteger:         reflect.TypeFor[int](),
+	asn1.TagBitString:       reflect.TypeFor[asn1.BitString](),
+	asn1.TagOctetString:     reflect.TypeFor[[]byte](),
+	asn1.TagOID:             reflect.TypeFor[asn1.ObjectIdentifier](),
+	asn1.TagReal:            reflect.TypeFor[float64](),
+	asn1.TagEnumerated:      reflect.TypeFor[asn1.Enumerated](),
+	asn1.TagUTF8String:      reflect.TypeFor[string](),
+	asn1.TagRelativeOID:     reflect.TypeFor[asn1.RelativeOID](),
+	asn1.TagTime:            reflect.TypeFor[time.Time](),
+	asn1.TagNumericString:   reflect.TypeFor[string](),
+	asn1.TagPrintableString: reflect.TypeFor[string](),
+	asn1.TagIA5String:       reflect.TypeFor[string](),
+	asn1.TagVisibleString:   reflect.TypeFor[string](),
+	asn1.TagUTCTime:         reflect.TypeFor[time.Time](),
+	asn1.TagGeneralizedTime: reflect.TypeFor[time.Time](),
+	asn1.TagUniversalString: reflect.TypeFor[string](),
+	asn1.TagBMPString:       reflect.TypeFor[string](),
+	asn1.TagDate:            reflect.TypeFor[time.Time](),
+	asn1.TagTimeOfDay:       reflect.TypeFor[time.Time](),
+	asn1.TagDateTime:        reflect.TypeFor[time.Time](),
+	asn1.TagDuration:        reflect.TypeFor[time.Duration](),
 }
 
-func (c sequenceDecoder) UnmarshalBER(d *tlv.Decoder) error {
-	h, _, err := d.ReadHeader()
+// unmarshalAny decodes the next data value of d into the interface{} v. The tag
+// of the data value selects the Go type. NULL sets v to nil.
+func unmarshalAny(d *tlv.Decoder, v reflect.Value) error {
+	h, err := d.PeekHeader()
 	if err != nil {
 		return err
 	}
-	if !h.Constructed {
-		return &SyntaxError{Err: errPrimitive}
+	if h.Tag == asn1.TagNull {
+		return nullCodec.unmarshal(d, v)
 	}
-	return decodeElements(d, c.ref, internal.FieldParameters{})
+	t, ok := universalTypes[h.Tag]
+	if !ok {
+		t = reflect.TypeFor[RawValue]()
+	}
+	x := reflect.New(t).Elem()
+	if err = codecFor(t).unmarshal(d, x); err != nil {
+		return err
+	}
+	v.Set(x)
+	return nil
 }
 
 // decodeElements decodes the remaining data values of the current constructed
@@ -479,75 +413,6 @@ func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParame
 
 //endregion
 
-//region type structDecoder
-
-// structDecoder decodes a constructed data value into the fields of a struct.
-// Anonymous struct fields are processed recursively.
-type structDecoder decoder[any] // struct type
-
-// MatchBER reports whether tag indicates a SEQUENCE.
-func (structDecoder) MatchBER(tag asn1.Tag) bool {
-	return tag == asn1.TagSequence
-}
-
-func (c structDecoder) UnmarshalBER(d *tlv.Decoder) error {
-	h, _, err := d.ReadHeader()
-	if err != nil {
-		return err
-	}
-	if !h.Constructed {
-		return &SyntaxError{Err: errPrimitive}
-	}
-	extensible := false
-	for _, f := range internal.StructFields(c.ref.Type()) {
-		if f.Type == internal.ExtensibleType {
-			extensible = true
-			continue
-		}
-		next, err := d.PeekHeader()
-		if err != nil {
-			return err
-		}
-		if next.Tag == tlv.TagEndOfContents {
-			if !f.Params.Optional {
-				return &StructuralError{Type: c.ref.Type(), Err: errors.New("not enough values")}
-			}
-			continue
-		}
-		offset := d.InputOffset()
-		err = decodeValue(d, c.ref.FieldByIndex(f.Index), f.Params)
-		if f.Params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
-			continue
-		} else if err != nil {
-			return err
-		}
-	}
-
-	for {
-		next, err := d.PeekHeader()
-		if err != nil {
-			return err
-		}
-		if next.Tag == tlv.TagEndOfContents {
-			break
-		}
-		if !extensible {
-			return &StructuralError{Type: c.ref.Type(), Err: errors.New("too many values")}
-		}
-		// skip the unknown extension
-		if _, _, err = d.ReadHeader(); err != nil {
-			return err
-		}
-		if err = d.Skip(); err != nil {
-			return err
-		}
-	}
-	_, _, err = d.ReadHeader() // end-of-contents
-	return err
-}
-
-//endregion
-
 //region decoding functions
 
 // Unmarshal decodes the BER-encoded data value in b into the value pointed to
@@ -576,7 +441,8 @@ func UnmarshalRead(r io.Reader, v any, opts ...Option) error {
 	_, err = d.PeekHeader()
 	if err == io.EOF {
 		return nil
-	} else if err == nil || err == io.ErrUnexpectedEOF || errors.As(err, new(*tlv.SyntaxError)) {
+	}
+	if _, syntax := errors.AsType[*tlv.SyntaxError](err); err == nil || err == io.ErrUnexpectedEOF || syntax {
 		return errors.New("ber: extra data after data value")
 	}
 	return err
