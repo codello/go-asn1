@@ -165,11 +165,11 @@ type testMarshaler struct {
 	write func(e *tlv.Encoder, h tlv.Header) error
 }
 
-func (m *testMarshaler) MarshalBER() (tlv.Header, Writer, error) {
+func (m *testMarshaler) MarshalBER() (tlv.Header, DataValue, error) {
 	if m.write == nil {
-		return m.h, WriterFunc(writeEmpty), m.err
+		return m.h, DataValueFunc(writeEmpty), m.err
 	}
-	return m.h, WriterFunc(m.write), m.err
+	return m.h, DataValueFunc(m.write), m.err
 }
 
 // writeEmpty writes h and empty contents.
@@ -382,7 +382,7 @@ func TestUnmarshal_Seq(t *testing.T) {
 	}
 }
 
-func TestPrimitiveWriter(t *testing.T) {
+func TestPrimitiveDataValue(t *testing.T) {
 	tag := asn1.ClassApplication | 15
 	tests := map[string]struct {
 		contents string
@@ -396,7 +396,7 @@ func TestPrimitiveWriter(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			m := &testMarshaler{h: tlv.Header{Tag: tag, Length: tc.length}}
-			w := PrimitiveWriter(strings.NewReader(tc.contents))
+			w := PrimitiveDataValue(strings.NewReader(tc.contents))
 			m.write = w.WriteBER
 			got, err := Marshal(m)
 			if tc.wantErr {

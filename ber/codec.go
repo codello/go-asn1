@@ -110,9 +110,9 @@ func makeMethodCodec(t reflect.Type, c *codec) *codec {
 			case !h.Constructed && h.Length == tlv.LengthIndefinite:
 				return &EncodeError{v, errors.New("primitive, indefinite length encoding")}
 			case w == nil:
-				return &EncodeError{v, errors.New("nil Writer")}
+				return &EncodeError{v, errors.New("nil DataValue")}
 			}
-			p.values = append(p.values, dataValue{h: h, w: w})
+			p.values = append(p.values, planEntry{h: h, dv: w})
 			return nil
 		}
 	}

@@ -24,7 +24,7 @@ import (
 // Marshaler is the interface implemented by types that can encode themselves
 // into BER. Encoding has two steps, because the headers of all data values are
 // needed before the first byte is written. MarshalBER returns the header of the
-// data value and a [Writer]. Later, the Writer writes the data value.
+// data value and a [DataValue]. Later, the DataValue writes itself.
 //
 // The length in the header indicates the length of the contents. A constructed
 // data value can use [tlv.LengthIndefinite] if the length is not known.
@@ -32,33 +32,34 @@ import (
 // If only *T implements Marshaler, values of type T also use its method. If
 // such a value is not addressable, the method is called on a copy.
 type Marshaler interface {
-	MarshalBER() (tlv.Header, Writer, error)
+	MarshalBER() (tlv.Header, DataValue, error)
 }
 
-// Writer writes a data value whose header was returned by [Marshaler.MarshalBER].
+// DataValue is a data value whose header was returned by
+// [Marshaler.MarshalBER]. It writes itself in the second step of encoding.
 //
 // WriteBER must write exactly one data value to e, including its header and, for a
 // constructed data value, the end-of-contents. The header of the data value
 // must be exactly h. This is the header from MarshalBER, with an IMPLICIT tag
 // if one is used.
-type Writer interface {
+type DataValue interface {
 	WriteBER(e *tlv.Encoder, h tlv.Header) error
 }
 
-// WriterFunc is an adapter that lets an ordinary function be used as a
-// [Writer].
-type WriterFunc func(e *tlv.Encoder, h tlv.Header) error
+// DataValueFunc is an adapter that lets an ordinary function be used as a
+// [DataValue].
+type DataValueFunc func(e *tlv.Encoder, h tlv.Header) error
 
 // WriteBER calls f(e, h).
-func (f WriterFunc) WriteBER(e *tlv.Encoder, h tlv.Header) error {
+func (f DataValueFunc) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	return f(e, h)
 }
 
-// PrimitiveWriter returns a [Writer] for a primitive data value. The Writer
+// PrimitiveDataValue returns a [DataValue] for a primitive data value. It
 // copies the contents from r. r must supply exactly the number of bytes in the
 // header.
-func PrimitiveWriter(r io.Reader) Writer {
-	return WriterFunc(func(e *tlv.Encoder, h tlv.Header) error {
+func PrimitiveDataValue(r io.Reader) DataValue {
+	return DataValueFunc(func(e *tlv.Encoder, h tlv.Header) error {
 		w, err := e.WriteHeader(h)
 		if err != nil {
 			return err
@@ -122,7 +123,7 @@ func (e *EncodeError) Unwrap() error {
 // Sequence is a [Marshaler] for a constructed data value. It helps to implement
 // [Marshaler] for types that use the constructed encoding:
 //
-//	func (v *myType) MarshalBER() (tlv.Header, ber.Writer, error) {
+//	func (v *myType) MarshalBER() (tlv.Header, ber.DataValue, error) {
 //		s := ber.Sequence{Tag: asn1.ClassApplication | 15}
 //		s.Append(v.Name)
 //		s.Append(v.ID, ber.Implicit(asn1.ClassContextSpecific|0))
@@ -153,9 +154,9 @@ func (s *Sequence) Append(v any, opts ...Option) {
 
 // MarshalBER implements [Marshaler]. If the length of an element is not known,
 // the length of s is [tlv.LengthIndefinite].
-func (s *Sequence) MarshalBER() (tlv.Header, Writer, error) {
+func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 	// Each element is at least one data value.
-	p := &encodePlan{values: make([]dataValue, 0, len(s.elements))}
+	p := &encodePlan{values: make([]planEntry, 0, len(s.elements))}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
 		if err := p.addValue(e.v, e.params); err != nil {
@@ -217,7 +218,7 @@ func makeMarshaler(v reflect.Value, params internal.FieldParameters) (marshalFun
 // they are written, so that the lengths of all data values can be computed
 // known before the first byte is written.
 type encodePlan struct {
-	values []dataValue
+	values []planEntry
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
 }
 
@@ -267,19 +268,19 @@ func (p *encodePlan) keepBuffer(b []byte) []byte {
 // addPrimitive adds a primitive data value with the contents data. The data is
 // not copied.
 func (p *encodePlan) addPrimitive(tag asn1.Tag, data []byte) {
-	p.values = append(p.values, dataValue{h: tlv.Header{Tag: tag, Length: len(data)}, data: data})
+	p.values = append(p.values, planEntry{h: tlv.Header{Tag: tag, Length: len(data)}, data: data})
 }
 
 // beginConstructed adds a constructed data value. The following data values are
 // its elements until endConstructed is called.
 func (p *encodePlan) beginConstructed(tag asn1.Tag) {
-	p.values = append(p.values, dataValue{h: tlv.Header{Tag: tag, Constructed: true}})
+	p.values = append(p.values, planEntry{h: tlv.Header{Tag: tag, Constructed: true}})
 }
 
 // endConstructed ends the innermost constructed data value that is not ended
 // yet. It adds the end-of-contents.
 func (p *encodePlan) endConstructed() {
-	p.values = append(p.values, dataValue{})
+	p.values = append(p.values, planEntry{})
 }
 
 // finalize sets the lengths of all constructed data values in p. It must be
@@ -299,19 +300,19 @@ func (p *encodePlan) finalize() int {
 // its elements are in p. measure returns the size of the data value (header and
 // contents) and the index after it.
 func (p *encodePlan) measure(i int) (size, next int) {
-	dv := &p.values[i]
+	pe := &p.values[i]
 	next = i + 1
-	if dv.h.Constructed && dv.w == nil {
+	if pe.h.Constructed && pe.dv == nil {
 		length := 0
 		for p.values[next].h != (tlv.Header{}) {
 			var n int
 			n, next = p.measure(next)
 			length = tlv.CombinedLength(length, n)
 		}
-		dv.h.Length = length
+		pe.h.Length = length
 		next++ // end-of-contents
 	}
-	return tlv.CombinedLength(tlv.HeaderSize(dv.h), dv.h.Length), next
+	return tlv.CombinedLength(tlv.HeaderSize(pe.h), pe.h.Length), next
 }
 
 // write writes the planned data values to e.
@@ -339,26 +340,26 @@ func (p *encodePlan) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 
 //endregion
 
-//region type dataValue
+//region type planEntry
 
-// dataValue is a data value in an encodePlan. If w is not nil, w writes the
+// planEntry is a data value in an encodePlan. If dv is not nil, dv writes the
 // data value. Otherwise, the data value is written from h and its contents.
-type dataValue struct {
+type planEntry struct {
 	h    tlv.Header
 	data []byte // primitive: contents
-	w    Writer
+	dv   DataValue
 }
 
-// write writes dv to e. For a constructed data value without a [Writer], write
-// only writes the header. If dv has a Writer, write verifies that the Writer
+// write writes pe to e. For a constructed data value without a [DataValue],
+// write only writes the header. If pe has a DataValue, write verifies that it
 // writes exactly the planned data value.
-func (dv *dataValue) write(e *tlv.Encoder) error {
-	if dv.w == nil {
-		w, err := e.WriteHeader(dv.h)
-		if err != nil || dv.h.Constructed || dv.h.Length == 0 {
+func (pe *planEntry) write(e *tlv.Encoder) error {
+	if pe.dv == nil {
+		w, err := e.WriteHeader(pe.h)
+		if err != nil || pe.h.Constructed || pe.h.Length == 0 {
 			return err
 		}
-		_, err = w.Write(dv.data)
+		_, err = w.Write(pe.data)
 		return err
 	}
 
@@ -367,8 +368,8 @@ func (dv *dataValue) write(e *tlv.Encoder) error {
 	}
 	depth := e.StackDepth()
 	_, count := e.StackIndex(depth)
-	tlvinternal.ExpectHeader(e, dv.h.Tag, dv.h.Constructed, dv.h.Length)
-	err := dv.w.WriteBER(e, dv.h)
+	tlvinternal.ExpectHeader(e, pe.h.Tag, pe.h.Constructed, pe.h.Length)
+	err := pe.dv.WriteBER(e, pe.h)
 	tlvinternal.ExpectHeader(e, 0, false, 0)
 	if err != nil {
 		return err
@@ -380,7 +381,7 @@ func (dv *dataValue) write(e *tlv.Encoder) error {
 		single = n == count+1
 	}
 	if !single {
-		return fmt.Errorf("ber: %T.WriteBER: must write exactly one data value", dv.w)
+		return fmt.Errorf("ber: %T.WriteBER: must write exactly one data value", pe.dv)
 	}
 	return nil
 }
@@ -409,7 +410,7 @@ func newEncodeState() *encodeState {
 // does not hold memory that a single large value needed.
 func (s *encodeState) release() {
 	const maxSize = 64 << 10 // like fmt
-	if cap(s.values)*int(unsafe.Sizeof(dataValue{})) > maxSize {
+	if cap(s.values)*int(unsafe.Sizeof(planEntry{})) > maxSize {
 		s.values = nil
 	} else {
 		clear(s.values)

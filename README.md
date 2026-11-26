@@ -115,6 +115,8 @@ you could do this as follows:
 package main
 
 import (
+	"errors"
+	"io"
 	"strings"
 
 	"codello.dev/asn1"
@@ -128,11 +130,11 @@ type MyString struct {
 }
 
 // MarshalBER defines how s is encoded using BER. It returns the header of
-// the data value and a ber.Writer. The ber.Writer writes the data value
-// later, after the headers of all data values are known.
-func (s *MyString) MarshalBER() (tlv.Header, ber.Writer, error) {
+// the data value and a ber.DataValue. The ber.DataValue writes itself later,
+// after the headers of all data values are known.
+func (s *MyString) MarshalBER() (tlv.Header, ber.DataValue, error) {
 	h := tlv.Header{Tag: asn1.ClassApplication | 15, Length: len(s.data)}
-	return h, ber.PrimitiveWriter(strings.NewReader(s.data)), nil
+	return h, ber.PrimitiveDataValue(strings.NewReader(s.data)), nil
 }
 
 // MatchBER is used to implement ASN.1 OPTIONAL types. It is called before

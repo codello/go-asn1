@@ -61,7 +61,7 @@ type benchRecord struct {
 	OK   bool
 }
 
-func (r *benchRecord) MarshalBER() (tlv.Header, Writer, error) {
+func (r *benchRecord) MarshalBER() (tlv.Header, DataValue, error) {
 	var s Sequence
 	s.Append(r.ID)
 	s.Append(r.Name)

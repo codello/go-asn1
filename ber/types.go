@@ -1656,22 +1656,22 @@ func makeSeqCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			h := tlv.Header{Tag: cmp.Or(tag, asn1.TagSequence), Constructed: true, Length: tlv.LengthIndefinite}
-			p.values = append(p.values, dataValue{h: h, w: seqWriter{v}})
+			p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v}})
 			return nil
 		},
 	}
 }
 
-// seqWriter is the [Writer] for an iterator function. It encodes each element
-// when the function yields it.
-type seqWriter struct{ v reflect.Value }
+// seqDataValue is the [DataValue] for an iterator function. It encodes each
+// element when the function yields it.
+type seqDataValue struct{ v reflect.Value }
 
-func (w seqWriter) WriteBER(e *tlv.Encoder, h tlv.Header) error {
+func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	if _, err := e.WriteHeader(h); err != nil {
 		return err
 	}
-	if !w.v.IsNil() {
-		for x := range w.v.Seq() {
+	if !sv.v.IsNil() {
+		for x := range sv.v.Seq() {
 			if err := encodeValue(e, x, internal.FieldParameters{}); err != nil {
 				return err
 			}
@@ -2185,7 +2185,7 @@ func makeRawValueCodec() *codec {
 				return nil
 			}
 			h := tlv.Header{Tag: tag, Constructed: true, Length: len(rv.Bytes)}
-			p.values = append(p.values, dataValue{h: h, w: rawContents(rv.Bytes)})
+			p.values = append(p.values, planEntry{h: h, dv: rawContents(rv.Bytes)})
 			return nil
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
@@ -2241,7 +2241,7 @@ func makeRawValueCodec() *codec {
 	}
 }
 
-// rawContents is a [Writer] for a constructed [RawValue] with these contents.
+// rawContents is a [DataValue] for a constructed [RawValue] with these contents.
 // The contents must be a valid sequence of data values.
 type rawContents []byte
 
