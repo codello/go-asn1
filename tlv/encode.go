@@ -101,6 +101,10 @@ type Encoder struct {
 	buf bufferedWriter // internal buffering
 	val ValueWriter    // reused, saves allocations
 
+	// expect is the required header of the next data value, if not zero (see
+	// tlvinternal.ExpectHeader).
+	expect Header
+
 	// Headers are first encoded into peekBuf and then written to the underlying
 	// writer. If the underlying writer does not successfully complete the write
 	// operation, peekBuf[:peekLen] contains the bytes that were not written. A
@@ -119,9 +123,10 @@ type Encoder struct {
 	peekAt     int8
 	peekLen    int8
 
-	// expect is the required header of the next data value, if not zero (see
-	// tlvinternal.ExpectHeader).
-	expect Header
+	// After a failed WriteRawValue call, rawAt of rawLen bytes have been
+	// written.
+	rawLen int
+	rawAt  int
 }
 
 // NewEncoder creates a new [Encoder] writing to w. If w does not implement
@@ -153,8 +158,10 @@ func (e *Encoder) Reset(w io.Writer) {
 	}
 	e.val.e = nil
 
-	e.peekLen = 0
 	e.expect = Header{}
+	e.peekLen = 0
+	e.rawLen = 0
+	e.rawAt = 0
 }
 
 // WriteHeader writes the next TLV header to the output. At the end of
@@ -219,6 +226,9 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 // writeHeader encodes a TLV header into e. If encoding fails or h is not a
 // valid next TLV, an error is returned.
 func (e *Encoder) writeHeader(h Header) error {
+	if e.rawLen > 0 {
+		return errors.New("unwritten data after write error")
+	}
 	if h.Tag == TagEndOfContents {
 		switch {
 		case h != Header{}:
@@ -328,6 +338,73 @@ func (e *Encoder) writeHeaderBytes() error {
 	return err
 }
 
+// WriteRawValue writes b, the encoding of one complete data value, to the
+// output. The bytes are written unchanged. WriteRawValue validates the TLV
+// structure of b. It does not validate the contents of primitive values.
+//
+// WriteRawValue can be used in presence of transient errors. If the underlying
+// writer returns an error during the write operation, WriteRawValue will return
+// that error (potentially wrapped). If the underlying writer maintains a
+// consistent state after an error, you can retry the WriteRawValue operation
+// (using the same value for b) to resume the previous write operation.
+func (e *Encoder) WriteRawValue(b []byte) error {
+	if err := e.finishPrimitive(); err != nil {
+		return err
+	}
+	h, err := validateRawValue(b)
+	if se, ok := errors.AsType[*SyntaxError](err); ok {
+		// The error is in b. Report it relative to the output.
+		se.ByteOffset += e.offset
+		if se.Header.Tag == TagEndOfContents {
+			se.Header = e.curr.header
+		}
+		return se
+	} else if err != nil {
+		return &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: err}
+	}
+	return e.writeRawValue(b, h)
+}
+
+// writeRawValue writes b, a valid raw data value with header h. It implements
+// [Encoder.WriteRawValue] without the validation of b.
+func (e *Encoder) writeRawValue(b []byte, h Header) (err error) {
+	if err = e.finishPrimitive(); err != nil {
+		return err
+	}
+	switch {
+	case e.peekLen > 0 || e.rawLen > 0 && len(b) != e.rawLen:
+		err = errors.New("unwritten data after write error")
+	case e.expect != (Header{}) && h != e.expect:
+		return errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
+	case uint(len(b)) > uint(e.curr.remaining()):
+		err = errors.New("data value exceeds parent")
+	}
+	if err != nil {
+		return &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: err}
+	}
+
+	n, err := e.wr.Write(b[e.rawAt:])
+	if err == nil && n < len(b)-e.rawAt {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		e.rawLen = len(b)
+		e.rawAt += n
+		return &ioError{"write", err}
+	}
+	e.rawLen = 0
+	e.rawAt = 0
+	e.expect = Header{}
+	// The data value is complete: it counts as one data value of its parent.
+	e.state.push(h, len(b))
+	e.state.pop(0)
+	e.buf.Flushable()
+	if e.StackDepth() == 0 {
+		return e.Flush()
+	}
+	return nil
+}
+
 // finishPrimitive advances e past the current primitive data value, if all of
 // its bytes have been written. Otherwise, an error is returned. finishPrimitive
 // does not write to the output.
@@ -378,7 +455,7 @@ func (e *Encoder) OutputOffset() int64 {
 		// this never happens if d.curr.length is indefinite
 		return e.offset + int64(e.curr.length-e.val.Len())
 	}
-	return e.offset + int64(e.peekAt)
+	return e.offset + int64(e.peekAt) + int64(e.rawAt)
 }
 
 // StackDepth returns the depth of nested constructed TLVs that have been opened

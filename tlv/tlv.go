@@ -34,6 +34,9 @@
 package tlv
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"math"
 	"math/bits"
 	"strconv"
@@ -55,6 +58,13 @@ func init() {
 	}
 	tlvinternal.ExpectHeader = func(e any, tag asn1.Tag, constructed bool, length int) {
 		e.(*Encoder).expect = Header{tag, constructed, length}
+	}
+	tlvinternal.ValidateRawValue = func(b []byte) (asn1.Tag, bool, int, error) {
+		h, err := validateRawValue(b)
+		return h.Tag, h.Constructed, h.Length, err
+	}
+	tlvinternal.WriteRawValue = func(e any, b []byte, tag asn1.Tag, constructed bool, length int) error {
+		return e.(*Encoder).writeRawValue(b, Header{tag, constructed, length})
 	}
 }
 
@@ -146,8 +156,24 @@ func HeaderSize(h Header) int {
 	return l + (bits.Len(uint(h.Length))+7)/8
 }
 
-// requireKeyedLiterals can be embedded in a struct to require keyed literals.
-type requireKeyedLiterals struct{}
-
-// nonComparable can be embedded in a struct to prevent comparability.
-type nonComparable [0]func()
+// validateRawValue validates that b is the encoding of exactly one data value
+// with a valid TLV structure and returns its header. If the encoding is invalid,
+// it returns an error.
+func validateRawValue(b []byte) (Header, error) {
+	if len(b) == 0 {
+		return Header{}, errors.New("empty data value")
+	}
+	r := bytes.NewReader(b)
+	d := NewDecoder(r)
+	h, _, err := d.ReadHeader()
+	if err == nil {
+		err = d.Skip()
+	}
+	switch {
+	case err == io.EOF || err == io.ErrUnexpectedEOF:
+		err = errTruncated
+	case err == nil && r.Len() > 0:
+		err = errors.New("trailing data after data value")
+	}
+	return h, err
+}

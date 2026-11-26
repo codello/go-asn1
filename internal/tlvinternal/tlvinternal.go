@@ -22,3 +22,13 @@ var FinishPrimitive func(c any) error
 // writes the header. If the arguments are zero values, ExpectHeader removes the
 // expectation.
 var ExpectHeader func(e any, tag asn1.Tag, constructed bool, length int)
+
+// ValidateRawValue returns the header of b if b is the encoding of exactly one
+// data value with a valid TLV structure. Otherwise, ValidateRawValue returns an
+// error. It does not validate the contents of primitive values.
+var ValidateRawValue func(b []byte) (tag asn1.Tag, constructed bool, length int, err error)
+
+// WriteRawValue writes b to e, a *tlv.Encoder, like tlv.Encoder.WriteRawValue,
+// but does not validate b. b must be valid according to [ValidateRawValue] and
+// have the header given by the other arguments.
+var WriteRawValue func(e any, b []byte, tag asn1.Tag, constructed bool, length int) error

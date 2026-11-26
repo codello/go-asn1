@@ -12,6 +12,12 @@ var (
 	errTruncated     = errors.New("truncated data value")
 )
 
+// requireKeyedLiterals can be embedded in a struct to require keyed literals.
+type requireKeyedLiterals struct{}
+
+// nonComparable can be embedded in a struct to prevent comparability.
+type nonComparable [0]func()
+
 // ioError represents an error that occurred when reading from or writing to an
 // underlying data stream.
 type ioError struct {

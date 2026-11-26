@@ -5,7 +5,6 @@
 package ber
 
 import (
-	"bytes"
 	"cmp"
 	"encoding"
 	"encoding/binary"
@@ -25,6 +24,7 @@ import (
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 	"codello.dev/asn1/tlv"
 )
@@ -2176,103 +2176,44 @@ func makeRawValueCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			rv := valueOf[RawValue](v)
-			tag = cmp.Or(tag, rv.Tag)
-			if tag == 0 {
-				return &EncodeError{v, errors.New("missing class or tag")}
+			var h tlv.Header
+			var err error
+			h.Tag, h.Constructed, h.Length, err = tlvinternal.ValidateRawValue(rv)
+			if err != nil {
+				return &EncodeError{v, err}
 			}
-			if !rv.Constructed {
-				p.addPrimitive(tag, rv.Bytes)
-				return nil
+			if tag != 0 && tag != h.Tag {
+				return &EncodeError{v, fmt.Errorf("tag %s differs from IMPLICIT tag %s", h.Tag, tag)}
 			}
-			h := tlv.Header{Tag: tag, Constructed: true, Length: len(rv.Bytes)}
-			p.values = append(p.values, planEntry{h: h, dv: rawContents(rv.Bytes)})
+			p.values = append(p.values, planEntry{h: h, data: rv, raw: true})
 			return nil
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
+			_, r, err := d.ReadRawValue()
 			if err != nil {
 				return err
 			}
-			rv := RawValue{
-				Tag:         h.Tag,
-				Constructed: h.Constructed,
-			}
-			if !h.Constructed {
-				rv.Bytes = make([]byte, r.Len())
-				if _, err := io.ReadFull(r, rv.Bytes); err != nil {
-					return err
-				}
-				*pointerTo[RawValue](v) = rv
-				return nil
-			}
-			// The contents of a constructed data value are the encodings of its children.
-			var buf bytes.Buffer
-			if h.Length != tlv.LengthIndefinite {
-				buf.Grow(h.Length)
+			rv := pointerTo[RawValue](v)
+			b := (*rv)[:0]
+			if n := r.Len(); n != tlv.LengthIndefinite {
+				b = slices.Grow(b, n)
 			}
 			for {
-				next, err := d.PeekHeader()
-				if err != nil {
-					return err
+				if len(b) == cap(b) {
+					b = append(b, 0)[:len(b)]
 				}
-				if next.Tag == tlv.TagEndOfContents {
+				n, err := r.Read(b[len(b):cap(b)])
+				b = b[:len(b)+n]
+				if err == io.EOF {
 					break
-				}
-				_, raw, err := d.ReadRawValue()
-				if err != nil {
-					return err
-				}
-				if _, err = buf.ReadFrom(raw); err != nil {
+				} else if err != nil {
 					return err
 				}
 			}
-			if _, _, err := d.ReadHeader(); err != nil { // end-of-contents
-				return err
-			}
-			rv.Bytes = buf.Bytes()
-			*pointerTo[RawValue](v) = rv
+			*rv = b
 			return nil
 		},
-		// A RawValue with a tag only matches data values with this tag.
-		match: func(v reflect.Value, tag asn1.Tag) bool {
-			rv := pointerTo[RawValue](v)
-			return rv.Tag == 0 || tag == rv.Tag
-		},
 	}
-}
-
-// rawContents is a [DataValue] for a constructed [RawValue] with these contents.
-// The contents must be a valid sequence of data values.
-type rawContents []byte
-
-func (c rawContents) WriteBER(e *tlv.Encoder, h tlv.Header) error {
-	if _, err := e.WriteHeader(h); err != nil {
-		return err
-	}
-	d := tlv.NewDecoder(bytes.NewReader(c))
-	for {
-		h, r, err := d.ReadHeader()
-		if err == io.EOF {
-			break
-		} else if err == io.ErrUnexpectedEOF {
-			return &EncodeError{Err: errors.New("truncated contents of constructed RawValue")}
-		} else if err != nil {
-			return err
-		}
-		w, err := e.WriteHeader(h)
-		if err != nil {
-			return err
-		}
-		if r != nil {
-			if _, err = io.Copy(w, r); err == io.ErrUnexpectedEOF {
-				return &EncodeError{Err: errors.New("truncated contents of constructed RawValue")}
-			} else if err != nil {
-				return err
-			}
-		}
-	}
-	_, err := e.WriteHeader(tlv.EndOfContents)
-	return err
 }
 
 // endregion

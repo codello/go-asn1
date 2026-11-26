@@ -302,6 +302,9 @@ func (p *encodePlan) finalize() int {
 func (p *encodePlan) measure(i int) (size, next int) {
 	pe := &p.values[i]
 	next = i + 1
+	if pe.raw {
+		return len(pe.data), next
+	}
 	if pe.h.Constructed && pe.dv == nil {
 		length := 0
 		for p.values[next].h != (tlv.Header{}) {
@@ -343,17 +346,24 @@ func (p *encodePlan) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 //region type planEntry
 
 // planEntry is a data value in an encodePlan. If dv is not nil, dv writes the
-// data value. Otherwise, the data value is written from h and its contents.
+// data value. Otherwise, the data value is written from h and its contents. If
+// raw is true, data is the complete encoding of the data value including the
+// header bytes.
 type planEntry struct {
 	h    tlv.Header
-	data []byte // primitive: contents
+	data []byte // primitive: contents; raw: complete encoding
 	dv   DataValue
+	raw  bool
 }
 
 // write writes pe to e. For a constructed data value without a [DataValue],
 // write only writes the header. If pe has a DataValue, write verifies that it
 // writes exactly the planned data value.
 func (pe *planEntry) write(e *tlv.Encoder) error {
+	if pe.raw {
+		// The data value was validated when it was planned.
+		return tlvinternal.WriteRawValue(e, pe.data, pe.h.Tag, pe.h.Constructed, pe.h.Length)
+	}
 	if pe.dv == nil {
 		w, err := e.WriteHeader(pe.h)
 		if err != nil || pe.h.Constructed || pe.h.Length == 0 {

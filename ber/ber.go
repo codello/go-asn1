@@ -31,35 +31,43 @@
 package ber
 
 import (
-	"fmt"
+	"bytes"
+	"io"
 
-	"codello.dev/asn1"
+	"codello.dev/asn1/internal/tlvinternal"
+	"codello.dev/asn1/tlv"
 )
 
 // A Flag accepts any data and is set to true if present. A flag cannot be
 // encoded into BER. In most cases, a Flag should be used on an optional type.
 type Flag bool
 
-// A RawValue represents an un-decoded data value. During decoding, the syntax of
-// structured encodings is validated so the Bytes are guaranteed to contain a
-// valid data value encoding. During encoding, the bytes of a primitive data
-// value are written as-is. The bytes of a constructed data value must contain
-// valid data value encodings.
-type RawValue struct {
-	Tag         asn1.Tag
-	Constructed bool
-	Bytes       []byte
+// A RawValue is the encoding of one complete data value: its header, its
+// contents and, if it uses the indefinite-length format, its end-of-contents
+// marker. During decoding, a RawValue receives the exact bytes of the input and
+// the TLV structure of the data value is validated. During encoding, the bytes
+// are written unchanged. Encoding fails if the RawValue is not valid, or if the
+// field has an IMPLICIT tag that is different from the tag in the RawValue.
+type RawValue []byte
+
+// Header returns the header of the data value in v and the number of bytes of
+// the header. Header does not validate the rest of v.
+func (v RawValue) Header() (tlv.Header, int, error) {
+	d := tlv.NewDecoder(bytes.NewReader(v))
+	h, _, err := d.ReadHeader()
+	if err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return tlv.Header{}, 0, err
+	}
+	return h, int(d.InputOffset()), nil
 }
 
-// String returns a string representation of rv. The byte contents of rv are
-// only included if they are short enough.
-func (rv RawValue) String() string {
-	constructed := "primitive"
-	if rv.Constructed {
-		constructed = "constructed"
-	}
-	if len(rv.Bytes) > 24 {
-		return fmt.Sprintf("RawValue{%s (%s) {%d bytes}}", rv.Tag.String(), constructed, len(rv.Bytes))
-	}
-	return fmt.Sprintf("RawValue{%s (%s) {% X}}", rv.Tag.String(), constructed, rv.Bytes)
+// IsValid reports whether v is the encoding of exactly one data value with a
+// valid TLV structure. IsValid does not validate the contents of primitive
+// values.
+func (v RawValue) IsValid() bool {
+	_, _, _, err := tlvinternal.ValidateRawValue(v)
+	return err == nil
 }

@@ -21,6 +21,8 @@ import (
 type ValueReader struct {
 	d *Decoder
 	n int // remaining number of bytes
+
+	lr io.LimitedReader // used by Discard, saves an allocation
 }
 
 // isValid indicates whether v belongs to the current data value of its
@@ -81,23 +83,28 @@ func (v *ValueReader) ReadByte() (byte, error) {
 // Discard discards up to n bytes from v. It returns the number of bytes
 // discarded. An error is returned iff discarded < n.
 //
-// If the underlying reader of r implements its own Discard method it will be
-// used for more efficient discarding.
+// If the underlying reader has a Discard method or implements [io.Seeker],
+// Discard uses it to skip the bytes. If such a method returns
+// [errors.ErrUnsupported], Discard uses another method.
 func (v *ValueReader) Discard(n int) (discarded int, err error) {
 	if n < 0 {
 		return 0, errors.New("tlv: negative count")
 	}
 
 	l := v.Len()
-	discard := min(n, l)
-	if discard > 0 {
-		switch rd := v.d.br.(type) {
-		case interface{ Discard(int) (int, error) }:
-			discarded, err = rd.Discard(discard)
-		default:
+	m := min(n, l)
+	if m > 0 {
+		discarded, err = discard(v.d.br, m, nil)
+		if discarded == 0 && errors.Is(err, errors.ErrUnsupported) {
+			// Read the bytes and drop them.
+			v.lr = io.LimitedReader{R: v.d.br, N: int64(m)}
 			var d int64
-			d, err = io.CopyN(io.Discard, rd, int64(discard))
+			d, err = io.Copy(io.Discard, &v.lr)
+			v.lr = io.LimitedReader{}
 			discarded = int(d)
+			if err == nil && discarded < m {
+				err = io.EOF
+			}
 		}
 		v.n -= discarded
 	}
@@ -105,7 +112,7 @@ func (v *ValueReader) Discard(n int) (discarded int, err error) {
 	if err != nil && err != io.EOF {
 		err = &ioError{"read", err}
 	}
-	if discarded < discard {
+	if discarded < m {
 		err = noEOF(err)
 	} else if n > l {
 		err = io.EOF
@@ -386,7 +393,7 @@ func (d *Decoder) consumeHeader(h Header) *ValueReader {
 	if d.curr.header.Constructed || h.Tag == TagEndOfContents {
 		return nil
 	}
-	d.val = ValueReader{d, d.curr.remaining()}
+	d.val = ValueReader{d: d, n: d.curr.remaining()}
 	return &d.val
 }
 
@@ -578,7 +585,7 @@ func (d *Decoder) discard() (err error) {
 	}
 	if !d.val.isValid() {
 		// pretend the current TLV uses primitive encoding to discard it
-		d.val = ValueReader{d, d.curr.remaining() - d.peekLen}
+		d.val = ValueReader{d: d, n: d.curr.remaining() - d.peekLen}
 	}
 
 	if _, err = d.val.Discard(d.val.Len()); err != nil {

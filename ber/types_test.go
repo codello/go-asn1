@@ -794,18 +794,97 @@ func TestFlag(t *testing.T) {
 //region type RawValue
 
 func TestRawValue(t *testing.T) {
-	testCodec(t, map[string]testCase[*RawValue]{
-		"Primitive":   {val: &RawValue{asn1.ClassApplication | 6, false, []byte{0x01, 0x02}}, data: []byte{0x46, 0x02, 0x01, 0x02}},
-		"Constructed": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x01, 0x02}}, data: []byte{0x66, 0x03, 0x02, 0x01, 0x02}},
-	}, map[string]testCase[*RawValue]{
-		"ConstructedIndefiniteElement": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00}},
-			data: []byte{0x66, 0x07, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00}},
-		"InvalidConstructed":   {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x02, 0x01}}, wantErr: &tlv.SyntaxError{}},
-		"TruncatedConstructed": {val: &RawValue{asn1.ClassApplication | 6, true, []byte{0x02, 0x01, 0x01, 0x05}}, wantErr: &EncodeError{}},
-		"MissingTag":           {val: &RawValue{Bytes: []byte{0x01}}, wantErr: &EncodeError{}},
-	}, map[string]testCase[*RawValue]{
+	testCodec(t, map[string]testCase[RawValue]{
+		"Primitive":        {val: RawValue{0x46, 0x02, 0x01, 0x02}, data: []byte{0x46, 0x02, 0x01, 0x02}},
+		"NonMinimalLength": {val: RawValue{0x04, 0x81, 0x02, 0xAB, 0xCD}, data: []byte{0x04, 0x81, 0x02, 0xAB, 0xCD}},
+		"Constructed":      {val: RawValue{0x66, 0x03, 0x02, 0x01, 0x02}, data: []byte{0x66, 0x03, 0x02, 0x01, 0x02}},
+		"Indefinite": {val: RawValue{0x66, 0x80, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00},
+			data: []byte{0x66, 0x80, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00}},
+		"Implicit": {val: RawValue{0x81, 0x01, 0x05}, params: "tag:1", data: []byte{0x81, 0x01, 0x05}},
+		"Explicit": {val: RawValue{0x02, 0x01, 0x05}, params: "tag:1,explicit", data: []byte{0xA1, 0x03, 0x02, 0x01, 0x05}},
+	}, map[string]testCase[RawValue]{
+		"Nil":              {val: nil, wantErr: &EncodeError{}},
+		"Truncated":        {val: RawValue{0x04, 0x03, 0x01}, wantErr: &EncodeError{}},
+		"TrailingData":     {val: RawValue{0x04, 0x01, 0x01, 0x00}, wantErr: &EncodeError{}},
+		"InvalidChild":     {val: RawValue{0x66, 0x02, 0x01, 0x02}, wantErr: &EncodeError{}},
+		"EndOfContents":    {val: RawValue{0x00, 0x00}, wantErr: &EncodeError{}},
+		"ImplicitMismatch": {val: RawValue{0x02, 0x01, 0x05}, params: "tag:1", wantErr: &EncodeError{}},
+	}, map[string]testCase[RawValue]{
 		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: &tlv.SyntaxError{}},
 	})
+}
+
+func TestRawValue_InStruct(t *testing.T) {
+	type S struct {
+		A RawValue
+		B int
+	}
+	// The length of the SEQUENCE uses the actual size of the RawValue.
+	data := []byte{0x30, 0x07, 0x04, 0x81, 0x01, 0xAB, 0x02, 0x01, 0x05}
+	want := S{A: RawValue{0x04, 0x81, 0x01, 0xAB}, B: 5}
+	got, err := Marshal(want)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Errorf("Marshal() = % X, want % X", got, data)
+	}
+	var s S
+	if err := Unmarshal(data, &s); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if !reflect.DeepEqual(s, want) {
+		t.Errorf("Unmarshal() = %v, want %v", s, want)
+	}
+}
+
+func TestRawValue_Header(t *testing.T) {
+	tests := map[string]struct {
+		v       RawValue
+		want    tlv.Header
+		n       int
+		wantErr bool
+	}{
+		"Primitive":        {RawValue{0x02, 0x01, 0x05}, tlv.Header{Tag: asn1.TagInteger, Length: 1}, 2, false},
+		"NonMinimalLength": {RawValue{0x04, 0x81, 0x01, 0xAB}, tlv.Header{Tag: asn1.TagOctetString, Length: 1}, 3, false},
+		"Indefinite":       {RawValue{0x30, 0x80, 0x00, 0x00}, tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}, 2, false},
+		"OnlyHeader":       {RawValue{0x02, 0x05}, tlv.Header{Tag: asn1.TagInteger, Length: 5}, 2, false},
+		"Empty":            {RawValue{}, tlv.Header{}, 0, true},
+		"TruncatedHeader":  {RawValue{0x02}, tlv.Header{}, 0, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			h, n, err := tc.v.Header()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Header() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if h != tc.want || n != tc.n {
+				t.Errorf("Header() = %v, %d, want %v, %d", h, n, tc.want, tc.n)
+			}
+		})
+	}
+}
+
+func TestRawValue_IsValid(t *testing.T) {
+	tests := map[string]struct {
+		v    RawValue
+		want bool
+	}{
+		"Primitive":     {RawValue{0x02, 0x01, 0x05}, true},
+		"Indefinite":    {RawValue{0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00}, true},
+		"Empty":         {RawValue{}, false},
+		"Truncated":     {RawValue{0x02, 0x02, 0x05}, false},
+		"TrailingData":  {RawValue{0x02, 0x01, 0x05, 0x00}, false},
+		"MissingEOC":    {RawValue{0x30, 0x80, 0x02, 0x01, 0x05}, false},
+		"EndOfContents": {RawValue{0x00, 0x00}, false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.v.IsValid(); got != tc.want {
+				t.Errorf("IsValid() = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 //endregion

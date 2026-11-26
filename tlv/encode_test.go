@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
 	"codello.dev/asn1"
@@ -374,4 +375,141 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 			t.Errorf("output = %# x, want %# x", got.Bytes(), w)
 		}
 	})
+}
+
+func TestEncoder_WriteRawValue(t *testing.T) {
+	t.Run("Valid", func(t *testing.T) {
+		for name, b := range map[string][]byte{
+			"Primitive":         {0x02, 0x01, 0x05},
+			"NonMinimalLength":  {0x04, 0x81, 0x02, 0xAB, 0xCD},
+			"Constructed":       {0x30, 0x03, 0x02, 0x01, 0x05},
+			"IndefiniteLength":  {0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00},
+			"NestedIndefinite":  {0x30, 0x80, 0x30, 0x80, 0x00, 0x00, 0x00, 0x00},
+			"EmptyConstructed":  {0x30, 0x00},
+			"PrimitiveContents": {0x04, 0x02, 0x00, 0x00},
+		} {
+			t.Run(name, func(t *testing.T) {
+				var got bytes.Buffer
+				e := NewEncoder(&got)
+				if err := e.WriteRawValue(b); err != nil {
+					t.Fatalf("e.WriteRawValue(%# x) returned an unexpected error: %q", b, err)
+				}
+				if !bytes.Equal(got.Bytes(), b) {
+					t.Errorf("output = %# x, want %# x", got.Bytes(), b)
+				}
+				if e.OutputOffset() != int64(len(b)) {
+					t.Errorf("e.OutputOffset() = %d, want %d", e.OutputOffset(), len(b))
+				}
+			})
+		}
+	})
+
+	t.Run("Invalid", func(t *testing.T) {
+		for name, b := range map[string][]byte{
+			"Empty":            {},
+			"EndOfContents":    {0x00, 0x00},
+			"Truncated":        {0x02, 0x02, 0x05},
+			"TruncatedHeader":  {0x02},
+			"TrailingData":     {0x02, 0x01, 0x05, 0x00},
+			"ChildExceeds":     {0x30, 0x02, 0x02, 0x01, 0x05},
+			"MissingEOC":       {0x30, 0x80, 0x02, 0x01, 0x05},
+			"IndefinitePrim":   {0x04, 0x80, 0x00, 0x00},
+			"TwoValues":        {0x02, 0x01, 0x05, 0x02, 0x01, 0x05},
+			"ConstructedEmpty": {0x30, 0x01, 0x00},
+		} {
+			t.Run(name, func(t *testing.T) {
+				var got bytes.Buffer
+				e := NewEncoder(&got)
+				err := e.WriteRawValue(b)
+				if _, ok := errors.AsType[*SyntaxError](err); !ok {
+					t.Fatalf("e.WriteRawValue(%# x) error = %v, want SyntaxError", b, err)
+				}
+				if got.Len() != 0 || e.OutputOffset() != 0 {
+					t.Errorf("e.WriteRawValue(%# x) wrote %# x, offset %d, want no output", b, got.Bytes(), e.OutputOffset())
+				}
+			})
+		}
+	})
+
+	t.Run("InParent", func(t *testing.T) {
+		var got bytes.Buffer
+		e := NewEncoder(&got)
+		raw := []byte{0x04, 0x81, 0x01, 0xAB}
+		if _, err := e.WriteHeader(Header{asn1.TagSequence, true, len(raw)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.WriteRawValue(raw); err != nil {
+			t.Fatalf("e.WriteRawValue() returned an unexpected error: %q", err)
+		}
+		if _, n := e.StackIndex(1); n != 1 {
+			t.Errorf("e.StackIndex(1) count = %d, want 1", n)
+		}
+		if _, err := e.WriteHeader(EndOfContents); err != nil {
+			t.Fatalf("e.WriteHeader(EndOfContents) returned an unexpected error: %q", err)
+		}
+		if want := []byte{0x30, 0x04, 0x04, 0x81, 0x01, 0xAB}; !bytes.Equal(got.Bytes(), want) {
+			t.Errorf("output = %# x, want %# x", got.Bytes(), want)
+		}
+	})
+
+	t.Run("ExceedsParent", func(t *testing.T) {
+		e := NewEncoder(io.Discard)
+		if _, err := e.WriteHeader(Header{asn1.TagSequence, true, 3}); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.WriteRawValue([]byte{0x04, 0x81, 0x01, 0xAB}); err == nil {
+			t.Errorf("e.WriteRawValue() exceeding the parent returned no error")
+		}
+	})
+
+	t.Run("ExpectHeader", func(t *testing.T) {
+		e := NewEncoder(io.Discard)
+		tlvinternal.ExpectHeader(e, asn1.TagInteger, false, 2)
+		if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
+			t.Errorf("e.WriteRawValue() with other header than expected returned no error")
+		}
+		if err := e.WriteRawValue([]byte{0x02, 0x02, 0x00, 0x80}); err != nil {
+			t.Errorf("e.WriteRawValue() with expected header returned an unexpected error: %q", err)
+		}
+	})
+
+	t.Run("TransientError", func(t *testing.T) {
+		var got bytes.Buffer
+		e := NewEncoder(&testErrorWriter{wr: &got, n: 2, err: transientError(0)})
+		raw := []byte{0x30, 0x03, 0x02, 0x01, 0x05}
+		var tErr transientError
+		if err := e.WriteRawValue(raw); !errors.As(err, &tErr) {
+			t.Fatalf("e.WriteRawValue() error = %v, want transient error", err)
+		}
+		if _, err := e.WriteHeader(Header{asn1.TagInteger, false, 1}); err == nil {
+			t.Errorf("e.WriteHeader() after failed raw write returned no error")
+		}
+		if err := e.WriteRawValue(raw); err != nil {
+			t.Fatalf("e.WriteRawValue() retry returned an unexpected error: %q", err)
+		}
+		if !bytes.Equal(got.Bytes(), raw) {
+			t.Errorf("output = %# x, want %# x", got.Bytes(), raw)
+		}
+	})
+}
+
+func TestValidateRawValue_Errors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		b    []byte
+		want string
+	}{
+		"Empty":              {nil, "empty data value"},
+		"Truncated":          {[]byte{0x04, 0x03, 0x01}, "truncated data value"},
+		"TruncatedIndef":     {[]byte{0x30, 0x80, 0x02, 0x01, 0x05}, "truncated data value"},
+		"TrailingByte":       {[]byte{0x04, 0x01, 0x01, 0x00}, "trailing data after data value"},
+		"TrailingAfterIndef": {[]byte{0x30, 0x80, 0x00, 0x00, 0x00, 0x00}, "trailing data after data value"},
+		"ChildExceeds":       {[]byte{0x30, 0x02, 0x02, 0x01, 0x05}, "data value exceeds parent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := validateRawValue(tc.b)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("validateRawValue(%# x) error = %v, want %q", tc.b, err, tc.want)
+			}
+		})
+	}
 }

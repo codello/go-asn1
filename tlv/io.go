@@ -163,9 +163,9 @@ func (b *bufferedReader) ReadByte() (byte, error) {
 			if br, ok := b.rd.(io.ByteReader); ok {
 				return br.ReadByte()
 			}
-			var bs [1]byte
-			_, err := io.ReadFull(b.rd, bs[:1])
-			return bs[0], err
+			// The buffer is empty, so it can hold the byte.
+			_, err := io.ReadFull(b.rd, b.buf[:1])
+			return b.buf[0], err
 		}
 		b.fill()
 	}
@@ -183,35 +183,93 @@ func (b *bufferedReader) Discard(n int) (discarded int, err error) {
 	if n < 0 {
 		return 0, errors.New("tlv: negative count")
 	}
-	if n == 0 {
-		return
+	discarded = min(n, b.Buffered())
+	b.r += discarded
+	if discarded == n {
+		return discarded, nil
+	}
+	if b.err != nil {
+		return discarded, b.readErr()
+	}
+	if n-discarded > len(b.buf) {
+		// Smaller remainders are read with one fill.
+		d, err := discard(b.rd, n-discarded, b.buf)
+		discarded += d
+		if b.lim > 0 {
+			b.lim = max(b.lim-d, 0)
+		}
+		if d != 0 || !errors.Is(err, errors.ErrUnsupported) {
+			return discarded, err
+		}
 	}
 
-	b.lim = max(b.lim, n)
+	// Read the remaining bytes into the buffer and drop them.
+	if b.lim >= 0 {
+		b.lim = max(b.lim, n-discarded)
+	}
 	for discarded < n {
-		if b.w > b.r {
-			skip := min(n-discarded, b.Buffered())
-			b.r += skip
-			discarded += skip
+		if b.r == b.w {
+			if b.err != nil {
+				return discarded, b.readErr()
+			}
+			b.fill()
 			continue
 		}
-		if b.err != nil {
-			return discarded, b.readErr()
-		}
-		switch rd := b.rd.(type) {
-		case interface{ Discard(int) (int, error) }:
-			var d int
-			d, b.err = rd.Discard(n - discarded)
-			discarded += d
-		default:
-			// we have set b.lim above so filling the buffer is fine
-			b.fill()
-		}
+		skip := min(n-discarded, b.Buffered())
+		b.r += skip
+		discarded += skip
 	}
 	return discarded, nil
 }
 
 //endregion
+
+// discard implements a fast path for discarding n bytes from r. Its return
+// values follow the same contract as [bufio.Reader.Discard]. It returns
+// (0, errors.ErrUnsupported) if no fast path exists for r.
+//
+// buf holds a byte that discard reads. It can be nil if r implements
+// [io.ByteReader].
+func discard(r io.Reader, n int, buf []byte) (int, error) {
+	if dr, ok := r.(interface{ Discard(int) (int, error) }); ok {
+		discarded, err := dr.Discard(n)
+		if discarded != 0 || !errors.Is(err, errors.ErrUnsupported) {
+			return discarded, err
+		}
+	}
+	s, ok := r.(io.Seeker)
+	if !ok {
+		return 0, errors.ErrUnsupported
+	}
+	// Seeking by 0 bytes does not move the offset, so a failure is safe.
+	start, err := s.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 0, errors.ErrUnsupported
+	}
+	if _, err = s.Seek(int64(n-1), io.SeekCurrent); err != nil {
+		return 0, err
+	}
+
+	// Seeking past the end is not an error. Reading the last byte detects
+	// truncated input.
+	if br, ok := r.(io.ByteReader); ok {
+		_, err = br.ReadByte()
+	} else {
+		_, err = io.ReadFull(r, buf[:1])
+	}
+	switch {
+	case err == nil:
+		return n, nil
+	case err != io.EOF:
+		return n - 1, err
+	}
+	end, err := s.Seek(0, io.SeekEnd)
+	if err != nil {
+		// we cannot reliably determine how many bytes were discarded
+		return 0, err
+	}
+	return int(end - start), io.EOF
+}
 
 // byteWriterFunc is a function that can write a single byte to an underlying
 // byte stream. It implements [io.ByteWriter].

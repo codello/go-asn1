@@ -37,8 +37,9 @@ func (e *stateEntry) remaining() int {
 // updated. Whenever a data value is added or removed from the stack, the state
 // type maintains this invariant and updates the new topmost entry.
 type state struct {
-	stack []stateEntry
-	curr  stateEntry // top entry of the stack
+	stack    []stateEntry
+	stackBuf [10]stateEntry // initial storage of stack, saves an allocation
+	curr     stateEntry     // top entry of the stack
 
 	offset int64
 }
@@ -47,7 +48,7 @@ type state struct {
 // stack space is reused.
 func (s *state) reset() {
 	if s.stack == nil {
-		s.stack = make([]stateEntry, 0, 10)
+		s.stack = s.stackBuf[:0]
 	}
 	s.stack = s.stack[:0]
 	s.curr = stateEntry{
