@@ -1,3 +1,7 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 package tlv
 
 import (
@@ -197,7 +201,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 		err = e.Flush()
 	}
 	if err != nil {
-		if _, ok := err.(*ioError); !ok {
+		if _, ok := errors.AsType[*ioError](err); !ok {
 			// We haven't actually written any data, which means h was invalid, or we got
 			// truncated. Reset peek buffer so that it can be filled on the next call
 			e.peekLen = 0
@@ -255,7 +259,8 @@ func (e *Encoder) writeHeader(h Header) error {
 
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
-	} else if h.Length != LengthIndefinite && uint(HeaderSize(h)+h.Length) > uint(e.curr.remaining()) {
+	}
+	if h.Length != LengthIndefinite && uint(HeaderSize(h)+h.Length) > uint(e.curr.remaining()) {
 		return errors.New("data value exceeds parent")
 	}
 
@@ -300,15 +305,16 @@ func (e *Encoder) encodeHeader(h Header) (err error) {
 
 	if h.Length == LengthIndefinite {
 		return e.writeByte(0x80)
-	} else if h.Length >= 128 {
-		numBytes := (bits.Len(uint(h.Length)) + 7) / 8
-		err = e.writeByte(0x80 | byte(numBytes))
-		for ; numBytes > 0 && err == nil; numBytes-- {
-			err = e.writeByte(byte(h.Length >> uint((numBytes-1)*8)))
-		}
-		return err
 	}
-	return e.writeByte(byte(h.Length))
+	if h.Length < 128 {
+		return e.writeByte(byte(h.Length))
+	}
+	numBytes := (bits.Len(uint(h.Length)) + 7) / 8
+	err = e.writeByte(0x80 | byte(numBytes))
+	for ; numBytes > 0 && err == nil; numBytes-- {
+		err = e.writeByte(byte(h.Length >> uint((numBytes-1)*8)))
+	}
+	return err
 }
 
 // writeByte writes byte b into the internal retry buffer e.peekBuf.

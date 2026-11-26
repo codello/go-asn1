@@ -1,4 +1,4 @@
-// Copyright 2025 Kim Wittenburg. All rights reserved.
+// Copyright 2026 Kim Wittenburg. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -389,12 +389,12 @@ func isPrintable(b byte, asterisk, ampersand bool) bool {
 //endregion
 
 //region [UNIVERSAL 20] TeletexString (T61String)
-// This type is currently not implemented. Correcly decoding a TeletexString is
+// This type is currently not implemented. Correctly decoding a TeletexString is
 // probably outside the scope of this package.
 //endregion
 
 //region [UNIVERSAL 21] VideotexString
-// This type is currently not implemented. Correcly decoding a VideotexString is
+// This type is currently not implemented. Correctly decoding a VideotexString is
 // probably outside the scope of this package.
 //endregion
 

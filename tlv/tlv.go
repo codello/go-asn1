@@ -1,3 +1,7 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 // Package tlv implements streaming encoding and decoding of the
 // tag-length-value (TLV) format used by the Basic Encoding Rules (BER) and
 // related encoding rules as specified in [Rec. ITU-T X.690].
@@ -111,7 +115,7 @@ func CombinedLength(ls ...int) int {
 // aware of potentially indefinite lengths and treats them properly.
 func MinLength(l1, l2 int) int {
 	// this works because the bit pattern of LengthIndefinite is 1111...1, which is
-	// the larges uint. So any other value will be smaller.
+	// the largest uint. So any other value will be smaller.
 	//
 	// max(..., LengthIndefinite) fixes invalid negative lengths
 	return max(int(min(uint(l1), uint(l2))), LengthIndefinite)

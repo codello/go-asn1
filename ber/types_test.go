@@ -1,4 +1,4 @@
-// Copyright 2025 Kim Wittenburg. All rights reserved.
+// Copyright 2026 Kim Wittenburg. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -58,7 +58,6 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 			got, err := Marshal(tc.val, paramsOptions(tc.params)...)
 			if tc.wantErr != nil {
 				errTarget := reflect.New(reflect.TypeOf(tc.wantErr))
-				//goland:noinspection GoErrorsAs
 				if !errors.As(err, errTarget.Interface()) {
 					t.Errorf("Marshal() error = %v, wantErr = %v", err, tc.wantErr)
 				}
@@ -104,7 +103,6 @@ func testUnmarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 			got := targetValue.Elem().Interface()
 			if tc.wantErr != nil {
 				errTarget := reflect.New(reflect.TypeOf(tc.wantErr))
-				//goland:noinspection GoErrorsAs
 				if !errors.As(err, errTarget.Interface()) {
 					t.Errorf("BerDecode() error = %q, wantErr = %q", err, tc.wantErr)
 				}

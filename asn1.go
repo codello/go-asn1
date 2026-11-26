@@ -1,4 +1,4 @@
-// Copyright 2025 Kim Wittenburg. All rights reserved.
+// Copyright 2026 Kim Wittenburg. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -23,13 +23,13 @@
 //     type.
 //   - The Go string type corresponds to ASN.1 UTF8String type. A string can be
 //     decoded from any ASN.1 string type defined in this package.
-//   - A byte slice or byte array corresponds to an ASN.1 OCTET STRING. - Types
-//     that implement [encoding.BinaryMarshaler] or [encoding.BinaryUnmarshaler]
-//     correspond to an ASN.1 OCTET string.
+//   - A byte slice or byte array corresponds to an ASN.1 OCTET STRING.
+//   - Types that implement [encoding.BinaryMarshaler] or
+//     [encoding.BinaryUnmarshaler] correspond to an ASN.1 OCTET STRING.
 //   - The type [time.Time] corresponds to the ASN.1 TIME type. A [time.Time]
 //     value can be decoded from any ASN.1 time type defined in this package.
-//   - Go slices and arrays correspond to the ASN.1 SEQUENCE type. Their define
-//     the contents of the SEQUENCE.
+//   - Go slices and arrays correspond to the ASN.1 SEQUENCE type. Their
+//     elements define the contents of the SEQUENCE.
 //   - Go structs correspond to the ASN.1 SEQUENCE type. The struct fields define
 //     the contents of the sequence, in order of definition. See the next section
 //     for details.
@@ -73,6 +73,7 @@
 //	tag:x       specifies the ASN.1 tag number; implies ASN.1 CONTEXT SPECIFIC
 //	application specifies that an APPLICATION tag is used
 //	private     specifies that a PRIVATE tag is used
+//	universal   specifies that a UNIVERSAL tag is used
 //	explicit    mark the field as explicit
 //	optional    marks the field as ASN.1 OPTIONAL
 //	omitzero    omit this field if it is a zero value

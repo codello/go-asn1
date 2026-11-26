@@ -1,3 +1,7 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 // Package vlq implements [Variable-length quantity] encoding as used in MIDI or
 // BER. A VLQ is essentially a base-128 representation of an unsigned integer
 // with the addition of the eighth bit to mark continuation of bytes. VLQ is

@@ -1,4 +1,4 @@
-// Copyright 2025 Kim Wittenburg. All rights reserved.
+// Copyright 2026 Kim Wittenburg. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -109,7 +109,6 @@ func TestUnmarshal_SliceArray(t *testing.T) {
 			if tt.wantErr == nil && err != nil {
 				t.Fatalf("Unmarshal() error = %v, want %v", err, nil)
 			} else if tt.wantErr != nil {
-				//goland:noinspection GoErrorsAs
 				if errors.As(err, reflect.New(reflect.TypeOf(tt.wantErr)).Interface()) {
 					return
 				}
@@ -156,7 +155,6 @@ func TestUnmarshal_Struct(t *testing.T) {
 			if tt.wantErr == nil && err != nil {
 				t.Fatalf("Unmarshal() error = %v, want %v", err, nil)
 			} else if tt.wantErr != nil {
-				//goland:noinspection GoErrorsAs
 				if errors.As(err, reflect.New(reflect.TypeOf(tt.wantErr)).Interface()) {
 					return
 				}

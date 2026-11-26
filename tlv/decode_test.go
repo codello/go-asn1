@@ -1,3 +1,7 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 package tlv
 
 import (
@@ -174,7 +178,6 @@ func TestDecoder_ReadHeader(t *testing.T) {
 					} else if errors.As(err, &sErr) {
 						ok = errors.As(want, &sErr)
 					} else {
-						//goland:noinspection GoDirectComparisonOfErrors
 						ok = want == otherError
 					}
 					if !ok {

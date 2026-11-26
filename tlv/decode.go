@@ -1,3 +1,7 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 package tlv
 
 import (
@@ -423,7 +427,7 @@ func (d *Decoder) peekHeader() (Header, error) {
 	d.peekAt = 0
 	h, err := d.readHeader()
 	if err != nil {
-		if _, ok := err.(*ioError); err == io.EOF || err == io.ErrUnexpectedEOF || ok {
+		if _, ok := errors.AsType[*ioError](err); err == io.EOF || err == io.ErrUnexpectedEOF || ok {
 			return h, err
 		}
 		return h, &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
@@ -436,10 +440,11 @@ func (d *Decoder) peekHeader() (Header, error) {
 // does not read from the input.
 func (d *Decoder) finishPrimitive() error {
 	if d.val.isValid() {
-		if d.val.Len() > 0 && d.curr.header.Constructed {
+		switch {
+		case d.val.Len() > 0 && d.curr.header.Constructed:
 			// we have begun discarding the current value. We cannot read a TLV here
 			return errors.New("tlv: invalid state")
-		} else if d.val.Len() > 0 {
+		case d.val.Len() > 0:
 			return errors.New("tlv: value not read completely")
 		}
 		d.val.d = nil
@@ -472,7 +477,7 @@ func (d *Decoder) readHeader() (Header, error) {
 	if h == (Header{}) {
 		err = errUnexpectedEOC
 	} else if h.Tag == TagEndOfContents {
-		// enc-of-contents is a reserved tag
+		// end-of-contents is a reserved tag
 		err = errInvalidEOC
 	} else if !h.Constructed && h.Length == LengthIndefinite {
 		err = errors.New("indefinite-length primitive data value")
@@ -543,20 +548,23 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 //
 // Reads from the underlying reader are stored in d.peekBuf to enable the retry
 // mechanism for transient errors.
-func (d *Decoder) readByte() (b byte, err error) {
+func (d *Decoder) readByte() (byte, error) {
 	if d.peekAt < d.peekLen {
-		b = d.peekBuf[d.peekAt]
-	} else if d.curr.remaining() == d.peekLen {
-		return 0, errTruncated
-	} else if b, err = d.br.ReadByte(); err == nil {
-		d.peekBuf[d.peekLen] = b
-		d.peekLen++
-	} else if err != io.EOF {
-		return 0, &ioError{"read", err}
-	} else {
-		return 0, err
+		b := d.peekBuf[d.peekAt]
+		d.peekAt++
+		return b, nil
 	}
-
+	if d.curr.remaining() == d.peekLen {
+		return 0, errTruncated
+	}
+	b, err := d.br.ReadByte()
+	if err == io.EOF {
+		return 0, err
+	} else if err != nil {
+		return 0, &ioError{"read", err}
+	}
+	d.peekBuf[d.peekLen] = b
+	d.peekLen++
 	d.peekAt++
 	return b, nil
 }
