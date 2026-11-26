@@ -447,7 +447,7 @@ func (s *encodeState) release() {
 // for its ASN.1 type, Marshal returns an [EncodeError].
 //
 // Encoding consists of two phases. In the first phase, the data values are
-// planned (to computes the length of constructed elements). In the second phase
+// planned (to compute the length of constructed elements). In the second phase
 // the planned values are written to the underlying writer. If an error occurs
 // during planning, nothing is written.
 func Marshal(v any, opts ...Option) ([]byte, error) {

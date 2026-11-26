@@ -48,6 +48,24 @@ func TestBufferedReader_Limit(t *testing.T) {
 	}
 }
 
+func TestBufferedReader_LimitDirectRead(t *testing.T) {
+	input := strings.Repeat("abc", 1024)
+	sr := strings.NewReader(input)
+	r := new(bufferedReader)
+	r.Reset(sr)
+	r.SetLimit(2000)
+	p := make([]byte, 1500)
+	if _, err := io.ReadFull(r, p); err != nil {
+		t.Fatalf("ReadFull() returned an unexpected error: %s", err)
+	}
+	if _, err := r.ReadByte(); err != nil {
+		t.Fatalf("ReadByte() returned an unexpected error: %s", err)
+	}
+	if read := len(input) - sr.Len(); read > 2000 {
+		t.Errorf("r read %d bytes, expected at most 2000", read)
+	}
+}
+
 func TestBufferedReader_Discard(t *testing.T) {
 	input := strings.Repeat("abc", 1024)
 	t.Run("Seeker", func(t *testing.T) {

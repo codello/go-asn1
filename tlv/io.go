@@ -131,6 +131,9 @@ func (b *bufferedReader) Read(p []byte) (n int, err error) {
 			if n < 0 {
 				panic(errNegativeRead)
 			}
+			if b.lim > 0 {
+				b.lim = max(b.lim-n, 0)
+			}
 			return n, b.readErr()
 		}
 		// One read.
