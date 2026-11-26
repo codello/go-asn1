@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal/vlq"
@@ -82,6 +83,23 @@ func (v *ValueReader) ReadByte() (byte, error) {
 	}
 	v.n--
 	return b, nil
+}
+
+// AppendTo appends the unread bytes of v to dst and returns the extended
+// buffer. If an error occurs, AppendTo returns the bytes that have been
+// appended up to the error.
+func (v *ValueReader) AppendTo(dst []byte) ([]byte, error) {
+	for v.Len() > 0 {
+		if len(dst) == cap(dst) {
+			dst = slices.Grow(dst, min(v.Len(), max(cap(dst), 512)))
+		}
+		n, err := v.Read(dst[len(dst):cap(dst)])
+		dst = dst[:len(dst)+n]
+		if err != nil && err != io.EOF {
+			return dst, err
+		}
+	}
+	return dst, nil
 }
 
 // Discard discards up to n bytes from v. It returns the number of bytes

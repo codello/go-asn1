@@ -24,10 +24,12 @@ func TestTime_String(t *testing.T) {
 		t    time.Time
 		want string
 	}{
-		"Example":   {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
-		"Nanos":     {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
-		"LocalTime": {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
-		"FixedTime": {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05:00"},
+		"Example":      {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
+		"Nanos":        {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
+		"LocalTime":    {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
+		"FixedTime":    {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05:00"},
+		"NegativeYear": {time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC), "-0005-01-02T03:04:05Z"},
+		"LargeYear":    {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "+12345-01-02T03:04:05Z"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -153,6 +155,34 @@ func TestDuration_String(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got := Duration(tt.t).String(); got != tt.want {
 				t.Errorf("Duration.String() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTimeTypes_IsValid(t *testing.T) {
+	offset := time.FixedZone("", 20)
+	tests := map[string]struct {
+		valid interface{ IsValid() bool }
+		want  bool
+	}{
+		"Time":                  {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
+		"TimeSecondsOffset":     {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
+		"UTCTimeSecondsOffset":  {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
+		"GeneralizedTimeOffset": {GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
+		"Date":                  {Date(time.Date(1582, 1, 1, 0, 0, 0, 0, time.Local)), true},
+		"DateProleptic":         {Date(time.Date(1581, 12, 31, 0, 0, 0, 0, time.Local)), false},
+		"TimeOfDayFraction":     {TimeOfDay(time.Date(1, 1, 1, 10, 5, 7, 1, time.Local)), false},
+		"DateTime":              {DateTime(time.Date(9999, 12, 31, 23, 59, 59, 0, time.Local)), true},
+		"DateTimeFraction":      {DateTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.Local)), false},
+		"DateTimeLargeYear":     {DateTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.Local)), false},
+		"Duration":              {Duration(0), true},
+		"DurationNegative":      {Duration(-1), false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.valid.IsValid(); got != tt.want {
+				t.Errorf("IsValid() = %v, want %v", got, tt.want)
 			}
 		})
 	}

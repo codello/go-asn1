@@ -309,8 +309,8 @@ func makeBigIntCodec() *codec {
 			if r.Len() == 0 {
 				return &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
 			}
-			bs := make([]byte, r.Len())
-			if _, err := io.ReadFull(r, bs); err != nil {
+			bs, err := r.AppendTo(nil)
+			if err != nil {
 				return err
 			}
 			if len(bs) > 1 && ((bs[0] == 0x00 && bs[1]&0x80 == 0x00) || (bs[0] == 0xFF && bs[1]&0x80 == 0x80)) {
@@ -401,9 +401,6 @@ func makeBitStringCodec() *codec {
 			h := sr.Header()
 			tag := h.Tag
 			var buf []byte
-			if h.Length != tlv.LengthIndefinite {
-				buf = make([]byte, 0, h.Length)
-			}
 			padding := byte(0)
 			for seg, err := range sr.Segments() {
 				if err != nil {
@@ -421,9 +418,7 @@ func makeBitStringCodec() *codec {
 				if padding > 7 || seg.Len() == 0 && padding > 0 {
 					return &SyntaxError{Tag: tag, Err: errors.New("invalid padding bits in BIT STRING")}
 				}
-				n := len(buf)
-				buf = slices.Grow(buf, seg.Len())[:n+seg.Len()]
-				if _, err = io.ReadFull(seg, buf[n:]); err != nil {
+				if buf, err = seg.AppendTo(buf); err != nil {
 					return err
 				}
 			}
@@ -821,8 +816,7 @@ func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, er
 // REAL value. b contains the first byte of the representation, r the remaining
 // bytes.
 func parseDecimalReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (float64, error) {
-	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return 0, err
 	}
@@ -1027,8 +1021,8 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
 	}
 
-	mbs := make([]byte, r.Len())
-	if _, err = io.ReadFull(r, mbs); err != nil {
+	mbs, err := r.AppendTo(nil)
+	if err != nil {
 		return nil, err
 	}
 	m := new(big.Int).SetBytes(mbs)
@@ -1044,8 +1038,7 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 
 // parseDecimalBigReal parses a REAL in decimal representation into a big.Float.
 func parseDecimalBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, error) {
-	bs := make([]byte, r.Len())
-	_, err := io.ReadFull(r, bs)
+	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1325,18 +1318,21 @@ func makeTimeCodec(tt asn1.Tag) *codec {
 				if !asn1.Date(t).IsValid() {
 					err = errors.New("invalid Date")
 				}
-				s = asn1.Date(t).String()
+				s = t.Format("20060102")
 			case asn1.TagTimeOfDay:
 				if !asn1.TimeOfDay(t).IsValid() {
 					err = errors.New("invalid TimeOfDay")
 				}
-				s = asn1.TimeOfDay(t).String()
+				s = t.Format("150405")
 			case asn1.TagDateTime:
 				if !asn1.DateTime(t).IsValid() {
 					err = errors.New("invalid DateTime")
 				}
-				s = asn1.DateTime(t).String()
+				s = t.Format("20060102150405")
 			default:
+				if !asn1.Time(t).IsValid() {
+					err = errors.New("cannot represent time as TIME")
+				}
 				s = asn1.Time(t).String()
 			}
 			if err != nil {
@@ -1347,32 +1343,46 @@ func makeTimeCodec(tt asn1.Tag) *codec {
 			return nil
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			typ := tt
-			if typ == 0 {
-				h, err := d.PeekHeader()
-				if err != nil {
-					return err
-				}
-				typ = timeType(h.Tag)
-			}
-			var t time.Time
-			var err error
-			switch typ {
-			case asn1.TagUTCTime:
-				t, err = decodeUTCTime(d)
-			case asn1.TagGeneralizedTime:
-				t, err = decodeGeneralizedTime(d)
-			case asn1.TagDate:
-				t, err = decodeDate(d)
-			case asn1.TagTimeOfDay:
-				t, err = decodeTimeOfDay(d)
-			case asn1.TagDateTime:
-				t, err = decodeDateTime(d)
-			default:
-				t, err = decodeTime(d)
-			}
+			sr, err := NewStringReader(d)
 			if err != nil {
 				return err
+			}
+			h := sr.Header()
+			typ := cmp.Or(tt, timeType(h.Tag))
+			// UTCTime and GeneralizedTime are VisibleStrings, which can be
+			// constructed.
+			if h.Constructed && typ != asn1.TagUTCTime && typ != asn1.TagGeneralizedTime {
+				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
+			}
+			s, err := sr.ReadString()
+			if err != nil {
+				return err
+			}
+			var t time.Time
+			var ok bool
+			var name string
+			switch typ {
+			case asn1.TagUTCTime:
+				t, ok = parseUTCTime(s)
+				name = "UTCTime"
+			case asn1.TagGeneralizedTime:
+				t, ok = parseGeneralizedTime(s)
+				name = "GeneralizedTime"
+			case asn1.TagDate:
+				t, ok = parseDate(s)
+				name = "DATE"
+			case asn1.TagTimeOfDay:
+				t, ok = parseTimeOfDay(s)
+				name = "TIME-OF-DAY"
+			case asn1.TagDateTime:
+				t, ok = parseDateTime(s)
+				name = "DATE-TIME"
+			default:
+				t, ok = parseTime(s)
+				name = "TIME"
+			}
+			if !ok {
+				return &SyntaxError{Tag: h.Tag, Err: errors.New("invalid " + name)}
 			}
 			*pointerTo[time.Time](v) = t
 			return nil
@@ -1395,147 +1405,190 @@ func timeType(tag asn1.Tag) asn1.Tag {
 	return asn1.TagTime
 }
 
-// decodeTime decodes the next data value of d as TIME.
-func decodeTime(d *tlv.Decoder) (time.Time, error) {
-	h, r, err := d.ReadHeader()
-	if err != nil {
-		return time.Time{}, err
-	}
-	tag := h.Tag
-	if h.Constructed {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errConstructed}
-	}
-	bs := make([]byte, r.Len())
-	_, err = io.ReadFull(r, bs)
-	if err != nil {
-		return time.Time{}, err
-	}
-	var year, day int
-	var month time.Month
-	s := string(bs)
+// parseTime parses the value notation of a TIME value that is a date (Date=YMD,
+// Date=YD, or Date=YWD), optionally with a time of day.
+func parseTime(s string) (time.Time, bool) {
 	datePart, timePart, hasTime := strings.Cut(s, "T")
-	extended := false
-	switch len(datePart) {
-	case 7:
-		year = atoiN[int](datePart, 4)
-		day = atoiN[int](datePart[4:], 3)
-	case 8:
-		year = atoiN[int](datePart, 4)
-		if datePart[4] == '-' {
-			day = atoiN[int](datePart[5:], 3)
-			extended = true
-		} else {
-			month = atoiN[time.Month](datePart[4:], 2)
-			day = atoiN[int](datePart[6:], 2)
-		}
-	case 10:
-		extended = true
-		year = atoiN[int](datePart, 4)
-		month = atoiN[time.Month](datePart[5:], 2)
-		day = atoiN[int](datePart[8:], 2)
-		if datePart[4] != '-' || datePart[7] != '-' {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
-		}
-	default:
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
+	year, month, day, ok := parseTimeDate(datePart)
+	if !ok {
+		return time.Time{}, false
 	}
-	var dur time.Duration
+	var tod time.Duration
 	loc := time.Local
 	if hasTime {
-		var ext, ok bool
-		dur, loc, ext, ok = parseISOTime(timePart)
-		if !ok || extended != ext {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
+		var rest string
+		if tod, rest, ok = parseHMS(timePart, ":"); !ok {
+			return time.Time{}, false
+		}
+		if loc, ok = parseTimeZone(rest, ":"); !ok {
+			return time.Time{}, false
 		}
 	}
-	ret := time.Date(year, month, day, 0, 0, 0, 0, loc)
-	if ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME")}
-	}
-	ret = ret.Add(dur)
-
-	return ret, nil
+	return makeTime(year, month, day, tod, loc)
 }
 
-func parseISOTime(s string) (time.Duration, *time.Location, bool, bool) {
-	ext := len(s) > 2 && s[2] == ':'
-	loc := time.Local
-	var hour, minute, second, nanos time.Duration
-
-	hour = atoiN[time.Duration](s, 2)
-	s = s[2:]
-	if len(s) < 2 || (ext && len(s) < 3) {
-		goto tz
-	}
-	if ext {
-		if s[0] != ':' {
-			return 0, nil, false, false
-		}
+// parseTimeDate parses a date of a TIME value in the extended format. It
+// returns the calendar date.
+func parseTimeDate(s string) (year int, month time.Month, day int, ok bool) {
+	// The year has four digits (Year=Basic, Year=Proleptic), a minus sign and
+	// four digits (Year=Negative), or a sign and five or more digits without
+	// leading zeros (Year=L5, Year=L6, …).
+	sign := 0
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		sign = 44 - int(s[0])
 		s = s[1:]
 	}
-	minute = atoiN[time.Duration](s, 2)
-	s = s[2:]
-	if len(s) < 2 || (ext && len(s) < 3) {
-		goto tz
+	n := 0
+	for n < len(s) && isDigit(s[n]) {
+		n++
 	}
-	if ext {
-		if s[0] != ':' {
-			return 0, nil, false, false
+	// More than 9 digits can overflow an int.
+	if !(n == 4 && sign <= 0 || n > 4 && n <= 9 && sign != 0 && s[0] != '0') {
+		return 0, 0, 0, false
+	}
+	year, _ = atoi(s[:n])
+	if sign < 0 {
+		if year == 0 {
+			return 0, 0, 0, false
 		}
-		s = s[1:]
+		year = -year
 	}
-	second = atoiN[time.Duration](s, 2)
-	s = s[2:]
+	s = s[n:]
+	switch {
+	case len(s) == 6 && s[0] == '-' && s[3] == '-' && s[1] != 'W': // -MM-DD
+		m, ok1 := atoi(s[1:3])
+		d, ok2 := atoi(s[4:])
+		return year, time.Month(m), d, ok1 && ok2
+	case len(s) == 4 && s[0] == '-': // -DDD
+		n, ok := atoi(s[1:])
+		t := time.Date(year, 1, n, 0, 0, 0, 0, time.UTC)
+		return year, t.Month(), t.Day(), ok && n > 0 && t.Year() == year
+	case len(s) == 6 && s[:2] == "-W" && s[4] == '-': // -Www-D
+		w, ok1 := atoi(s[2:4])
+		d, ok2 := atoi(s[5:])
+		if !ok1 || !ok2 || w < 1 || d < 1 || d > 7 {
+			return 0, 0, 0, false
+		}
+		// Week 1 is the week with January 4. Weeks start on Monday.
+		jan4 := time.Date(year, 1, 4, 0, 0, 0, 0, time.UTC)
+		t := jan4.AddDate(0, 0, (w-1)*7+d-1-(int(jan4.Weekday())+6)%7)
+		y, wk := t.ISOWeek()
+		return t.Year(), t.Month(), t.Day(), y == year && wk == w
+	}
+	return 0, 0, 0, false
+}
 
-	if len(s) > 0 && (s[0] == ',' || s[0] == '.') {
-		i := 1
-		unit := time.Second
-		for ; i < len(s); i++ {
-			if s[i] < '0' || '9' < s[i] {
-				break
+// parseHMS parses a time of day: hours, optional minutes, optional seconds,
+// and an optional decimal fraction of the last component. These are the
+// settings Time=H, HM, HMS, HFn, HMFn, and HMSFn of Rec. ITU-T X.680, Table 6.
+// sep is the separator between the components. It returns the time since the
+// start of the day (24:00:00 at the end of the day) and the rest of s.
+func parseHMS(s, sep string) (d time.Duration, rest string, ok bool) {
+	if len(s) < 2 {
+		return 0, s, false
+	}
+	var hour, minute, second int
+	var frac time.Duration
+	if hour, ok = atoi(s[:2]); !ok {
+		return 0, s, false
+	}
+	s = s[2:]
+	unit := time.Hour
+	// A digit that is not followed by a second digit is left in rest, which
+	// the callers reject.
+	if r, found := strings.CutPrefix(s, sep); found && len(r) >= 2 && isDigit(r[0]) {
+		if minute, ok = atoi(r[:2]); !ok {
+			return 0, s, false
+		}
+		s = r[2:]
+		unit = time.Minute
+		if r, found := strings.CutPrefix(s, sep); found && len(r) >= 2 && isDigit(r[0]) {
+			if second, ok = atoi(r[:2]); !ok {
+				return 0, s, false
 			}
+			s = r[2:]
+			unit = time.Second
+		}
+	}
+	if s != "" && (s[0] == '.' || s[0] == ',') {
+		i := 1
+		for ; i < len(s) && isDigit(s[i]); i++ {
+			// Digits below one nanosecond are discarded.
 			unit /= 10
-			nanos += time.Duration(s[i]-'0') * unit
+			frac += time.Duration(s[i]-'0') * unit
 		}
 		if i == 1 {
-			return 0, nil, false, false
+			return 0, s, false
 		}
 		s = s[i:]
 	}
-
-tz:
-	if hour < 0 || minute < 0 || second < 0 {
-		return 0, nil, false, false
+	if hour == 24 {
+		ok = minute == 0 && second == 0 && frac == 0
+	} else {
+		ok = hour < 24 && minute < 60 && second < 60
 	}
-	if len(s) > 0 {
-		switch s[0] {
-		case 'Z':
-			if len(s) != 1 {
-				return 0, nil, false, false
-			}
-			loc = time.UTC
-		case '+', '-':
-			mul := 44 - int(s[0])
-			if (ext && len(s) != 6) || (!ext && len(s) != 5) {
-				return 0, nil, false, false
-			}
-			locHour := atoiN[int](s[1:], 2)
-			var locMinute int
-			if ext {
-				if s[3] != ':' {
-					return 0, nil, false, false
-				}
-				locMinute = atoiN[int](s[4:], 2)
-			} else {
-				locMinute = atoiN[int](s[3:], 2)
-			}
-			loc = time.FixedZone("", mul*(locHour*3600+locMinute*60))
-		default:
-			return 0, nil, false, false
-		}
-	}
-	return hour*time.Hour + minute*time.Minute + second*time.Second + nanos, loc, ext, true
+	d = time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute + time.Duration(second)*time.Second + frac
+	return d, s, ok
 }
+
+// parseTimeZone parses the time zone of a time value: "Z" for UTC, or a sign
+// and the difference to UTC in hours and optional minutes. sep is the separator
+// between hours and minutes. An empty s is local time.
+func parseTimeZone(s, sep string) (*time.Location, bool) {
+	switch {
+	case s == "":
+		return time.Local, true
+	case s == "Z":
+		return time.UTC, true
+	case s[0] != '+' && s[0] != '-':
+		return nil, false
+	}
+	sign := 44 - int(s[0])
+	var hh, mm string
+	switch z := s[1:]; {
+	case len(z) == 2:
+		hh, mm = z, "00"
+	case len(z) == 4+len(sep) && z[2:2+len(sep)] == sep:
+		hh, mm = z[:2], z[2+len(sep):]
+	default:
+		return nil, false
+	}
+	hour, ok1 := atoi(hh)
+	minute, ok2 := atoi(mm)
+	if !ok1 || !ok2 || hour > 23 || minute > 59 {
+		return nil, false
+	}
+	return time.FixedZone("", sign*(hour*3600+minute*60)), true
+}
+
+// makeTime returns the time for the calendar date and the time of day in loc.
+// It reports whether the date is valid. 24:00:00 is 00:00:00 of the next day.
+func makeTime(year int, month time.Month, day int, d time.Duration, loc *time.Location) (time.Time, bool) {
+	date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	if date.Year() != year || date.Month() != month || date.Day() != day {
+		return time.Time{}, false
+	}
+	// time.Date adds the excess seconds to the wall clock time.
+	return time.Date(year, month, day, 0, 0, int(d/time.Second), int(d%time.Second), loc), true
+}
+
+// atoi parses s, which must contain only decimal digits. s must be short
+// enough for the value to fit into an int.
+func atoi(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	n := 0
+	for i := range len(s) {
+		if !isDigit(s[i]) {
+			return 0, false
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n, true
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 //endregion
 
@@ -1776,297 +1829,122 @@ func makeSetCodec(t reflect.Type) *codec {
 
 //region [UNIVERSAL 23] UTCTime
 
-// decodeUTCTime decodes the next data value of d as UTCTime.
-func decodeUTCTime(d *tlv.Decoder) (time.Time, error) {
-	sr, err := NewStringReader(d)
-	if err != nil {
-		return time.Time{}, err
+// parseUTCTime parses the value notation of a UTCTime value.
+func parseUTCTime(s string) (time.Time, bool) {
+	if len(s) < 11 {
+		return time.Time{}, false
 	}
-	tag := sr.Header().Tag
-	s, err := sr.ReadString()
-	if err != nil {
-		return time.Time{}, err
-	}
-	if len(s) < 11 || len(s) > 17 {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
-	}
-	year := atoiN[int](s, 2)
-	month := atoiN[time.Month](s[2:], 2)
-	day := atoiN[int](s[4:], 2)
-	hour := atoiN[int](s[6:], 2)
-	minute := atoiN[int](s[8:], 2)
+	year, ok1 := atoi(s[:2])
+	month, ok2 := atoi(s[2:4])
+	day, ok3 := atoi(s[4:6])
+	hour, ok4 := atoi(s[6:8])
+	minute, ok5 := atoi(s[8:10])
 	s = s[10:]
-	second := atoiN[int](s, 2)
-	if second >= 0 {
+	second, ok6 := 0, true
+	if len(s) >= 2 && isDigit(s[0]) {
+		second, ok6 = atoi(s[:2])
 		s = s[2:]
-	} else {
-		second = 0
 	}
-	loc := parseLocation(s)
-	if loc == nil {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || hour > 23 || minute > 59 || second > 59 {
+		return time.Time{}, false
 	}
-
+	// The time zone has minutes.
+	if s != "Z" && len(s) != 5 {
+		return time.Time{}, false
+	}
+	loc, ok := parseTimeZone(s, "")
+	if !ok {
+		return time.Time{}, false
+	}
 	// UTCTime only encodes times prior to 2050. See https://tools.ietf.org/html/rfc5280#section-4.1.2.5.1
-	if year < 0 {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
-	} else if year <= 49 {
+	if year < 50 {
 		year += 2000
 	} else {
 		year += 1900
 	}
-	ret := time.Date(year, month, day, hour, minute, second, 0, loc)
-	if ret.Year() != year || ret.Month() != month || ret.Day() != day || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid UTCTime")}
-	}
-	return ret, nil
-}
-
-func parseLocation(s string) *time.Location {
-	if len(s) == 1 && s[0] == 'Z' {
-		return time.UTC
-	}
-	if len(s) != 5 {
-		return nil
-	}
-	if s[0] != '+' && s[0] != '-' {
-		return nil
-	}
-	mul := 44 - int(s[0])
-	locHour := atoiN[int](s[1:], 2)
-	locMinute := atoiN[int](s[3:], 2)
-	if locHour < 0 || locMinute < 0 {
-		return nil
-	}
-	return time.FixedZone("", mul*locHour*3600+locMinute*60)
-}
-
-func atoiN[T ~int | ~int64](s string, n int) (i T) {
-	if len(s) < n {
-		return -1
-	}
-	for j := range n {
-		if s[j] < '0' || '9' < s[j] {
-			return -1
-		}
-		i = i*10 + T(s[j]-'0')
-	}
-	return i
+	return makeTime(year, time.Month(month), day, time.Duration(hour)*time.Hour+time.Duration(minute)*time.Minute+time.Duration(second)*time.Second, loc)
 }
 
 //endregion
 
 //region [UNIVERSAL 24] GeneralizedTime
 
-// decodeGeneralizedTime decodes the next data value of d as GeneralizedTime.
-// Sub-nanosecond precision is silently discarded.
-func decodeGeneralizedTime(d *tlv.Decoder) (time.Time, error) {
-	sr, err := NewStringReader(d)
-	if err != nil {
-		return time.Time{}, err
-	}
-	tag := sr.Header().Tag
-	s, err := sr.ReadString()
-	if err != nil {
-		return time.Time{}, err
-	}
+// parseGeneralizedTime parses the value notation of a GeneralizedTime value.
+func parseGeneralizedTime(s string) (time.Time, bool) {
 	if len(s) < 10 {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
+		return time.Time{}, false
 	}
-	year := atoiN[int](s, 4)
-	month := atoiN[time.Month](s[4:], 2)
-	day := atoiN[int](s[6:], 2)
-	hour := atoiN[time.Duration](s[8:], 2)
-	if hour < 0 || 23 < hour {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
+	year, ok1 := atoi(s[:4])
+	month, ok2 := atoi(s[4:6])
+	day, ok3 := atoi(s[6:8])
+	t, rest, ok4 := parseHMS(s[8:], "")
+	// Midnight at the end of a day is not allowed.
+	if !ok1 || !ok2 || !ok3 || !ok4 || t == 24*time.Hour {
+		return time.Time{}, false
 	}
-	s = s[10:]
-	dur := hour * time.Hour
-	unit := time.Hour // unit for fractional time
-	if len(s) >= 2 && '0' <= s[0] && s[0] <= '9' {
-		minute := atoiN[time.Duration](s, 2)
-		if 0 <= minute && minute <= 59 {
-			dur += minute * time.Minute
-			unit = time.Minute
-			s = s[2:]
-		} else {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
-		}
+	loc, ok := parseTimeZone(rest, "")
+	if !ok {
+		return time.Time{}, false
 	}
-	if len(s) >= 2 && '0' <= s[0] && s[0] <= '9' {
-		second := atoiN[time.Duration](s, 2)
-		if 0 <= second && second <= 59 {
-			unit = time.Second
-			dur += second * time.Second
-			s = s[2:]
-		} else {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
-		}
-	}
-	if len(s) > 0 && (s[0] == '.' || s[0] == ',') {
-		i := 1
-		for ; i < len(s); i++ {
-			if s[i] < '0' || '9' < s[i] {
-				break
-			}
-			unit /= 10
-			dur += time.Duration(s[i]-'0') * unit
-		}
-		if i == 1 {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
-		}
-		s = s[i:]
-	}
-	var loc *time.Location
-	if len(s) == 0 {
-		loc = time.Local
-	} else {
-		loc = parseLocation(s)
-		if loc == nil {
-			return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
-		}
-	}
-	ret := time.Date(year, month, day, 0, 0, 0, 0, loc)
-	ret = ret.Add(dur)
-	if ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid GeneralizedTime")}
-	}
-	return ret, nil
+	return makeTime(year, time.Month(month), day, t, loc)
 }
 
 //endregion
 
 //region [UNIVERSAL 31] DATE
 
-// decodeDate decodes the next data value of d as DATE.
-func decodeDate(d *tlv.Decoder) (time.Time, error) {
-	h, r, err := d.ReadHeader()
-	if err != nil {
-		return time.Time{}, err
+// parseDate parses the contents octets of a DATE value: YYYYMMDD.
+func parseDate(s string) (time.Time, bool) {
+	if len(s) != 8 {
+		return time.Time{}, false
 	}
-	tag := h.Tag
-	if h.Constructed {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	year, ok1 := atoi(s[:4])
+	month, ok2 := atoi(s[4:6])
+	day, ok3 := atoi(s[6:])
+	if !ok1 || !ok2 || !ok3 || year < 1582 {
+		return time.Time{}, false
 	}
-	bs := make([]byte, r.Len())
-	_, err = io.ReadFull(r, bs)
-	if err != nil {
-		return time.Time{}, err
-	}
-	s := string(bs)
-	var year, day int
-	var month time.Month
-	ok := true
-	switch len(s) {
-	case 8:
-		year = atoiN[int](s, 4)
-		month = atoiN[time.Month](s[4:], 2)
-		day = atoiN[int](s[6:], 2)
-	case 10:
-		year = atoiN[int](s, 4)
-		month = atoiN[time.Month](s[5:], 2)
-		day = atoiN[int](s[8:], 2)
-		ok = s[4] == '-' && s[7] == '-'
-	}
-	ret := time.Date(year, month, day, 0, 0, 0, 0, time.Local)
-	if !ok || ret.Year() != year || ret.Month() != month || ret.Day() != day {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid DATE")}
-	}
-	return ret, nil
+	return makeTime(year, time.Month(month), day, 0, time.Local)
 }
 
 //endregion
 
 //region [UNIVERSAL 32] TIME-OF-DAY
 
-// decodeTimeOfDay decodes the next data value of d as TIME-OF-DAY.
-func decodeTimeOfDay(d *tlv.Decoder) (time.Time, error) {
-	h, r, err := d.ReadHeader()
-	if err != nil {
-		return time.Time{}, err
+// parseTimeOfDay parses the contents octets of a TIME-OF-DAY value: hhmmss.
+// Midnight at the end of a day is not supported.
+func parseTimeOfDay(s string) (time.Time, bool) {
+	// The value has no fraction.
+	if len(s) != 6 || strings.ContainsAny(s, ".,") {
+		return time.Time{}, false
 	}
-	tag := h.Tag
-	if h.Constructed {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	t, rest, ok := parseHMS(s, "")
+	if !ok || rest != "" || t == 24*time.Hour {
+		return time.Time{}, false
 	}
-	bs := make([]byte, r.Len())
-	_, err = io.ReadFull(r, bs)
-	if err != nil {
-		return time.Time{}, err
-	}
-	s := string(bs)
-	var hour, minute, second int
-	ok := true
-	switch len(s) {
-	case 6:
-		hour = atoiN[int](s, 2)
-		minute = atoiN[int](s[2:], 2)
-		second = atoiN[int](s[4:], 2)
-	case 8:
-		hour = atoiN[int](s, 2)
-		minute = atoiN[int](s[3:], 2)
-		second = atoiN[int](s[6:], 2)
-		ok = s[2] == ':' && s[5] == ':'
-	default:
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME-OF-DAY")}
-	}
-	ret := time.Date(1, 1, 1, hour, minute, second, 0, time.Local)
-	if !ok || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid TIME-OF-DAY")}
-	}
-	return ret, nil
+	return makeTime(1, 1, 1, t, time.Local)
 }
 
 //endregion
 
 //region [UNIVERSAL 33] DATE-TIME
 
-// decodeDateTime decodes the next data value of d as DATE-TIME.
-func decodeDateTime(d *tlv.Decoder) (time.Time, error) {
-	h, r, err := d.ReadHeader()
-	if err != nil {
-		return time.Time{}, err
+// parseDateTime parses the contents octets of a DATE-TIME value:
+// YYYYMMDDhhmmss.
+func parseDateTime(s string) (time.Time, bool) {
+	// The value has no fraction.
+	if len(s) != 14 || strings.ContainsAny(s, ".,") {
+		return time.Time{}, false
 	}
-	tag := h.Tag
-	if h.Constructed {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	date, ok := parseDate(s[:8])
+	if !ok {
+		return time.Time{}, false
 	}
-	bs := make([]byte, r.Len())
-	_, err = io.ReadFull(r, bs)
-	if err != nil {
-		return time.Time{}, err
+	t, rest, ok := parseHMS(s[8:], "")
+	if !ok || rest != "" {
+		return time.Time{}, false
 	}
-	s := string(bs)
-	var year, day, hour, minute, second int
-	var month time.Month
-
-	var ok bool
-	switch len(s) {
-	case 15:
-		year = atoiN[int](s, 4)
-		month = atoiN[time.Month](s[4:], 2)
-		day = atoiN[int](s[6:], 2)
-		hour = atoiN[int](s[9:], 2)
-		minute = atoiN[int](s[11:], 2)
-		second = atoiN[int](s[13:], 2)
-		ok = s[8] == 'T'
-	case 19:
-		year = atoiN[int](s, 4)
-		month = atoiN[time.Month](s[5:], 2)
-		day = atoiN[int](s[8:], 2)
-		hour = atoiN[int](s[11:], 2)
-		minute = atoiN[int](s[14:], 2)
-		second = atoiN[int](s[17:], 2)
-		ok = s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':'
-	default:
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid DATE-TIME")}
-	}
-
-	ret := time.Date(year, month, day, hour, minute, second, 0, time.Local)
-	if !ok || ret.Year() != year || ret.Month() != month || ret.Day() != day || ret.Hour() != hour || ret.Minute() != minute || ret.Second() != second {
-		return time.Time{}, &SyntaxError{Tag: tag, Err: errors.New("invalid DATE-TIME")}
-	}
-	return ret, nil
+	return makeTime(date.Year(), date.Month(), date.Day(), t, time.Local)
 }
 
 //endregion
@@ -2077,15 +1955,32 @@ func decodeDateTime(d *tlv.Decoder) (time.Time, error) {
 func makeDurationCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			d := asn1.Duration(v.Int()).String()
-			b := append(p.reserveBuffer(len(d)), d...)
+			d := asn1.Duration(v.Int())
+			if !d.IsValid() {
+				return &EncodeError{v, errors.New("negative Duration")}
+			}
+			// The contents octets do not contain the "P".
+			str := d.String()[1:]
+			b := append(p.reserveBuffer(len(str)), str...)
 			p.addPrimitive(cmp.Or(tag, asn1.TagDuration), p.keepBuffer(b))
 			return nil
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			val, err := decodeDuration(d)
+			sr, err := NewStringReader(d)
 			if err != nil {
 				return err
+			}
+			h := sr.Header()
+			if h.Constructed {
+				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
+			}
+			s, err := sr.ReadString()
+			if err != nil {
+				return err
+			}
+			val, ok := parseDuration(s)
+			if !ok {
+				return &SyntaxError{Tag: h.Tag, Err: errors.New("invalid DURATION")}
 			}
 			v.SetInt(int64(val))
 			return nil
@@ -2094,93 +1989,67 @@ func makeDurationCodec() *codec {
 	}
 }
 
-// decodeDuration decodes the next data value of d as DURATION.
-func decodeDuration(d *tlv.Decoder) (time.Duration, error) {
-	h, r, err := d.ReadHeader()
-	if err != nil {
-		return 0, err
+// parseDuration parses the contents octets of a DURATION value (the value
+// notation without "P"). Only hours, minutes, and seconds are supported.
+func parseDuration(s string) (time.Duration, bool) {
+	s, ok := strings.CutPrefix(s, "T")
+	if !ok || s == "" {
+		return 0, false
 	}
-	tag := h.Tag
-	if h.Constructed {
-		return 0, &SyntaxError{Tag: tag, Err: errConstructed}
-	}
-	bs := make([]byte, r.Len())
-	_, err = io.ReadFull(r, bs)
-	if err != nil {
-		return 0, err
-	}
-	s := string(bs)
-	var val time.Duration
-	if len(s) == 0 {
-		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
-	}
-	sign := time.Duration(1)
-	if s[0] == '+' || s[0] == '-' {
-		sign = 44 - time.Duration(s[0])
+	var d time.Duration
+	units := "HMS"
+	for s != "" {
+		n := 0
+		for n < len(s) && isDigit(s[n]) {
+			n++
+		}
+		// The integral part has no leading zeros.
+		if n == 0 || n > 1 && s[0] == '0' {
+			return 0, false
+		}
+		integral := s[:n]
+		s = s[n:]
+		var frac string
+		if s != "" && (s[0] == '.' || s[0] == ',') {
+			n = 1
+			for n < len(s) && isDigit(s[n]) {
+				n++
+			}
+			frac = s[1:n]
+			s = s[n:]
+			if frac == "" {
+				return 0, false
+			}
+		}
+		if s == "" {
+			return 0, false
+		}
+		i := strings.IndexByte(units, s[0])
+		if i < 0 {
+			return 0, false
+		}
+		unit := [...]time.Duration{time.Hour, time.Minute, time.Second}[i+3-len(units)]
+		units = units[i+1:]
 		s = s[1:]
-	}
-	if !strings.HasPrefix(s, "PT") {
-		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
-	}
-	s = s[2:]
-	unit := 2 * time.Hour
-	var frac string
-	for len(s) > 0 {
-		if frac != "" {
-			// we have content after a fractional unit
-			return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
+		// Only the last component can have a fraction.
+		if frac != "" && s != "" {
+			return 0, false
 		}
-		var n time.Duration
-		sign := time.Duration(1)
-		if s[0] == '+' || s[0] == '-' {
-			sign = 44 - time.Duration(s[0])
-			s = s[1:]
+		v, err := strconv.ParseInt(integral, 10, 64)
+		if err != nil || v > int64(math.MaxInt64-d)/int64(unit) {
+			return 0, false
 		}
-		var i int
-		for i = 0; i < len(s); i++ {
-			if s[i] < '0' || '9' < s[i] {
-				break
-			}
-			n = 10*n + time.Duration(s[i]-'0')
-		}
-		if len(s) > i && (s[i] == '.' || s[i] == ',') {
-			i++
-			j := i
-			for ; i < len(s); i++ {
-				if s[i] < '0' || '9' < s[i] {
-					break
-				}
-			}
-			if j == i {
-				return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
-			}
-			frac = s[j:i]
-		}
-		if i == 0 || i == len(s) {
-			return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
-		}
-		newUnit := 10 * time.Hour
-		switch s[i] {
-		case 'H':
-			newUnit = time.Hour
-		case 'M':
-			newUnit = time.Minute
-		case 'S':
-			newUnit = time.Second
-		}
-		if newUnit >= unit {
-			return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}
-		}
-		unit = newUnit
-		val += sign * n * unit
-		for _, d := range frac {
+		d += time.Duration(v) * unit
+		for _, c := range []byte(frac) {
+			// Digits below one nanosecond are discarded.
 			unit /= 10
-			val += sign * time.Duration(d-'0') * unit
+			if d > math.MaxInt64-9*unit {
+				return 0, false
+			}
+			d += time.Duration(c-'0') * unit
 		}
-		s = s[i+1:]
 	}
-	val *= sign
-	return val, nil
+	return d, true
 }
 
 //endregion
@@ -2233,7 +2102,9 @@ func makeRawValueCodec() *codec {
 			rv := pointerTo[RawValue](v)
 			b := (*rv)[:0]
 			if n := r.Len(); n != tlv.LengthIndefinite {
-				b = slices.Grow(b, n)
+				// The length can be wrong. Allocate more memory only when bytes
+				// arrive.
+				b = slices.Grow(b, min(n, 512))
 			}
 			for {
 				if len(b) == cap(b) {

@@ -779,3 +779,37 @@ func TestDecoder_LongTagAllocs(t *testing.T) {
 		t.Errorf("ReadHeader with a long-form tag allocates %v times, want 0", allocs)
 	}
 }
+
+func TestValueReader_AppendTo(t *testing.T) {
+	tests := map[string]struct {
+		data    []byte
+		dst     []byte
+		want    []byte
+		wantErr error
+	}{
+		"Empty":     {[]byte{0x04, 0x00}, nil, nil, nil},
+		"Simple":    {[]byte{0x04, 0x03, 1, 2, 3}, nil, []byte{1, 2, 3}, nil},
+		"Append":    {[]byte{0x04, 0x02, 3, 4}, []byte{1, 2}, []byte{1, 2, 3, 4}, nil},
+		"Large":     {append([]byte{0x04, 0x82, 0x08, 0x00}, bytes.Repeat([]byte{7}, 2048)...), nil, bytes.Repeat([]byte{7}, 2048), nil},
+		"Truncated": {[]byte{0x04, 0x05, 1, 2}, nil, []byte{1, 2}, io.ErrUnexpectedEOF},
+		// The length in the header is 2^40. Only the bytes in the input
+		// allocate memory.
+		"WrongLength": {[]byte{0x04, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 1}, nil, []byte{1}, io.ErrUnexpectedEOF},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			d := NewDecoder(bytes.NewReader(tt.data))
+			_, v, err := d.ReadHeader()
+			if err != nil {
+				t.Fatalf("ReadHeader() returned an unexpected error: %v", err)
+			}
+			got, err := v.AppendTo(tt.dst)
+			if !errors.Is(err, tt.wantErr) || !bytes.Equal(got, tt.want) {
+				t.Errorf("AppendTo() = (% X, %v), want (% X, %v)", got, err, tt.want, tt.wantErr)
+			}
+			if cap(got) > max(2*len(got), 512) {
+				t.Errorf("AppendTo() allocated %d bytes for %d bytes", cap(got), len(got))
+			}
+		})
+	}
+}

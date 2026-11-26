@@ -215,13 +215,27 @@ func (oid RelativeOID) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type Time time.Time
 
+// IsValid reports whether the offset of the time zone of t is a whole number
+// of minutes.
+func (t Time) IsValid() bool {
+	tt := time.Time(t)
+	_, offset := tt.Zone()
+	return tt.Location() == time.Local || offset%60 == 0
+}
+
 // String returns an ISO 8601 compatible representation of t.
 func (t Time) String() string {
 	tt := time.Time(t)
+	layout := time.RFC3339Nano
 	if tt.Location() == time.Local {
-		return tt.Format("2006-01-02T15:04:05.999999999")
+		layout = "2006-01-02T15:04:05.999999999"
 	}
-	return tt.Format(time.RFC3339Nano)
+	s := tt.Format(layout)
+	if tt.Year() > 9999 {
+		// A year with more than four digits has a sign.
+		s = "+" + s
+	}
+	return s
 }
 
 //endregion
@@ -388,10 +402,12 @@ func (s IA5String) IsValid() bool {
 // See also section 47 of Rec. ITU-T X.680.
 type UTCTime time.Time
 
-// IsValid reports whether the year of t is between 1950 and 2049.
+// IsValid reports whether the year of t is between 1950 and 2049 and the
+// offset of the time zone of t is a whole number of minutes.
 func (t UTCTime) IsValid() bool {
-	year := time.Time(t).Year()
-	return year >= 1950 && year < 2050
+	tt := time.Time(t)
+	_, offset := tt.Zone()
+	return tt.Year() >= 1950 && tt.Year() < 2050 && offset%60 == 0
 }
 
 // String returns the time of t in the format YYMMDDhhmmssZ or YYMMDDhhmmss+hhmm.
@@ -409,10 +425,12 @@ func (t UTCTime) String() string {
 // See also section 46 of Rec. ITU-T X.680.
 type GeneralizedTime time.Time
 
-// IsValid reports if the year of t is between 1 and 9999.
+// IsValid reports if the year of t is between 1 and 9999 and the offset of the
+// time zone of t is a whole number of minutes.
 func (t GeneralizedTime) IsValid() bool {
-	year := time.Time(t).Year()
-	return year >= 1 && year <= 9999
+	tt := time.Time(t)
+	_, offset := tt.Zone()
+	return tt.Year() >= 1 && tt.Year() <= 9999 && (tt.Location() == time.Local || offset%60 == 0)
 }
 
 // String returns a string representation of t that matches its representation
@@ -521,10 +539,12 @@ func (s BMPString) IsValid() bool {
 // See also section 38 of Rec. ITU-T X.680.
 type Date time.Time
 
-// IsValid reports whether t only contains date information.
+// IsValid reports whether t only contains date information and the year of t
+// is between 1582 and 9999.
 func (t Date) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Hour() == 0 && tt.Minute() == 0 && tt.Second() == 0 && tt.Nanosecond() == 0 && tt.Location() == time.Local
+	return tt.Hour() == 0 && tt.Minute() == 0 && tt.Second() == 0 && tt.Nanosecond() == 0 && tt.Location() == time.Local &&
+		tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
 func (d Date) String() string {
@@ -541,10 +561,11 @@ func (d Date) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type TimeOfDay time.Time
 
-// IsValid reports whether t only contains time data.
+// IsValid reports whether t only contains time data with a precision of
+// seconds.
 func (t TimeOfDay) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Year() == 1 && tt.Month() == 1 && tt.Day() == 1 && tt.Location() == time.Local
+	return tt.Year() == 1 && tt.Month() == 1 && tt.Day() == 1 && tt.Nanosecond() == 0 && tt.Location() == time.Local
 }
 
 // String returns the ASN.1 notation of t.
@@ -562,10 +583,11 @@ func (t TimeOfDay) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type DateTime time.Time
 
-// IsValid reports whether t contains only date and time information.
+// IsValid reports whether t contains only date and time information with a
+// precision of seconds, and the year of t is between 1582 and 9999.
 func (t DateTime) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Location() == time.Local
+	return tt.Nanosecond() == 0 && tt.Location() == time.Local && tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
 // String returns the ASN.1 notation of d.
@@ -583,6 +605,11 @@ func (t DateTime) String() string {
 //
 // See also section 38 of Rec. ITU-T X.680.
 type Duration time.Duration
+
+// IsValid reports whether d is not negative.
+func (d Duration) IsValid() bool {
+	return d >= 0
+}
 
 // String returns the ASN.1 notation of d.
 func (d Duration) String() string {

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"slices"
 	"unsafe"
 
 	"codello.dev/asn1"
@@ -176,22 +175,14 @@ func (r *StringReader) ReadByte() (byte, error) {
 // buffer. If an error occurs, AppendTo returns the bytes that have been
 // appended up to the error.
 func (r *StringReader) AppendTo(dst []byte) ([]byte, error) {
-	if r.h.Length != tlv.LengthIndefinite {
-		// For a constructed string this slightly over-allocates
-		// due to segment headers.
-		dst = slices.Grow(dst, r.h.Length)
-	}
 	for {
 		if err := r.next(); err == io.EOF {
 			return dst, nil
 		} else if err != nil {
 			return dst, err
 		}
-		n := len(dst)
-		dst = slices.Grow(dst, r.val.Len())[:n+r.val.Len()]
-		m, err := io.ReadFull(r.val, dst[n:])
-		dst = dst[:n+m]
-		if err != nil {
+		var err error
+		if dst, err = r.val.AppendTo(dst); err != nil {
 			return dst, err
 		}
 	}

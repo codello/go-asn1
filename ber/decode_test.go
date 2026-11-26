@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math/big"
 	"reflect"
+	"runtime"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -548,5 +550,41 @@ func TestUnmarshalRead_AfterError(t *testing.T) {
 	}
 	if err := UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x01, 0x07})), &i); err != nil || i != 7 {
 		t.Errorf("UnmarshalRead() = %v, i = %d, want nil, 7", err, i)
+	}
+}
+
+func TestUnmarshal_WrongLength(t *testing.T) {
+	// Each data value has a length of 2^40 in its header and is truncated after
+	// one byte. Decoding must not allocate memory for the length in the header.
+	header := func(tag ...byte) []byte {
+		return append(tag, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00)
+	}
+	tests := map[string]struct {
+		data []byte
+		val  any
+	}{
+		"BigInt":    {header(0x02), new(big.Int)},
+		"Real":      {header(0x09), new(float64)},
+		"BigReal":   {header(0x09), new(big.Float)},
+		"BitString": {header(0x03), new(asn1.BitString)},
+		"String":    {header(0x0C), new(string)},
+		"Bytes":     {header(0x04), new([]byte)},
+		"Time":      {header(0x0E), new(asn1.Time)},
+		"Date":      {header(0x1F, 0x1F), new(asn1.Date)},
+		"RawValue":  {header(0x04), new(RawValue)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err := Unmarshal(tt.data, tt.val)
+			runtime.ReadMemStats(&after)
+			if err == nil {
+				t.Errorf("Unmarshal() returned no error")
+			}
+			if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+				t.Errorf("Unmarshal() allocated %d bytes", n)
+			}
+		})
 	}
 }

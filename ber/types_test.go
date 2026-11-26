@@ -487,16 +487,65 @@ func TestRelativeOIDCodec(t *testing.T) {
 
 //region [UNIVERSAL 14] TIME
 
+// timeData returns a primitive data value with the header bytes h and the
+// contents s.
+func timeData(s string, h ...byte) []byte {
+	return append(append(h, byte(len(s))), s...)
+}
+
 func TestTimeCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.Time]{
-		"Simple":    {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 200000000, time.UTC)), data: append([]byte{0x0E, 0x16}, []byte("2014-03-12T13:31:42.2Z")...)},
-		"LocalTime": {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.Local)), data: append([]byte{0x0E, 0x13}, []byte("2014-03-12T13:31:42")...)},
-	}, nil, map[string]testCase[asn1.Time]{
-		"BasicFormat": {data: append([]byte{0x0E, 0x16}, []byte("20140312T133142.2+0500")...), val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 200000000, time.FixedZone("", 5*3600)))},
-		"MixedFormat": {data: append([]byte{0x0E, 0x19}, []byte("20140312T13:31:42.2+05:00")...), wantErr: &SyntaxError{}},
-		"NoTime":      {data: append([]byte{0x0E, 0x0A}, []byte("2014-03-12")...), val: asn1.Time(time.Date(2014, 3, 12, 0, 0, 0, 0, time.Local))},
-		"Invalid":     {data: append([]byte{0x0E, 0x0A}, []byte("2014-AB-CD")...), wantErr: &SyntaxError{}},
+		// Marshal & Unmarshal
+		"Simple":        {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 200000000, time.UTC)), data: timeData("2014-03-12T13:31:42.2Z", 0x0E)},
+		"LocalTime":     {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.Local)), data: timeData("2014-03-12T13:31:42", 0x0E)},
+		"Offset":        {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.FixedZone("", -(5*3600+30*60)))), data: timeData("2014-03-12T13:31:42-05:30", 0x0E)},
+		"Proleptic":     {val: asn1.Time(time.Date(1000, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("1000-01-02T03:04:05Z", 0x0E)},
+		"NegativeYear":  {val: asn1.Time(time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("-0005-01-02T03:04:05Z", 0x0E)},
+		"LargeYear":     {val: asn1.Time(time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("+12345-01-02T03:04:05Z", 0x0E)},
+		"NegativeLarge": {val: asn1.Time(time.Date(-12345, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("-12345-01-02T03:04:05Z", 0x0E)},
+	}, map[string]testCase[asn1.Time]{
+		// Marshal
+		"SecondsOffset": {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.FixedZone("", 20))), wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.Time]{
+		// Unmarshal
+		"Date":           {data: timeData("2014-03-12", 0x0E), val: asn1.Time(time.Date(2014, 3, 12, 0, 0, 0, 0, time.Local))},
+		"LargeDate":      {data: timeData("+11985-04-12", 0x0E), val: asn1.Time(time.Date(11985, 4, 12, 0, 0, 0, 0, time.Local))},
+		"OrdinalDate":    {data: timeData("1985-102", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 0, 0, 0, 0, time.Local))},
+		"WeekDate":       {data: timeData("1985-W15-5", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 0, 0, 0, 0, time.Local))},
+		"WeekDateYear":   {data: timeData("1986-W01-2T10Z", 0x0E), val: asn1.Time(time.Date(1985, 12, 31, 10, 0, 0, 0, time.UTC))},
+		"Hours":          {data: timeData("1985-04-12T10Z", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 10, 0, 0, 0, time.UTC))},
+		"HourFraction":   {data: timeData("1985-04-12T10.5Z", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 10, 30, 0, 0, time.UTC))},
+		"MinuteFraction": {data: timeData("1985-04-12T10:30,25Z", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 10, 30, 15, 0, time.UTC))},
+		"OffsetHours":    {data: timeData("1985-04-12T10:30:00+05", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 10, 30, 0, 0, time.FixedZone("", 5*3600)))},
+		"EndOfDay":       {data: timeData("1985-04-12T24:00:00Z", 0x0E), val: asn1.Time(time.Date(1985, 4, 13, 0, 0, 0, 0, time.UTC))},
+
+		"BasicFormat":      {data: timeData("20140312T133142.2+0500", 0x0E), wantErr: &SyntaxError{}},
+		"MixedFormat":      {data: timeData("20140312T13:31:42.2+05:00", 0x0E), wantErr: &SyntaxError{}},
+		"Invalid":          {data: timeData("2014-AB-CD", 0x0E), wantErr: &SyntaxError{}},
+		"InvalidDay":       {data: timeData("2014-02-30", 0x0E), wantErr: &SyntaxError{}},
+		"PlusFourDigits":   {data: timeData("+1985-04-12", 0x0E), wantErr: &SyntaxError{}},
+		"LargeWithoutSign": {data: timeData("11985-04-12", 0x0E), wantErr: &SyntaxError{}},
+		"LargeLeadingZero": {data: timeData("+01985-04-12", 0x0E), wantErr: &SyntaxError{}},
+		"NegativeZero":     {data: timeData("-0000-01-01", 0x0E), wantErr: &SyntaxError{}},
+		"OrdinalTooLarge":  {data: timeData("1985-366", 0x0E), wantErr: &SyntaxError{}},
+		"WeekTooLarge":     {data: timeData("1985-W53-1", 0x0E), wantErr: &SyntaxError{}},
+		"TimeOnly":         {data: timeData("10:30:00", 0x0E), wantErr: &SyntaxError{}},
+		"InvalidHour":      {data: timeData("1985-04-12T25:00Z", 0x0E), wantErr: &SyntaxError{}},
+		"AfterEndOfDay":    {data: timeData("1985-04-12T24:00:01Z", 0x0E), wantErr: &SyntaxError{}},
+		"InvalidOffset":    {data: timeData("1985-04-12T10:30+0500", 0x0E), wantErr: &SyntaxError{}},
 	})
+}
+
+func TestMakeTime_DaylightSavingTime(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Skip(err)
+	}
+	// The clocks moved from 02:00 to 03:00 on this day.
+	got, ok := makeTime(2026, 3, 29, 3*time.Hour+30*time.Minute, loc)
+	if want := time.Date(2026, 3, 29, 3, 30, 0, 0, loc); !ok || !got.Equal(want) {
+		t.Errorf("makeTime() = %v, %v, want %v, true", got, ok, want)
+	}
 }
 
 //endregion
@@ -592,7 +641,11 @@ func TestUTCTimeCodec(t *testing.T) {
 		// Marshal & Unmarshal
 		"Pre2000":  {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC)), data: []byte{0x17, 0x0D, 0x39, 0x36, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, 0x33, 0x30, 0x30, 0x30, 0x5A}},
 		"Post2000": {val: asn1.UTCTime(time.Date(2045, 04, 15, 20, 30, 0, 0, time.UTC)), data: []byte{0x17, 0x0D, 0x34, 0x35, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, 0x33, 0x30, 0x30, 0x30, 0x5A}},
-	}, nil, map[string]testCase[asn1.UTCTime]{
+		"Offset":   {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", -(5*3600+30*60)))), data: timeData("960415203000-0530", 0x17)},
+	}, map[string]testCase[asn1.UTCTime]{
+		// Marshal
+		"SecondsOffset": {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", 20))), wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.UTCTime]{
 		// Unmarshal
 		"NoSeconds": {data: append([]byte{0x17, 0x0B}, []byte("9604152030Z")...), val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},
 		"Constructed": {data: []byte{0x37, 0x0F, // 9604152 + 030Z
@@ -601,6 +654,8 @@ func TestUTCTimeCodec(t *testing.T) {
 
 		"Invalid":          {data: append([]byte{0x17, 0x09}, []byte("96041030Z")...), wantErr: &SyntaxError{}},
 		"BeginsWithLetter": {data: append([]byte{0x17, 0x0B}, []byte("F205041030Z")...), wantErr: &SyntaxError{}},
+		"LocalTime":        {data: timeData("9604152030", 0x17), wantErr: &SyntaxError{}},
+		"OffsetHours":      {data: timeData("9604152030+05", 0x17), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -610,13 +665,28 @@ func TestUTCTimeCodec(t *testing.T) {
 
 func TestGeneralizedTimeCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.GeneralizedTime]{
+		// Marshal & Unmarshal
 		"Simple": {val: asn1.GeneralizedTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC)), data: append([]byte{0x18, 0x0F}, []byte("19960415203000Z")...)},
-	}, nil, map[string]testCase[asn1.GeneralizedTime]{
+		// Examples from Rec. ITU-T X.680, 46.3.
+		"LocalTime": {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.Local)), data: timeData("19851106210627.3", 0x18)},
+		"UTC":       {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC)), data: timeData("19851106210627.3Z", 0x18)},
+		"Offset":    {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600))), data: timeData("19851106210627.3-0500", 0x18)},
+	}, map[string]testCase[asn1.GeneralizedTime]{
+		// Marshal
+		"SecondsOffset": {val: asn1.GeneralizedTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", 20))), wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.GeneralizedTime]{
+		// Unmarshal
 		"PartialMinutes": {data: append([]byte{0x18, 0x10}, []byte("198511062106.456")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 360000000, time.Local))},
 		"PartialHours":   {data: append([]byte{0x18, 0x15}, []byte("1985110621.14159-0800")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 8, 29, 724000000, time.FixedZone("", -8*3600)))},
+		"OffsetHours":    {data: timeData("19851106210627.3-05", 0x18), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600)))},
+		"OffsetMinutes":  {data: timeData("19851106210627-0530", 0x18), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 0, time.FixedZone("", -(5*3600+30*60))))},
 		"Constructed": {data: []byte{0x38, 0x19,
 			0x04, 0x0A, 0x31, 0x39, 0x38, 0x38, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, // 19880415203000.0-0600
 			0x04, 0x0B, 0x33, 0x30, 0x30, 0x30, 0x2E, 0x30, 0x2D, 0x30, 0x36, 0x30, 0x30}, val: asn1.GeneralizedTime(time.Date(1988, 04, 15, 20, 30, 0, 0, time.FixedZone("", -6*60*60)))},
+
+		"EndOfDay":      {data: timeData("19851106240000Z", 0x18), wantErr: &SyntaxError{}},
+		"OddDigits":     {data: timeData("1985110621062Z", 0x18), wantErr: &SyntaxError{}},
+		"InvalidOffset": {data: timeData("19851106210627-05:30", 0x18), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -684,13 +754,16 @@ func TestBMPStringCodec(t *testing.T) {
 func TestDateCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.Date]{
 		// Marshal & Unmarshal
-		"Basic": {val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, time.Local)), data: append([]byte{0x1F, 0x1F, 0x0A}, []byte("2014-05-23")...)},
+		"Simple": {val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, time.Local)), data: timeData("20140523", 0x1F, 0x1F)},
 	}, map[string]testCase[asn1.Date]{
 		// Marshal
-		"WithTime": {val: asn1.Date(time.Date(2014, 5, 23, 5, 2, 1, 5, time.UTC)), wantErr: &EncodeError{}},
+		"WithTime":  {val: asn1.Date(time.Date(2014, 5, 23, 5, 2, 1, 5, time.UTC)), wantErr: &EncodeError{}},
+		"Proleptic": {val: asn1.Date(time.Date(1500, 5, 23, 0, 0, 0, 0, time.Local)), wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.Date]{
 		// Unmarshal
-		"BasicForm": {data: append([]byte{0x1F, 0x1F, 0x08}, []byte("20140523")...), val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, time.Local))},
+		"Extended":   {data: timeData("2014-05-23", 0x1F, 0x1F), wantErr: &SyntaxError{}},
+		"Proleptic":  {data: timeData("15000523", 0x1F, 0x1F), wantErr: &SyntaxError{}},
+		"InvalidDay": {data: timeData("20140231", 0x1F, 0x1F), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -701,13 +774,17 @@ func TestDateCodec(t *testing.T) {
 func TestTimeOfDayCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.TimeOfDay]{
 		// Marshal & Unmarshal
-		"Basic": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, time.Local)), data: append([]byte{0x1F, 0x20, 0x08}, []byte("15:12:03")...)},
+		"Simple": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, time.Local)), data: timeData("151203", 0x1F, 0x20)},
 	}, map[string]testCase[asn1.TimeOfDay]{
 		// Marshal
 		"IgnoreDate": {val: asn1.TimeOfDay(time.Date(2015, 5, 12, 15, 12, 3, 0, time.Local)), wantErr: &EncodeError{}},
+		"Fraction":   {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 5, time.Local)), wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.TimeOfDay]{
 		// Unmarshal
-		"BasicForm": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, time.Local)), data: append([]byte{0x1F, 0x20, 0x06}, []byte("151203")...)},
+		"Extended":       {data: timeData("15:12:03", 0x1F, 0x20), wantErr: &SyntaxError{}},
+		"EndOfDay":       {data: timeData("240000", 0x1F, 0x20), wantErr: &SyntaxError{}},
+		"Fraction":       {data: timeData("151203.5", 0x1F, 0x20), wantErr: &SyntaxError{}},
+		"MinuteFraction": {data: timeData("1512.5", 0x1F, 0x20), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -718,13 +795,21 @@ func TestTimeOfDayCodec(t *testing.T) {
 func TestDateTimeCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.DateTime]{
 		// Marshal & Unmarshal
-		"Basic": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.Local)), data: append([]byte{0x1F, 0x21, 0x13}, []byte("2019-08-29T15:12:03")...)},
+		"Simple": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.Local)), data: timeData("20190829151203", 0x1F, 0x21)},
 	}, map[string]testCase[asn1.DateTime]{
 		// Marshal
 		"IgnoreLocation": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.UTC)), wantErr: &EncodeError{}},
+		"Fraction":       {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 5, time.Local)), wantErr: &EncodeError{}},
+		"Proleptic":      {val: asn1.DateTime(time.Date(1500, 8, 29, 15, 12, 3, 0, time.Local)), wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.DateTime]{
 		// Unmarshal
-		"BasicForm": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.Local)), data: append([]byte{0x1F, 0x21, 0x0F}, []byte("20190829T151203")...)},
+		"EndOfDay": {data: timeData("20190829240000", 0x1F, 0x21), val: asn1.DateTime(time.Date(2019, 8, 30, 0, 0, 0, 0, time.Local))},
+
+		"Extended":       {data: timeData("2019-08-29T15:12:03", 0x1F, 0x21), wantErr: &SyntaxError{}},
+		"WithT":          {data: timeData("20190829T151203", 0x1F, 0x21), wantErr: &SyntaxError{}},
+		"AfterEndOfDay":  {data: timeData("20190829240001", 0x1F, 0x21), wantErr: &SyntaxError{}},
+		"InvalidMinutes": {data: timeData("20190829156003", 0x1F, 0x21), wantErr: &SyntaxError{}},
+		"MinuteFraction": {data: timeData("201908291512.5", 0x1F, 0x21), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -735,19 +820,32 @@ func TestDateTimeCodec(t *testing.T) {
 func TestDurationCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.Duration]{
 		// Marshal & Unmarshal
-		"Zero":           {val: asn1.Duration(0), data: append([]byte{0x1F, 0x22, 0x04}, []byte("PT0S")...)},
-		"Hour":           {val: asn1.Duration(time.Hour), data: append([]byte{0x1F, 0x22, 0x04}, []byte("PT1H")...)},
-		"Minute":         {val: asn1.Duration(time.Minute), data: append([]byte{0x1F, 0x22, 0x04}, []byte("PT1M")...)},
-		"Second":         {val: asn1.Duration(time.Second), data: append([]byte{0x1F, 0x22, 0x04}, []byte("PT1S")...)},
-		"Mixed":          {val: asn1.Duration(2*time.Hour + 12*time.Minute + 5*time.Second), data: append([]byte{0x1F, 0x22, 0x09}, []byte("PT2H12M5S")...)},
-		"Negative":       {val: asn1.Duration(-2*time.Hour - 15*time.Minute - 4*time.Second), data: append([]byte{0x1F, 0x22, 0x0A}, []byte("-PT2H15M4S")...)},
-		"PartialSeconds": {val: asn1.Duration(2*time.Hour + 15*time.Second + 15*time.Millisecond), data: append([]byte{0x1F, 0x22, 0x0B}, []byte("PT2H15.015S")...)},
-	}, nil, map[string]testCase[asn1.Duration]{
+		"Zero":           {val: asn1.Duration(0), data: timeData("T0S", 0x1F, 0x22)},
+		"Hour":           {val: asn1.Duration(time.Hour), data: timeData("T1H", 0x1F, 0x22)},
+		"Minute":         {val: asn1.Duration(time.Minute), data: timeData("T1M", 0x1F, 0x22)},
+		"Second":         {val: asn1.Duration(time.Second), data: timeData("T1S", 0x1F, 0x22)},
+		"Mixed":          {val: asn1.Duration(2*time.Hour + 12*time.Minute + 5*time.Second), data: timeData("T2H12M5S", 0x1F, 0x22)},
+		"PartialSeconds": {val: asn1.Duration(2*time.Hour + 15*time.Second + 15*time.Millisecond), data: timeData("T2H15.015S", 0x1F, 0x22)},
+	}, map[string]testCase[asn1.Duration]{
+		// Marshal
+		"Negative": {val: asn1.Duration(-time.Hour), wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.Duration]{
 		// Unmarshal
-		"UnitOverflow":    {data: append([]byte{0x1F, 0x22, 0x0B}, []byte("PT2H62M120S")...), val: asn1.Duration(2*time.Hour + 62*time.Minute + 120*time.Second)},
-		"PartialNegative": {data: append([]byte{0x1F, 0x22, 0x0B}, []byte("PT2H-32M18S")...), val: asn1.Duration(2*time.Hour - 32*time.Minute + 18*time.Second)},
-		"PartialPositive": {data: append([]byte{0x1F, 0x22, 0x0C}, []byte("-PT2H-32M18S")...), val: asn1.Duration(-(2*time.Hour - 32*time.Minute + 18*time.Second))},
-		"InvalidPartial":  {data: append([]byte{0x1F, 0x22, 0x0D}, []byte("PT2H15.015M7S")...), wantErr: &SyntaxError{}},
+		"UnitOverflow": {data: timeData("T2H62M120S", 0x1F, 0x22), val: asn1.Duration(2*time.Hour + 62*time.Minute + 120*time.Second)},
+		"Comma":        {data: timeData("T1,5S", 0x1F, 0x22), val: asn1.Duration(1500 * time.Millisecond)},
+		"HourFraction": {data: timeData("T0.5H", 0x1F, 0x22), val: asn1.Duration(30 * time.Minute)},
+
+		"WithP":          {data: timeData("PT1H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Negative":       {data: timeData("-T1H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"ComponentSign":  {data: timeData("T2H-32M18S", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"InvalidPartial": {data: timeData("T2H15.015M7S", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"LeadingZero":    {data: timeData("T01H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Order":          {data: timeData("T1M1H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Repeated":       {data: timeData("T1H1H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Days":           {data: timeData("1D", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Empty":          {data: timeData("T", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"Overflow":       {data: timeData("T9999999999H", 0x1F, 0x22), wantErr: &SyntaxError{}},
+		"FractionDigits": {data: timeData("T1.S", 0x1F, 0x22), wantErr: &SyntaxError{}},
 	})
 }
 
