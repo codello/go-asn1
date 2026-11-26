@@ -46,7 +46,7 @@ func (w *ValueWriter) Header() Header {
 // WriteByte implements [io.ByteWriter].
 func (w *ValueWriter) WriteByte(b byte) error {
 	if w.Len() == 0 {
-		return errTruncated
+		return errWriteTooLong
 	}
 	err := w.e.wr.WriteByte(b)
 	if err != nil {
@@ -71,7 +71,7 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 	} else if n < write {
 		err = &ioError{"write", io.ErrShortWrite}
 	} else if write < len(p) {
-		err = errTruncated
+		err = errWriteTooLong
 	}
 	if n > 0 && w.n == 0 {
 		if fErr := w.e.flushTopLevel(); fErr != nil {
@@ -184,6 +184,9 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if err := e.finishPrimitive(); err != nil {
 		return nil, err
 	}
+	if e.rawLen > 0 || e.peekLen > 0 && h != e.peekHeader {
+		return nil, errPendingWrite
+	}
 	if e.expect != (Header{}) && h != e.expect {
 		return nil, errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
 	}
@@ -226,9 +229,6 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 // writeHeader encodes a TLV header into e. If encoding fails or h is not a
 // valid next TLV, an error is returned.
 func (e *Encoder) writeHeader(h Header) error {
-	if e.rawLen > 0 {
-		return errors.New("unwritten data after write error")
-	}
 	if h.Tag == TagEndOfContents {
 		switch {
 		case h != Header{}:
@@ -273,10 +273,7 @@ func (e *Encoder) encodeHeader(h Header) (err error) {
 	}()
 
 	if e.peekLen > 0 {
-		// we have unwritten data from the last call
-		if h != e.peekHeader {
-			return errors.New("unwritten data after write error")
-		}
+		// retry: the header is already encoded
 		return nil
 	}
 	e.peekHeader = h
@@ -373,14 +370,11 @@ func (e *Encoder) writeRawValue(b []byte, h Header) (err error) {
 	}
 	switch {
 	case e.peekLen > 0 || e.rawLen > 0 && len(b) != e.rawLen:
-		err = errors.New("unwritten data after write error")
+		return errPendingWrite
 	case e.expect != (Header{}) && h != e.expect:
 		return errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
 	case uint(len(b)) > uint(e.curr.remaining()):
-		err = errors.New("data value exceeds parent")
-	}
-	if err != nil {
-		return &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: err}
+		return &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: errors.New("data value exceeds parent")}
 	}
 
 	n, err := e.wr.Write(b[e.rawAt:])

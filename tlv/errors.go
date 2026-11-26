@@ -6,10 +6,14 @@ import (
 	"strconv"
 )
 
+// Common errors returned by the TLV packages.
 var (
 	errUnexpectedEOC = errors.New("unexpected end of contents")
 	errInvalidEOC    = errors.New("invalid end of contents")
 	errTruncated     = errors.New("truncated data value")
+
+	errPendingWrite = errors.New("tlv: unwritten data after write error")
+	errWriteTooLong = errors.New("tlv: write too long")
 )
 
 // requireKeyedLiterals can be embedded in a struct to require keyed literals.

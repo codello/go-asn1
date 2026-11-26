@@ -216,6 +216,24 @@ func TestValueWriter_NotWrittenCompletely(t *testing.T) {
 	}
 }
 
+func TestValueWriter_WriteTooLong(t *testing.T) {
+	var got bytes.Buffer
+	e := NewEncoder(&got)
+	w, err := e.WriteHeader(Header{asn1.TagOctetString, false, 2})
+	if err != nil {
+		t.Fatalf("e.WriteHeader() returned an unexpected error: %q", err)
+	}
+	if n, err := w.Write([]byte{1, 2, 3}); n != 2 || !errors.Is(err, errWriteTooLong) {
+		t.Errorf("w.Write() = (%d, %v), want (2, %v)", n, err, errWriteTooLong)
+	}
+	if err := w.WriteByte(4); !errors.Is(err, errWriteTooLong) {
+		t.Errorf("w.WriteByte() = %v, want %v", err, errWriteTooLong)
+	}
+	if w := []byte{0x04, 0x02, 1, 2}; !bytes.Equal(got.Bytes(), w) {
+		t.Errorf("output = %# x, want %# x", got.Bytes(), w)
+	}
+}
+
 func TestEncoder_Flush(t *testing.T) {
 	var got bytes.Buffer
 	wr := &testErrorWriter{wr: &got, err: transientError(0)}
@@ -375,6 +393,35 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 			t.Errorf("output = %# x, want %# x", got.Bytes(), w)
 		}
 	})
+}
+
+func TestEncoder_RetryOtherHeader(t *testing.T) {
+	var got bytes.Buffer
+	e := NewEncoder(&testErrorWriter{wr: &got, n: 1, err: transientError(0)})
+	want := Header{asn1.TagSequence, true, 3}
+	var tErr transientError
+	if _, err := e.WriteHeader(want); !errors.As(err, &tErr) {
+		t.Fatalf("e.WriteHeader(%v) error = %v, want transient error", want, err)
+	}
+	_, err := e.WriteHeader(Header{asn1.TagInteger, false, 1})
+	if err == nil {
+		t.Fatalf("e.WriteHeader() with other header after transient error returned no error")
+	}
+	if _, ok := errors.AsType[*SyntaxError](err); ok {
+		t.Errorf("e.WriteHeader() with other header after transient error returned a syntax error: %v", err)
+	}
+	if err = e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
+		t.Fatalf("e.WriteRawValue() after transient error returned no error")
+	}
+	if _, ok := errors.AsType[*SyntaxError](err); ok {
+		t.Errorf("e.WriteRawValue() after transient error returned a syntax error: %v", err)
+	}
+	if _, err = e.WriteHeader(want); err != nil {
+		t.Fatalf("e.WriteHeader(%v) retry returned an unexpected error: %q", want, err)
+	}
+	if w := []byte{0x30, 0x03}; !bytes.Equal(got.Bytes(), w) {
+		t.Errorf("output = %# x, want %# x", got.Bytes(), w)
+	}
 }
 
 func TestEncoder_WriteRawValue(t *testing.T) {
