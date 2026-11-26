@@ -9,11 +9,11 @@ import (
 	"io"
 )
 
-// byteReaderFunc is a function that can read a single byte from an underlying
-// byte stream. It implements [io.ByteReader].
-type byteReaderFunc func() (byte, error)
+// decoderByteReader implements [io.ByteReader] with the readByte method of a
+// [Decoder].
+type decoderByteReader Decoder
 
-func (f byteReaderFunc) ReadByte() (byte, error) { return f() }
+func (r *decoderByteReader) ReadByte() (byte, error) { return (*Decoder)(r).readByte() }
 
 //region bufferedReader
 
@@ -279,11 +279,11 @@ func discard(r io.Reader, n int, buf []byte) (int, error) {
 	return int(end - start), io.EOF
 }
 
-// byteWriterFunc is a function that can write a single byte to an underlying
-// byte stream. It implements [io.ByteWriter].
-type byteWriterFunc func(byte) error
+// encoderByteWriter implements [io.ByteWriter] with the writeByte method of an
+// [Encoder].
+type encoderByteWriter Encoder
 
-func (f byteWriterFunc) WriteByte(b byte) error { return f(b) }
+func (w *encoderByteWriter) WriteByte(b byte) error { return (*Encoder)(w).writeByte(b) }
 
 //region bufferedWriter
 

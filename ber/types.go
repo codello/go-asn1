@@ -830,7 +830,7 @@ func parseDecimalReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (float64, error)
 	if nr == 0 || nr > 3 {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	s = strings.TrimLeft(s, " ")
 	s = strings.Replace(s, ",", ".", 1)
 	// strconv.ParseFloat accepts number that we don't so we do syntax validation
@@ -1053,7 +1053,7 @@ func parseDecimalBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, 
 	if nr == 0 || nr > 3 {
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	s = strings.TrimLeft(s, " ")
 	s = strings.Replace(s, ",", ".", 1)
 	// strconv.ParseFloat accepts number that we don't so we do syntax validation
@@ -1412,7 +1412,7 @@ func decodeTime(d *tlv.Decoder) (time.Time, error) {
 	}
 	var year, day int
 	var month time.Month
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	datePart, timePart, hasTime := strings.Cut(s, "T")
 	extended := false
 	switch len(datePart) {
@@ -1953,7 +1953,7 @@ func decodeDate(d *tlv.Decoder) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	var year, day int
 	var month time.Month
 	ok := true
@@ -1994,7 +1994,7 @@ func decodeTimeOfDay(d *tlv.Decoder) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	var hour, minute, second int
 	ok := true
 	switch len(s) {
@@ -2036,7 +2036,7 @@ func decodeDateTime(d *tlv.Decoder) (time.Time, error) {
 	if err != nil {
 		return time.Time{}, err
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	var year, day, hour, minute, second int
 	var month time.Month
 
@@ -2109,7 +2109,7 @@ func decodeDuration(d *tlv.Decoder) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
-	s := unsafe.String(unsafe.SliceData(bs), len(bs))
+	s := string(bs)
 	var val time.Duration
 	if len(s) == 0 {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid DURATION")}

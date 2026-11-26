@@ -505,7 +505,7 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 	// If the bottom five bits are set, then the tag number is actually VLQ-encoded
 	if b&0x1f == 0x1f {
 		var n asn1.Tag
-		n, err = vlq.ReadMinimal[asn1.Tag](byteReaderFunc(d.readByte))
+		n, err = vlq.ReadMinimal[asn1.Tag]((*decoderByteReader)(d))
 		if err != nil {
 			return h, noEOF(err)
 		}

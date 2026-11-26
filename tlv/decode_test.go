@@ -763,3 +763,19 @@ func TestDecoder_ResetClearsReadError(t *testing.T) {
 		t.Errorf("d.ReadHeader() after Reset = (%v, %v), want no error", h, err)
 	}
 }
+
+func TestDecoder_LongTagAllocs(t *testing.T) {
+	data := []byte{0x1F, 0x81, 0x00, 0x00} // [UNIVERSAL 128], empty
+	br := bytes.NewReader(data)
+	d := NewDecoder(br)
+	allocs := testing.AllocsPerRun(100, func() {
+		br.Reset(data)
+		d.Reset(br)
+		if _, _, err := d.ReadHeader(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("ReadHeader with a long-form tag allocates %v times, want 0", allocs)
+	}
+}

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
-	"unsafe"
 )
 
 //region [UNIVERSAL 1] BOOLEAN
@@ -124,18 +123,14 @@ func (oid ObjectIdentifier) Equal(other ObjectIdentifier) bool {
 
 // String returns the dot-separated notation of oid.
 func (oid ObjectIdentifier) String() string {
-	var s strings.Builder
-	s.Grow(32)
-
-	buf := make([]byte, 0, 19)
+	b := make([]byte, 0, 32)
 	for i, v := range oid {
 		if i > 0 {
-			s.WriteByte('.')
+			b = append(b, '.')
 		}
-		s.Write(strconv.AppendInt(buf, int64(v), 10))
+		b = strconv.AppendUint(b, uint64(v), 10)
 	}
-
-	return s.String()
+	return string(b)
 }
 
 //endregion
@@ -199,18 +194,14 @@ func (oid RelativeOID) Equal(other RelativeOID) bool {
 
 // String returns the dot-separated notation of oid.
 func (oid RelativeOID) String() string {
-	var s strings.Builder
-	s.Grow(32)
-
-	buf := make([]byte, 0, 19)
+	b := make([]byte, 0, 32)
 	for i, v := range oid {
 		if i > 0 {
-			s.WriteByte('.')
+			b = append(b, '.')
 		}
-		s.Write(strconv.AppendInt(buf, int64(v), 10))
+		b = strconv.AppendUint(b, uint64(v), 10)
 	}
-
-	return s.String()
+	return string(b)
 }
 
 //endregion
@@ -227,41 +218,10 @@ type Time time.Time
 // String returns an ISO 8601 compatible representation of t.
 func (t Time) String() string {
 	tt := time.Time(t)
-	b := strings.Builder{}
-	b.Grow(34) // allocate enough space for nanosecond precision
-	b.WriteString(itoaN(tt.Year(), 4))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Month(), 2))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Day(), 2))
-	b.WriteByte('T')
-	b.WriteString(itoaN(tt.Hour(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Minute(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Second(), 2))
-	if tt.Nanosecond() > 0 {
-		s := strconv.FormatFloat(float64(tt.Nanosecond())/float64(time.Second), 'f', -1, 64)
-		b.WriteString(s[1:])
-	}
 	if tt.Location() == time.Local {
-		return b.String()
+		return tt.Format("2006-01-02T15:04:05.999999999")
 	}
-	_, offset := tt.Zone()
-	offset /= 60
-	if offset == 0 {
-		b.WriteByte('Z')
-		return b.String()
-	}
-	if offset < 0 {
-		b.WriteByte('-')
-	} else {
-		b.WriteByte('+')
-	}
-	b.WriteString(itoaN(offset/60, 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(offset%60, 2))
-	return b.String()
+	return tt.Format(time.RFC3339Nano)
 }
 
 //endregion
@@ -436,43 +396,7 @@ func (t UTCTime) IsValid() bool {
 
 // String returns the time of t in the format YYMMDDhhmmssZ or YYMMDDhhmmss+hhmm.
 func (t UTCTime) String() string {
-	tt := time.Time(t)
-	b := strings.Builder{}
-	b.Grow(17)
-	b.WriteString(itoaN(tt.Year()%100, 2))
-	b.WriteString(itoaN(tt.Month(), 2))
-	b.WriteString(itoaN(tt.Day(), 2))
-	b.WriteString(itoaN(tt.Hour(), 2))
-	b.WriteString(itoaN(tt.Minute(), 2))
-	b.WriteString(itoaN(tt.Second(), 2))
-	_, offset := tt.Zone()
-	offset /= 60
-	if offset == 0 {
-		b.WriteByte('Z')
-		return b.String()
-	}
-	if offset < 0 {
-		b.WriteByte('-')
-	} else {
-		b.WriteByte('+')
-	}
-	b.WriteString(itoaN(offset/60, 2))
-	b.WriteString(itoaN(offset%60, 2))
-	return b.String()
-}
-
-// itoaN returns the base 10 string representation of the absolute value of i,
-// truncated or zero padded to exactly n digits.
-func itoaN[T ~int](i T, n int) string {
-	if i < 0 {
-		i = -i
-	}
-	bs := make([]byte, n)
-	for ; n > 0; n-- {
-		bs[n-1] = '0' + byte(i%10)
-		i /= 10
-	}
-	return unsafe.String(unsafe.SliceData(bs), len(bs))
+	return time.Time(t).Format("060102150405Z0700")
 }
 
 //endregion
@@ -495,35 +419,10 @@ func (t GeneralizedTime) IsValid() bool {
 // in ASN.1 notation.
 func (t GeneralizedTime) String() string {
 	tt := time.Time(t)
-	b := strings.Builder{}
-	b.Grow(29) // allocate enough space for nanosecond precision
-	b.WriteString(itoaN(tt.Year()%10000, 4))
-	b.WriteString(itoaN(tt.Month(), 2))
-	b.WriteString(itoaN(tt.Day(), 2))
-	b.WriteString(itoaN(tt.Hour(), 2))
-	b.WriteString(itoaN(tt.Minute(), 2))
-	b.WriteString(itoaN(tt.Second(), 2))
-	if tt.Nanosecond() > 0 {
-		s := strconv.FormatFloat(float64(tt.Nanosecond())/float64(time.Second), 'f', -1, 64)
-		b.WriteString(s[1:])
-	}
 	if tt.Location() == time.Local {
-		return b.String()
+		return tt.Format("20060102150405.999999999")
 	}
-	_, offset := tt.Zone()
-	offset /= 60
-	if offset == 0 {
-		b.WriteByte('Z')
-		return b.String()
-	}
-	if offset < 0 {
-		b.WriteByte('-')
-	} else {
-		b.WriteByte('+')
-	}
-	b.WriteString(itoaN(offset/60, 2))
-	b.WriteString(itoaN(offset%60, 2))
-	return b.String()
+	return tt.Format("20060102150405.999999999Z0700")
 }
 
 //endregion
@@ -629,15 +528,7 @@ func (t Date) IsValid() bool {
 }
 
 func (d Date) String() string {
-	tt := time.Time(d)
-	b := strings.Builder{}
-	b.Grow(10)
-	b.WriteString(itoaN(tt.Year()%10000, 4))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Month(), 2))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Day(), 2))
-	return b.String()
+	return time.Time(d).Format(time.DateOnly)
 }
 
 //endregion
@@ -658,15 +549,7 @@ func (t TimeOfDay) IsValid() bool {
 
 // String returns the ASN.1 notation of t.
 func (t TimeOfDay) String() string {
-	tt := time.Time(t)
-	b := strings.Builder{}
-	b.Grow(8)
-	b.WriteString(itoaN(tt.Hour(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Minute(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Second(), 2))
-	return b.String()
+	return time.Time(t).Format(time.TimeOnly)
 }
 
 //endregion
@@ -687,21 +570,7 @@ func (t DateTime) IsValid() bool {
 
 // String returns the ASN.1 notation of d.
 func (t DateTime) String() string {
-	tt := time.Time(t)
-	b := strings.Builder{}
-	b.Grow(19)
-	b.WriteString(itoaN(tt.Year()%10000, 4))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Month(), 2))
-	b.WriteByte('-')
-	b.WriteString(itoaN(tt.Day(), 2))
-	b.WriteByte('T')
-	b.WriteString(itoaN(tt.Hour(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Minute(), 2))
-	b.WriteByte(':')
-	b.WriteString(itoaN(tt.Second(), 2))
-	return b.String()
+	return time.Time(t).Format("2006-01-02T15:04:05")
 }
 
 //endregion
@@ -717,40 +586,35 @@ type Duration time.Duration
 
 // String returns the ASN.1 notation of d.
 func (d Duration) String() string {
-	b := strings.Builder{}
-	dd := time.Duration(d)
-	if dd == 0 {
+	if d == 0 {
 		return "PT0S"
-	} else if dd < 0 {
-		b.WriteString("-PT")
-		dd = -dd
-	} else {
-		b.WriteString("PT")
 	}
-	h := int64(dd.Hours())
-	if h != 0 {
-		b.WriteString(strconv.FormatInt(h, 10))
-		b.WriteByte('H')
-		dd -= time.Duration(h) * time.Hour
+	b := make([]byte, 0, 32)
+	u := uint64(d)
+	if d < 0 {
+		b = append(b, '-')
+		u = -u
 	}
-	b.Grow(16)
-	m := int64(dd.Minutes())
-	if m != 0 {
-		b.WriteString(strconv.FormatInt(m, 10))
-		b.WriteByte('M')
-		dd -= time.Duration(m) * time.Minute
+	b = append(b, "PT"...)
+	if h := u / uint64(time.Hour); h > 0 {
+		b = strconv.AppendUint(b, h, 10)
+		b = append(b, 'H')
 	}
-	s := int64(dd.Seconds())
-	if s != 0 {
-		b.WriteString(strconv.FormatInt(s, 10))
-		dd -= time.Duration(s) * time.Second
-		if dd > 0 {
-			s := strconv.FormatFloat(dd.Seconds(), 'f', -1, 64)
-			b.WriteString(s[1:])
+	if m := u / uint64(time.Minute) % 60; m > 0 {
+		b = strconv.AppendUint(b, m, 10)
+		b = append(b, 'M')
+	}
+	if ns := u % uint64(time.Minute); ns > 0 {
+		b = strconv.AppendUint(b, ns/uint64(time.Second), 10)
+		if frac := ns % uint64(time.Second); frac > 0 {
+			// Add 1e9 to get leading zeros, then remove the leading 1.
+			digits := strconv.FormatUint(frac+uint64(time.Second), 10)[1:]
+			b = append(b, '.')
+			b = append(b, strings.TrimRight(digits, "0")...)
 		}
-		b.WriteByte('S')
+		b = append(b, 'S')
 	}
-	return b.String()
+	return string(b)
 }
 
 //endregion

@@ -298,7 +298,7 @@ func (e *Encoder) encodeHeader(h Header) (err error) {
 		if err = e.writeByte(b); err != nil {
 			return err
 		}
-		if _, err = vlq.Write(byteWriterFunc(e.writeByte), h.Tag.Number()); err != nil {
+		if _, err = vlq.Write((*encoderByteWriter)(e), h.Tag.Number()); err != nil {
 			return err
 		}
 	}

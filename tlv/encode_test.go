@@ -578,3 +578,17 @@ func TestEncoder_ResetAfterWriteError(t *testing.T) {
 		t.Errorf("output = %# x, want %# x", got.Bytes(), w)
 	}
 }
+
+func TestEncoder_LongTagAllocs(t *testing.T) {
+	h := Header{Tag: asn1.ClassApplication | 128, Length: 0}
+	e := NewEncoder(io.Discard)
+	allocs := testing.AllocsPerRun(100, func() {
+		e.Reset(io.Discard)
+		if _, err := e.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("WriteHeader with a long-form tag allocates %v times, want 0", allocs)
+	}
+}

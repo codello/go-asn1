@@ -5,6 +5,8 @@
 package asn1
 
 import (
+	"math"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -64,6 +66,8 @@ func TestGeneralizedTime_String(t *testing.T) {
 		"ExampleUTC":    {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC), "19851106210627.3Z"},
 		"Fractional":    {time.Date(1985, 11, 06, 21, 06, 27, 30000000, time.UTC), "19851106210627.03Z"},
 		"ExampleOffset": {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600)), "19851106210627.3-0500"},
+		"SecondsOffset": {time.Date(1985, 11, 06, 21, 06, 27, 0, time.FixedZone("", 20)), "19851106210627+0000"},
+		"LargeYear":     {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "123450102030405Z"},
 		"Example2":      {time.Date(1985, 11, 06, 21, 06, 00, 456000000, time.Local), "19851106210600.456"},
 	}
 	for name, tt := range tests {
@@ -133,13 +137,17 @@ func TestDuration_String(t *testing.T) {
 		t    time.Duration
 		want string
 	}{
-		"Zero":       {0, "PT0S"},
-		"Hour":       {time.Hour, "PT1H"},
-		"Minute":     {time.Minute, "PT1M"},
-		"Second":     {time.Second, "PT1S"},
-		"Mixed":      {2*time.Hour + 23*time.Minute + 15*time.Second, "PT2H23M15S"},
-		"Fractional": {15*time.Second + 13*time.Millisecond, "PT15.013S"},
-		"Negative":   {-2*time.Hour - 15*time.Minute - 4*time.Second, "-PT2H15M4S"},
+		"Zero":         {0, "PT0S"},
+		"Hour":         {time.Hour, "PT1H"},
+		"Minute":       {time.Minute, "PT1M"},
+		"Second":       {time.Second, "PT1S"},
+		"Mixed":        {2*time.Hour + 23*time.Minute + 15*time.Second, "PT2H23M15S"},
+		"Fractional":   {15*time.Second + 13*time.Millisecond, "PT15.013S"},
+		"OnlyFraction": {500 * time.Millisecond, "PT0.5S"},
+		"HourFraction": {time.Hour + 500*time.Millisecond, "PT1H0.5S"},
+		"MinuteNanos":  {time.Minute + time.Nanosecond, "PT1M0.000000001S"},
+		"Min":          {math.MinInt64, "-PT2562047H47M16.854775808S"},
+		"Negative":     {-2*time.Hour - 15*time.Minute - 4*time.Second, "-PT2H15M4S"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -150,21 +158,37 @@ func TestDuration_String(t *testing.T) {
 	}
 }
 
-func TestItoaN(t *testing.T) {
+func TestObjectIdentifier_String(t *testing.T) {
 	tests := map[string]struct {
-		i    int
-		n    int
+		oid  ObjectIdentifier
 		want string
 	}{
-		"2-digit":     {23, 2, "23"},
-		"2-digit-pad": {7, 2, "07"},
-		"4-digit":     {1023, 4, "1023"},
-		"4-digit-pad": {18, 4, "0018"},
+		"Empty":   {ObjectIdentifier{}, ""},
+		"Simple":  {ObjectIdentifier{1, 2, 840, 113549}, "1.2.840.113549"},
+		"MaxUint": {ObjectIdentifier{2, math.MaxUint}, "2." + strconv.FormatUint(math.MaxUint, 10)},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := itoaN(tt.i, tt.n); got != tt.want {
-				t.Errorf("ItoaN() = %v, want %v", got, tt.want)
+			if got := tt.oid.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRelativeOID_String(t *testing.T) {
+	tests := map[string]struct {
+		oid  RelativeOID
+		want string
+	}{
+		"Empty":   {RelativeOID{}, ""},
+		"Simple":  {RelativeOID{8571, 3, 2}, "8571.3.2"},
+		"MaxUint": {RelativeOID{math.MaxUint}, strconv.FormatUint(math.MaxUint, 10)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if got := tt.oid.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
 		})
 	}
