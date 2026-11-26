@@ -103,8 +103,10 @@ func main() {
 }
 ```
 
-If you have a need to implement a custom encoding scheme for a type, you can implement the interfaces `ber.BerEncoder`, `ber.BerDecoder`, and `ber.BerMatcher`.
-For example if you wanted a custom struct type `MyString` to encode as if it were a string, you could do this as follows:
+If you have a need to implement a custom encoding scheme for a type,
+you can implement the interfaces `ber.Marshaler`, `ber.Unmarshaler`, and `ber.Matcher`.
+For example if you wanted a custom struct type `MyString` to encode as if it were a string,
+you could do this as follows:
 
 <details>
 <summary>Example Implementation</summary>
@@ -113,11 +115,11 @@ For example if you wanted a custom struct type `MyString` to encode as if it wer
 package main
 
 import (
-	"io"
 	"strings"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/ber"
+	"codello.dev/asn1/tlv"
 )
 
 type MyString struct {
@@ -125,32 +127,34 @@ type MyString struct {
 	// other fields
 }
 
-// BerEncode defines how s is encoded using BER. It returns identification
-// information of the data value (its ber.Header) as well as an io.WriterTo.
-// The io.WriterTo value will do the actual encoding of the value into bytes.
-func (s *MyString) BerEncode() (ber.Header, io.WriterTo, error) {
-	return ber.Header{
-		Tag:    asn1.Tag{Class: asn1.ClassApplication, Number: 15},
-		Length: len(s.data),
-	}, strings.NewReader(s.data), nil
+// MarshalBER defines how s is encoded using BER. It returns the header of
+// the data value and a ber.Writer. The ber.Writer writes the data value
+// later, after the headers of all data values are known.
+func (s *MyString) MarshalBER() (tlv.Header, ber.Writer, error) {
+	h := tlv.Header{Tag: asn1.ClassApplication | 15, Length: len(s.data)}
+	return h, ber.PrimitiveWriter(strings.NewReader(s.data)), nil
 }
 
-// BerMatch is used to implement ASN.1 OPTIONAL types. It is called before
-// BerDecode to find out, if a data value encoding is compatible with s. If
-// BerMatch is not implemented, any tag is a match.
-func (s *MyString) BerMatch(tag asn1.Tag) bool {
-	return tag == asn1.Tag{Class: asn1.ClassApplication, Number: 15}
+// MatchBER is used to implement ASN.1 OPTIONAL types. It is called before
+// UnmarshalBER to find out, if a data value with the tag is compatible with
+// s. If MatchBER is not implemented, any tag is a match.
+func (s *MyString) MatchBER(tag asn1.Tag) bool {
+	return tag == asn1.ClassApplication|15
 }
 
-// BerDecode decodes a data stream from r into s. The ber.Reader type
-// provides various methods to simplify reading primitive or constructed
-// types. For constructed types a common strategy is to wrap it in a
-// ber.Decoder to do recursive decoding.
-func (s *MyString) BerDecode(_ asn1.Tag, r ber.Reader) error {
-	// you
-	buf := strings.Builder{}
-	_, err := io.Copy(&buf, r)
-	s.data = buf.String()
+// UnmarshalBER decodes exactly one data value from d into s, including its
+// header.
+func (s *MyString) UnmarshalBER(d *tlv.Decoder) error {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return err
+	}
+	if h.Constructed {
+		return errors.New("constructed encoding of MyString")
+	}
+	var b strings.Builder
+	_, err = io.Copy(&b, r)
+	s.data = b.String()
 	return err
 }
 ```

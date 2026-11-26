@@ -108,6 +108,15 @@ func makeKindCodec(t reflect.Type) *codec {
 		}
 	case reflect.Struct:
 		return makeStructCodec(t)
+	case reflect.Func:
+		// func(yield func(T) bool), like iter.Seq
+		if t.NumIn() == 1 && t.NumOut() == 0 && !t.IsVariadic() {
+			y := t.In(0)
+			if y.Kind() == reflect.Func && y.NumIn() == 1 && y.NumOut() == 1 && !y.IsVariadic() &&
+				y.Out(0).Kind() == reflect.Bool {
+				return makeSeqCodec()
+			}
+		}
 	}
 	return nil
 }
@@ -551,7 +560,7 @@ func makeOidCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			oid := valueOf[asn1.ObjectIdentifier](v)
-			if len(oid) < 2 || oid[0] > 2 || (oid[0] < 2 && oid[1] > 40) {
+			if len(oid) < 2 || oid[0] > 2 || (oid[0] < 2 && oid[1] > 39) {
 				return &EncodeError{v, errors.New("invalid asn1.ObjectIdentifier")}
 			}
 			b := vlq.Append(p.reserveBuffer(vlq.Size(oid[0]*40+oid[1])+vlqSize(oid[2:])), oid[0]*40+oid[1])
@@ -578,7 +587,7 @@ func makeOidCodec() *codec {
 			// According to this packing, value1 can take the values 0, 1 and 2 only.
 			// When value1 = 0 or value1 = 1, then value2 is <= 39. When value1 = 2,
 			// then there are no restrictions on value2.
-			n, err := decodeBase128(r)
+			n, err := decodeSubidentifier(r)
 			if err != nil {
 				return err
 			}
@@ -782,7 +791,7 @@ func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, er
 		if b == 0 {
 			return s, e, &SyntaxError{Tag: tag, Err: errors.New("invalid exponent size")}
 		}
-		es = 3 + b
+		es = b
 	}
 	for i := byte(0); i < es; i++ {
 		if i == 8 {
@@ -905,10 +914,7 @@ func makeBigFloatCodec() *codec {
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			x := pointerTo[big.Float](v)
 			// first octet, exponent length, up to 8 exponent octets, mantissa
-			b, err := appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
-			if err != nil {
-				return &EncodeError{v, err}
-			}
+			b := appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
 			p.addPrimitive(cmp.Or(tag, asn1.TagReal), p.keepBuffer(b))
 			return nil
 		},
@@ -963,17 +969,17 @@ func makeBigFloatCodec() *codec {
 }
 
 // appendBigReal appends the contents of the REAL encoding of x to dst.
-func appendBigReal(dst []byte, x *big.Float) ([]byte, error) {
+func appendBigReal(dst []byte, x *big.Float) []byte {
 	switch {
 	case x.Sign() == 0 && !x.Signbit():
 		// positive zero, no content bytes
-		return dst, nil
+		return dst
 	case x.Sign() == 0:
-		return append(dst, 0b01000011), nil // negative zero
+		return append(dst, 0b01000011) // negative zero
 	case x.IsInf() && !x.Signbit():
-		return append(dst, 0b01000000), nil
+		return append(dst, 0b01000000)
 	case x.IsInf():
-		return append(dst, 0b01000001), nil
+		return append(dst, 0b01000001)
 	}
 	// big.Float cannot be NaN
 
@@ -991,10 +997,6 @@ func appendBigReal(dst []byte, x *big.Float) ([]byte, error) {
 
 	// calculate the number of bytes for the exponent
 	el := ((bits.Len(uint(max(exp, -exp-1))) + 1) + 8 - 1) / 8
-	if el-3 > 255 {
-		// el-3 must fit into a byte
-		return dst, errors.New("float too big")
-	}
 
 	// First byte is 1s0000bb where s is the sign and bb is an indicator for the
 	// number of octets needed for the exponent.
@@ -1006,12 +1008,12 @@ func appendBigReal(dst []byte, x *big.Float) ([]byte, error) {
 	}
 	dst = append(dst, b)
 	if el > 3 {
-		dst = append(dst, byte(el-3))
+		dst = append(dst, byte(el))
 	}
 	for ; el > 0; el-- {
 		dst = append(dst, byte(exp>>(8*(el-1))))
 	}
-	return appendBigIntBytes(dst, iMant), nil
+	return appendBigIntBytes(dst, iMant)
 }
 
 // parseBinaryBigReal parses a REAL in binary representation into a big.Float.
@@ -1256,10 +1258,10 @@ func vlqSize(ns []uint) int {
 // decodeRelativeOID decodes OID components from r into buf. The buf must be
 // large enough to hold all OID components or this method panics. The number of
 // decoded OID components and any error encountered are returned.
-func decodeRelativeOID(r io.ByteReader, buf []uint) (i int, err error) {
+func decodeRelativeOID(r *tlv.ValueReader, buf []uint) (i int, err error) {
 	var v uint
 	for {
-		v, err = decodeBase128(r)
+		v, err = decodeSubidentifier(r)
 		if err != nil {
 			break
 		}
@@ -1270,6 +1272,20 @@ func decodeRelativeOID(r io.ByteReader, buf []uint) (i int, err error) {
 		err = nil
 	}
 	return i, err
+}
+
+// decodeSubidentifier decodes the next sub-identifier of an OID or
+// RELATIVE-OID from r. At the end of r, decodeSubidentifier returns io.EOF.
+func decodeSubidentifier(r *tlv.ValueReader) (uint, error) {
+	n, err := vlq.ReadMinimal[uint](r)
+	switch {
+	case err == io.ErrUnexpectedEOF && r.Len() == 0:
+		// the data value ends within the sub-identifier
+		err = &SyntaxError{Err: errors.New("truncated sub-identifier")}
+	case err == vlq.ErrNotMinimal || err == vlq.ErrOverflow:
+		err = &SyntaxError{Err: err}
+	}
+	return n, err
 }
 
 //endregion
@@ -1632,6 +1648,37 @@ func makeStructCodec(t reflect.Type) *codec {
 		},
 		match: matchTag(asn1.TagSequence),
 	}
+}
+
+// makeSeqCodec returns the codec for iterator functions as SEQUENCE OF with
+// indefinite length. A nil function is an empty SEQUENCE OF.
+func makeSeqCodec() *codec {
+	return &codec{
+		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
+			h := tlv.Header{Tag: cmp.Or(tag, asn1.TagSequence), Constructed: true, Length: tlv.LengthIndefinite}
+			p.values = append(p.values, dataValue{h: h, w: seqWriter{v}})
+			return nil
+		},
+	}
+}
+
+// seqWriter is the [Writer] for an iterator function. It encodes each element
+// when the function yields it.
+type seqWriter struct{ v reflect.Value }
+
+func (w seqWriter) WriteBER(e *tlv.Encoder, h tlv.Header) error {
+	if _, err := e.WriteHeader(h); err != nil {
+		return err
+	}
+	if !w.v.IsNil() {
+		for x := range w.v.Seq() {
+			if err := encodeValue(e, x, internal.FieldParameters{}); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := e.WriteHeader(tlv.EndOfContents)
+	return err
 }
 
 //endregion

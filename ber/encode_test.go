@@ -8,6 +8,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"iter"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -311,5 +314,103 @@ func TestMarshal_KnownTypeBeforeBinaryMarshaler(t *testing.T) {
 	}
 	if !got.Equal(v) {
 		t.Errorf("Unmarshal() = %v, want %v", got, v)
+	}
+}
+
+func TestMarshal_Seq(t *testing.T) {
+	tests := map[string]struct {
+		val  any
+		want []byte
+	}{
+		"Values": {slices.Values([]int{1, 2}), []byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00, 0x00}},
+		"Nil":    {iter.Seq[int](nil), []byte{0x30, 0x80, 0x00, 0x00}},
+		"Implicit": {struct {
+			S iter.Seq[bool] `asn1:"tag:1"`
+		}{slices.Values([]bool{true})}, []byte{0x30, 0x80, 0xA1, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00, 0x00, 0x00}},
+		"Nested": {struct{ A []struct{ S iter.Seq[int] } }{[]struct{ S iter.Seq[int] }{{slices.Values([]int{1})}}},
+			[]byte{0x30, 0x80, 0x30, 0x80, 0x30, 0x80, 0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+		"SeqOfSeq": {slices.Values([]iter.Seq[int]{slices.Values([]int{1})}),
+			[]byte{0x30, 0x80, 0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := Marshal(tc.val)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("Marshal() = % X, want % X", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMarshal_SeqCalledOnce(t *testing.T) {
+	calls := 0
+	seq := func(yield func(int) bool) {
+		calls++
+		yield(1)
+	}
+	if _, err := Marshal(iter.Seq[int](seq)); err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("Marshal() called the iterator %d times, want 1", calls)
+	}
+}
+
+func TestMarshalWrite_SeqStreams(t *testing.T) {
+	// The first element is written before the second element fails.
+	seq := func(yield func(any) bool) {
+		_ = yield(1) && yield(make(chan int))
+	}
+	var buf bytes.Buffer
+	err := MarshalWrite(&buf, iter.Seq[any](seq))
+	if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok {
+		t.Fatalf("MarshalWrite() error = %v, want UnsupportedTypeError", err)
+	}
+	if want := []byte{0x30, 0x80, 0x02, 0x01, 0x01}; !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("MarshalWrite() wrote % X, want % X", buf.Bytes(), want)
+	}
+}
+
+func TestUnmarshal_Seq(t *testing.T) {
+	var seq iter.Seq[int]
+	err := Unmarshal([]byte{0x30, 0x80, 0x00, 0x00}, &seq)
+	if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
+		t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
+	}
+}
+
+func TestPrimitiveWriter(t *testing.T) {
+	tag := asn1.ClassApplication | 15
+	tests := map[string]struct {
+		contents string
+		length   int
+		wantErr  bool
+	}{
+		"Exact":    {"hi", 2, false},
+		"TooShort": {"h", 2, true},
+		"TooLong":  {"hi!", 2, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			m := &testMarshaler{h: tlv.Header{Tag: tag, Length: tc.length}}
+			w := PrimitiveWriter(strings.NewReader(tc.contents))
+			m.write = w.WriteBER
+			got, err := Marshal(m)
+			if tc.wantErr {
+				if err == nil {
+					t.Errorf("Marshal() = % X, want error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if want := []byte{0x4F, 0x02, 'h', 'i'}; !bytes.Equal(got, want) {
+				t.Errorf("Marshal() = % X, want % X", got, want)
+			}
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"math"
 	"math/big"
 	"reflect"
@@ -328,16 +329,34 @@ func TestObjectIdentifierCodec(t *testing.T) {
 		// Marshal & Unmarshal
 		"Regular": {val: asn1.ObjectIdentifier{1, 2, 840, 113549}, data: []byte{0x06, 0x06, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d}},
 		"Minimal": {val: asn1.ObjectIdentifier{1, 2}, data: []byte{0x06, 0x01, 0x2a}},
+		"MaxArc":  {val: asn1.ObjectIdentifier{1, 39}, data: []byte{0x06, 0x01, 0x4f}},
+		"Joint":   {val: asn1.ObjectIdentifier{2, 999}, data: []byte{0x06, 0x02, 0x88, 0x37}},
 	}, map[string]testCase[asn1.ObjectIdentifier]{
 		// Marshal
 		"TooShort":  {val: asn1.ObjectIdentifier{1}, wantErr: &EncodeError{}},
 		"TooLarge1": {val: asn1.ObjectIdentifier{3, 2}, wantErr: &EncodeError{}},
 		"TooLarge2": {val: asn1.ObjectIdentifier{1, 42}, wantErr: &EncodeError{}},
+		"TooLarge3": {val: asn1.ObjectIdentifier{1, 40}, wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.ObjectIdentifier]{
 		// Unmarshal
 		"TooShort":          {data: []byte{0x06, 0x00}, wantErr: &SyntaxError{}},
 		"IncompleteInteger": {data: []byte{0x06, 0x02, 0x86, 0xf7}, wantErr: &SyntaxError{}},
+		"NonMinimal":        {data: []byte{0x06, 0x03, 0x2a, 0x80, 0x01}, wantErr: &SyntaxError{}},
+		"Overflow": {data: []byte{0x06, 0x0c, 0x2a, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00},
+			wantErr: &SyntaxError{}}, // assumes 64-bit uint
 	})
+}
+
+func TestObjectIdentifierCodec_TruncatedInput(t *testing.T) {
+	// The input ends before the data value, not within the sub-identifier.
+	var got asn1.ObjectIdentifier
+	err := Unmarshal([]byte{0x06, 0x03, 0x2a, 0x86}, &got)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Unmarshal() error = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if _, ok := errors.AsType[*SyntaxError](err); ok {
+		t.Errorf("Unmarshal() error = %v, want no SyntaxError", err)
+	}
 }
 
 //endregion
@@ -368,6 +387,8 @@ func TestFloatCodec(t *testing.T) {
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: 0},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
+		"LongExponentForm":  {data: []byte{0x09, 0x04, 0x83, 0x01, 0x01, 0x05}, val: 10},
+		"ExponentSizeZero":  {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -380,6 +401,9 @@ func TestBigFloatCodec(t *testing.T) {
 		"PosInf":     {val: big.NewFloat(math.Inf(1)), data: []byte{0x09, 0x01, 0x40}},
 		"NegInf":     {val: big.NewFloat(math.Inf(-1)), data: []byte{0x09, 0x01, 0x41}},
 		"NegZero":    {val: big.NewFloat(math.Copysign(0, -1)), data: []byte{0x09, 0x01, 0x43}},
+		// The exponent 2^24 needs 4 octets, so the second octet holds their number.
+		"LongExponent": {val: new(big.Float).SetMantExp(big.NewFloat(1), 1<<24),
+			data: []byte{0x09, 0x07, 0x83, 0x04, 0x01, 0x00, 0x00, 0x00, 0x01}},
 	}, map[string]testCase[*big.Float]{}, map[string]testCase[*big.Float]{
 		"DecimalNR1":        {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: big.NewFloat(-57)},
 		"DecimalNR1Invalid": {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: &SyntaxError{}},

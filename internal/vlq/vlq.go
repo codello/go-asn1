@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	errNotMinimal = errors.New("vlq is not minimally encoded")
-	errOverflow   = errors.New("vlq too large for target type")
+	// ErrNotMinimal indicates a VLQ that is not minimally encoded.
+	ErrNotMinimal = errors.New("vlq is not minimally encoded")
+	// ErrOverflow indicates a VLQ that is too large for the target type.
+	ErrOverflow = errors.New("vlq too large for target type")
 )
 
 // Read parses an unsigned VLQ from r. The maximum allowed value is limited by
@@ -46,7 +48,7 @@ func read[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](r io.ByteReader, minim
 		return 0, err
 	}
 	if b == 0x80 && minimal {
-		return 0, errNotMinimal
+		return 0, ErrNotMinimal
 	}
 
 	ret = T(b & 0x7f)
@@ -65,7 +67,7 @@ func read[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](r io.ByteReader, minim
 			numBits += 7
 		}
 		if numBits > int(unsafe.Sizeof(ret)*8) {
-			return 0, errOverflow
+			return 0, ErrOverflow
 		}
 	}
 	if err == io.EOF {

@@ -83,7 +83,7 @@ func Test_Read(t *testing.T) {
 		"MultiByte":     {[]byte{0x85, 0x01, 0x00}, 1, 641, nil},
 		"EOF":           {nil, 0, 0, io.EOF},
 		"UnexpectedEOF": {[]byte{0x81, 0x80}, 0, 0, io.ErrUnexpectedEOF},
-		"Overflow":      {[]byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, 0, 0, errOverflow}, // assumes uint size of 8 bytes (64 bit architecture)
+		"Overflow":      {[]byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, 0, 0, ErrOverflow}, // assumes uint size of 8 bytes (64 bit architecture)
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -95,7 +95,7 @@ func Test_Read(t *testing.T) {
 func TestRead8(t *testing.T) {
 	tests := map[string]readTestCase[uint8]{
 		"SingleByte": {[]byte{0x05}, 0, 5, nil},
-		"Overflow":   {[]byte{0x85, 0x01, 0x00}, 0, 0, errOverflow},
+		"Overflow":   {[]byte{0x85, 0x01, 0x00}, 0, 0, ErrOverflow},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestRead8(t *testing.T) {
 
 func TestReadMinimal(t *testing.T) {
 	tests := map[string]readTestCase[uint]{
-		"NonMinimal": {[]byte{0x80, 0x85, 0x01}, 0, 0, errNotMinimal},
+		"NonMinimal": {[]byte{0x80, 0x85, 0x01}, 0, 0, ErrNotMinimal},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

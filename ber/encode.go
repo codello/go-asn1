@@ -28,6 +28,9 @@ import (
 //
 // The length in the header indicates the length of the contents. A constructed
 // data value can use [tlv.LengthIndefinite] if the length is not known.
+//
+// If only *T implements Marshaler, values of type T also use its method. If
+// such a value is not addressable, the method is called on a copy.
 type Marshaler interface {
 	MarshalBER() (tlv.Header, Writer, error)
 }
@@ -49,6 +52,20 @@ type WriterFunc func(e *tlv.Encoder, h tlv.Header) error
 // WriteBER calls f(e, h).
 func (f WriterFunc) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	return f(e, h)
+}
+
+// PrimitiveWriter returns a [Writer] for a primitive data value. The Writer
+// copies the contents from r. r must supply exactly the number of bytes in the
+// header.
+func PrimitiveWriter(r io.Reader) Writer {
+	return WriterFunc(func(e *tlv.Encoder, h tlv.Header) error {
+		w, err := e.WriteHeader(h)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(w, r)
+		return err
+	})
 }
 
 //region error types
@@ -417,6 +434,11 @@ func (s *encodeState) release() {
 // package for how Go types translate to ASN.1 types. If a value cannot be
 // encoded, Marshal returns an [UnsupportedTypeError]. If a value is not valid
 // for its ASN.1 type, Marshal returns an [EncodeError].
+//
+// Encoding consists of two phases. In the first phase, the data values are
+// planned (to computes the length of constructed elements). In the second phase
+// the planned values are written to the underlying writer. If an error occurs
+// during planning, nothing is written.
 func Marshal(v any, opts ...Option) ([]byte, error) {
 	s := newEncodeState()
 	defer s.release()
@@ -439,8 +461,7 @@ func Marshal(v any, opts ...Option) ([]byte, error) {
 	return b, nil
 }
 
-// MarshalWrite writes the BER encoding of v to w. Nothing is written if v cannot
-// be encoded. See [Marshal] for details.
+// MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.
 func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 	s := newEncodeState()
 	defer s.release()
@@ -455,13 +476,18 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 }
 
 // MarshalEncode writes the BER encoding of v to e. The options apply to the data
-// value. Nothing is written if v cannot be encoded. See [Marshal] for details.
+// value. See [Marshal] for details.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...Option) error {
-	s := newEncodeState()
-	defer s.release()
 	var params internal.FieldParameters
 	params.Apply(opts...)
-	if err := s.addValue(reflect.ValueOf(v), params); err != nil {
+	return encodeValue(e, reflect.ValueOf(v), params)
+}
+
+// encodeValue plans and writes the data value for v to e.
+func encodeValue(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
+	s := newEncodeState()
+	defer s.release()
+	if err := s.addValue(v, params); err != nil {
 		return err
 	}
 	s.finalize()
