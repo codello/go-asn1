@@ -7,6 +7,7 @@ import (
 	"io"
 	"reflect"
 	"testing"
+	"testing/iotest"
 
 	"codello.dev/asn1"
 )
@@ -740,5 +741,22 @@ func TestDecoder_UnexpectedEOF(t *testing.T) {
 				t.Errorf("error = %v, want %v", err, io.ErrUnexpectedEOF)
 			}
 		})
+	}
+}
+
+func TestDecoder_ResetClearsReadError(t *testing.T) {
+	// The reader returns the last bytes together with io.EOF. The decoder
+	// buffers both, but its user stops before the error is returned.
+	d := NewDecoder(iotest.DataErrReader(bytes.NewReader([]byte{0x04, 0x02, 0x00, 0x05})))
+	_, r, err := d.ReadHeader()
+	if err != nil {
+		t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+	}
+	if _, err = r.ReadByte(); err != nil {
+		t.Fatalf("r.ReadByte() returned an unexpected error: %q", err)
+	}
+	d.Reset(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x01, 0x07})))
+	if h, _, err := d.ReadHeader(); err != nil {
+		t.Errorf("d.ReadHeader() after Reset = (%v, %v), want no error", h, err)
 	}
 }

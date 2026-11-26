@@ -53,6 +53,7 @@ func (b *bufferedReader) Reset(r io.Reader) {
 	b.r = 0
 	b.w = 0
 	b.lim = 0
+	b.err = nil
 }
 
 // SetLimit configures the buffer limit of b. b will not read more than n bytes

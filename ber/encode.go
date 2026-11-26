@@ -41,7 +41,7 @@ type Marshaler interface {
 // WriteBER must write exactly one data value to e, including its header and, for a
 // constructed data value, the end-of-contents. The header of the data value
 // must be exactly h. This is the header from MarshalBER, with an IMPLICIT tag
-// if one is used.
+// if one is used. WriteBER must not retain e after it returns.
 type DataValue interface {
 	WriteBER(e *tlv.Encoder, h tlv.Header) error
 }

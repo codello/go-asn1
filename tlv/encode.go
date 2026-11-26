@@ -160,6 +160,7 @@ func (e *Encoder) Reset(w io.Writer) {
 
 	e.expect = Header{}
 	e.peekLen = 0
+	e.peekAt = 0
 	e.rawLen = 0
 	e.rawAt = 0
 }

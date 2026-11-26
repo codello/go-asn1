@@ -560,3 +560,18 @@ func TestValidateRawValue_Errors(t *testing.T) {
 		})
 	}
 }
+
+func TestEncoder_ResetAfterWriteError(t *testing.T) {
+	e := NewEncoder(&testErrorWriter{wr: new(bytes.Buffer), n: 1, err: transientError(0)})
+	if _, err := e.WriteHeader(Header{asn1.TagSequence, true, 3}); err == nil {
+		t.Fatalf("e.WriteHeader() returned no error")
+	}
+	var got bytes.Buffer
+	e.Reset(&got)
+	if _, err := e.WriteHeader(Header{asn1.TagSequence, true, 0}); err != nil {
+		t.Fatalf("e.WriteHeader() after Reset returned an unexpected error: %q", err)
+	}
+	if w := []byte{0x30, 0x00}; !bytes.Equal(got.Bytes(), w) {
+		t.Errorf("output = %# x, want %# x", got.Bytes(), w)
+	}
+}

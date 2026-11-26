@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"codello.dev/asn1"
@@ -29,6 +30,7 @@ import (
 // It must not reject the data value because of its tag: the data value can use
 // an IMPLICIT tag. If the data value does not fit the type, UnmarshalBER
 // returns an error, usually a [SyntaxError] or a [StructuralError].
+// UnmarshalBER must not retain d after it returns.
 type Unmarshaler interface {
 	UnmarshalBER(d *tlv.Decoder) error
 }
@@ -413,6 +415,32 @@ func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParame
 
 //endregion
 
+//region type decodeState
+
+// decodeState holds the decoder of one call of Unmarshal or UnmarshalRead. It
+// is reused through a [sync.Pool] to save allocations.
+type decodeState struct {
+	dec tlv.Decoder
+	r   bytes.Reader // used by Unmarshal
+}
+
+var decodeStatePool = sync.Pool{New: func() any { return new(decodeState) }}
+
+// newDecodeState returns a decodeState from the pool. Call
+// [decodeState.release] when it is no longer used.
+func newDecodeState() *decodeState {
+	return decodeStatePool.Get().(*decodeState)
+}
+
+// release returns s to the pool. s keeps no reference to the input.
+func (s *decodeState) release() {
+	s.dec.Reset(nil)
+	s.r.Reset(nil)
+	decodeStatePool.Put(s)
+}
+
+//endregion
+
 //region decoding functions
 
 // Unmarshal decodes the BER-encoded data value in b into the value pointed to
@@ -423,14 +451,25 @@ func decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParame
 // use exported (upper case) field names. If v is nil or not a pointer,
 // Unmarshal returns an [InvalidDecodeError].
 func Unmarshal(b []byte, v any, opts ...Option) error {
-	return UnmarshalRead(bytes.NewReader(b), v, opts...)
+	s := newDecodeState()
+	defer s.release()
+	s.r.Reset(b)
+	s.dec.Reset(&s.r)
+	return unmarshalRead(&s.dec, v, opts...)
 }
 
 // UnmarshalRead decodes the BER-encoded data value from r into the value
 // pointed to by v. UnmarshalRead reads r until io.EOF. If r contains more data
 // after the data value, an error is returned. See [Unmarshal] for details.
 func UnmarshalRead(r io.Reader, v any, opts ...Option) error {
-	d := tlv.NewDecoder(r)
+	s := newDecodeState()
+	defer s.release()
+	s.dec.Reset(r)
+	return unmarshalRead(&s.dec, v, opts...)
+}
+
+// unmarshalRead implements [UnmarshalRead] with the decoder d.
+func unmarshalRead(d *tlv.Decoder, v any, opts ...Option) error {
 	err := UnmarshalDecode(d, v, opts...)
 	if err == io.EOF {
 		return io.ErrUnexpectedEOF

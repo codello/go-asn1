@@ -5,6 +5,8 @@
 package ber
 
 import (
+	"bytes"
+	"io"
 	"testing"
 
 	"codello.dev/asn1"
@@ -55,6 +57,24 @@ func BenchmarkUnmarshal_Sequence(b *testing.B) {
 	for b.Loop() {
 		var v []*benchRecord
 		if err := Unmarshal(data, &v); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkUnmarshalRead(b *testing.B) {
+	data, err := Marshal(newBenchStruct())
+	if err != nil {
+		b.Fatal(err)
+	}
+	// The reader has no ReadByte method, so the decoder needs its buffer.
+	type readerOnly struct{ io.Reader }
+	var r bytes.Reader
+	b.ReportAllocs()
+	for b.Loop() {
+		r.Reset(data)
+		var v benchStruct
+		if err := UnmarshalRead(readerOnly{&r}, &v); err != nil {
 			b.Fatal(err)
 		}
 	}

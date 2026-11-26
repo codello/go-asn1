@@ -10,6 +10,7 @@ import (
 	"io"
 	"reflect"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"codello.dev/asn1"
@@ -537,5 +538,17 @@ func TestUnmarshal_EmbeddedUnexported(t *testing.T) {
 	}
 	if want := (outer{base{5}, true}); v != want {
 		t.Errorf("Unmarshal() = %+v, want %+v", v, want)
+	}
+}
+
+func TestUnmarshalRead_AfterError(t *testing.T) {
+	// The reader returns the last bytes together with io.EOF. The first call
+	// fails before the decoder returns that error.
+	var i int
+	if err := UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x02, 0x00, 0x05})), &i); err == nil {
+		t.Fatalf("UnmarshalRead() with non-minimal INTEGER returned no error")
+	}
+	if err := UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x01, 0x07})), &i); err != nil || i != 7 {
+		t.Errorf("UnmarshalRead() = %v, i = %d, want nil, 7", err, i)
 	}
 }
