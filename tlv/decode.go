@@ -241,6 +241,28 @@ func (r *RawReader) ReadByte() (byte, error) {
 	return r.d.val.ReadByte()
 }
 
+// AppendTo appends the unread bytes of r to dst and returns the extended
+// buffer. If an error occurs, AppendTo returns the bytes that have been
+// appended up to the error.
+func (r *RawReader) AppendTo(dst []byte) ([]byte, error) {
+	for {
+		// At the end of the data value, next finishes it in the decoder.
+		if err := r.next(); err == io.EOF {
+			return dst, nil
+		} else if err != nil {
+			return dst, err
+		}
+		if len(dst) == cap(dst) {
+			dst = slices.Grow(dst, MinLength(r.Len(), max(cap(dst), 512)))
+		}
+		n, err := r.Read(dst[len(dst):cap(dst)])
+		dst = dst[:len(dst)+n]
+		if err != nil {
+			return dst, err
+		}
+	}
+}
+
 // Discard discards up to n bytes from r. It returns the number of bytes
 // discarded. An error is returned iff discarded < n. If r reaches the end of
 // the data value, the error is [io.EOF].

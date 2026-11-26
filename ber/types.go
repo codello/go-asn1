@@ -2100,23 +2100,9 @@ func makeRawValueCodec() *codec {
 				return err
 			}
 			rv := pointerTo[RawValue](v)
-			b := (*rv)[:0]
-			if n := r.Len(); n != tlv.LengthIndefinite {
-				// The length can be wrong. Allocate more memory only when bytes
-				// arrive.
-				b = slices.Grow(b, min(n, 512))
-			}
-			for {
-				if len(b) == cap(b) {
-					b = append(b, 0)[:len(b)]
-				}
-				n, err := r.Read(b[len(b):cap(b)])
-				b = b[:len(b)+n]
-				if err == io.EOF {
-					break
-				} else if err != nil {
-					return err
-				}
+			b, err := r.AppendTo((*rv)[:0])
+			if err != nil {
+				return err
 			}
 			*rv = b
 			return nil
