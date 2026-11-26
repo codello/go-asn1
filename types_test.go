@@ -11,14 +11,6 @@ import (
 	"time"
 )
 
-func ExampleEnumerated() {
-	type Option int
-	type MyType struct {
-		I int    // ASN.1 INTEGER
-		J Option // ASN.1 ENUMERATED
-	}
-}
-
 func TestTime_String(t *testing.T) {
 	tests := map[string]struct {
 		t    time.Time

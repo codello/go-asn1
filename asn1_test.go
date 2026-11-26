@@ -20,14 +20,3 @@ func ExampleTag_String() {
 	// [8]
 	// [UNIVERSAL 2]
 }
-
-func ExampleExtensible() {
-	type MyType struct {
-		Str string
-		Extensible
-
-		private int    // ok, unexported field
-		Ignored string `asn1:"-"` // ok, ignored
-		// Public int // not ok, cannot appear after Extensible
-	}
-}
