@@ -544,12 +544,10 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 // Reads from the underlying reader are stored in d.peekBuf to enable the retry
 // mechanism for transient errors.
 func (d *Decoder) readByte() (b byte, err error) {
-	if d.curr.remaining() == d.peekLen {
-		return 0, errTruncated
-	}
-
 	if d.peekAt < d.peekLen {
 		b = d.peekBuf[d.peekAt]
+	} else if d.curr.remaining() == d.peekLen {
+		return 0, errTruncated
 	} else if b, err = d.br.ReadByte(); err == nil {
 		d.peekBuf[d.peekLen] = b
 		d.peekLen++

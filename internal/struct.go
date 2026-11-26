@@ -5,7 +5,8 @@
 package internal
 
 import (
-	"math/bits"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
@@ -26,44 +27,77 @@ type FieldParameters struct {
 	Nullable bool     // true iff this can encode to and decode from null.
 }
 
-// ParseFieldParameters will parse a given tag string into a FieldParameters
-// structure, ignoring unknown parts of the string. The string must be formatted
-// according to the package documentation of the asn1 package.
-func ParseFieldParameters(str string) (ret FieldParameters) {
-	hasClass := false
-	for part := range strings.SplitSeq(str, ",") {
-		switch {
-		case part == "-":
-			ret.Ignore = true
-		case part == "optional":
-			ret.Optional = true
-		case part == "explicit":
-			ret.Explicit = true
-		case strings.HasPrefix(part, "tag:"):
-			i, err := strconv.ParseUint(part[4:], 10, bits.UintSize)
-			if err == nil {
-				if !hasClass {
-					ret.Tag = asn1.ClassContextSpecific
-				}
-				// TODO: Check overflow?
-				ret.Tag = ret.Tag.Class() | asn1.Tag(i)
-			}
-		case part == "application":
-			ret.Tag = ret.Tag&^(0b11<<14) | asn1.ClassApplication
-			hasClass = true
-		case part == "private":
-			ret.Tag = ret.Tag&^(0b11<<14) | asn1.ClassPrivate
-			hasClass = true
-		case part == "universal":
-			ret.Tag = ret.Tag&^(0b11<<14) | asn1.ClassUniversal
-			hasClass = true
-		case part == "omitzero":
-			ret.OmitZero = true
-		case part == "nullable":
-			ret.Nullable = true
-		}
+// ParseFieldParameters parses the asn1 struct tag str of a struct field. The
+// string must be formatted according to the package documentation of the asn1
+// package. ParseFieldParameters returns an error if str is not a valid asn1
+// struct tag.
+func ParseFieldParameters(str string) (FieldParameters, error) {
+	var ret FieldParameters
+	switch str {
+	case "":
+		return ret, nil
+	case "-":
+		ret.Ignore = true
+		return ret, nil
 	}
-	return ret
+	const (
+		optTag = 1 << iota
+		optClass
+		optExplicit
+		optOptional
+		optOmitZero
+		optNullable
+	)
+	class := asn1.ClassContextSpecific
+	var number uint64
+	var seen int
+	for part := range strings.SplitSeq(str, ",") {
+		var opt int
+		switch part {
+		case "application":
+			class, opt = asn1.ClassApplication, optClass
+		case "private":
+			class, opt = asn1.ClassPrivate, optClass
+		case "universal":
+			class, opt = asn1.ClassUniversal, optClass
+		case "explicit":
+			ret.Explicit, opt = true, optExplicit
+		case "optional":
+			ret.Optional, opt = true, optOptional
+		case "omitzero":
+			ret.OmitZero, opt = true, optOmitZero
+		case "nullable":
+			ret.Nullable, opt = true, optNullable
+		case "-":
+			return FieldParameters{}, errors.New(`option "-" must be the only option`)
+		default:
+			s, ok := strings.CutPrefix(part, "tag:")
+			if !ok {
+				return FieldParameters{}, fmt.Errorf("unknown option %q", part)
+			}
+			n, err := strconv.ParseUint(s, 10, 64)
+			if err != nil || n > asn1.MaxTag {
+				return FieldParameters{}, fmt.Errorf("invalid tag number %q", s)
+			}
+			number, opt = n, optTag
+		}
+		if seen&opt != 0 {
+			if opt == optClass {
+				return FieldParameters{}, errors.New("more than one class")
+			}
+			return FieldParameters{}, fmt.Errorf("duplicate option %q", part)
+		}
+		seen |= opt
+	}
+	switch {
+	case seen&optTag != 0:
+		ret.Tag = class | asn1.Tag(number)
+	case seen&optClass != 0:
+		return FieldParameters{}, errors.New("class without tag number")
+	case ret.Explicit:
+		return FieldParameters{}, errors.New("explicit without tag number")
+	}
+	return ret, nil
 }
 
 // ExtensibleType is the type of asn1.Extensible.
@@ -76,35 +110,56 @@ type Field struct {
 	Params FieldParameters
 }
 
-// fieldCache maps struct types to their []Field.
+// fieldCache maps struct types to their []Field, or to an error if a struct tag
+// is invalid.
 var fieldCache sync.Map
 
 // StructFields returns the fields of the struct type t. Struct fields with a
-// `asn1:"-"` tag are ignored, as are non-exported struct fields. Fields of
-// embedded structs are returned as if they were fields of the containing struct.
-func StructFields(t reflect.Type) []Field {
-	if fields, ok := fieldCache.Load(t); ok {
-		return fields.([]Field)
+// `asn1:"-"` tag are ignored, as are non-embedded, non-exported struct fields.
+// Fields of embedded structs are returned as if they were fields of the
+// containing struct. If the struct tag of a field is invalid, StructFields
+// returns an error.
+func StructFields(t reflect.Type) ([]Field, error) {
+	v, ok := fieldCache.Load(t)
+	if !ok {
+		if fields, err := appendFields(nil, t, nil); err != nil {
+			v = err
+		} else {
+			v = fields
+		}
+		v, _ = fieldCache.LoadOrStore(t, v)
 	}
-	fields, _ := fieldCache.LoadOrStore(t, appendFields(nil, t, nil))
-	return fields.([]Field)
+	if err, ok := v.(error); ok {
+		return nil, err
+	}
+	return v.([]Field), nil
 }
 
 // appendFields appends the fields of the struct type t to fields. index is the
 // index sequence of t in the containing struct.
-func appendFields(fields []Field, t reflect.Type, index []int) []Field {
+func appendFields(fields []Field, t reflect.Type, index []int) ([]Field, error) {
 	for i := range t.NumField() {
 		field := t.Field(i)
-		params := ParseFieldParameters(field.Tag.Get("asn1"))
-		if params.Ignore || !field.IsExported() {
+		rawTag, hasTag := field.Tag.Lookup("asn1")
+		if !field.IsExported() && hasTag && rawTag != "-" {
+			return nil, fmt.Errorf("unexported struct field %s cannot have asn1 tag %q", field.Name, rawTag)
+		}
+		params, err := ParseFieldParameters(rawTag)
+		if err != nil {
+			return nil, fmt.Errorf("struct field %s has invalid asn1 tag: %w", field.Name, err)
+		}
+		embedded := field.Anonymous && params.Tag == 0 && field.Type.Kind() == reflect.Struct && field.Type != ExtensibleType
+		if params.Ignore || !field.IsExported() && !embedded {
 			continue
 		}
 		fi := append(slices.Clip(index), i)
-		if field.Anonymous && params.Tag == 0 && field.Type.Kind() == reflect.Struct && field.Type != ExtensibleType {
-			fields = appendFields(fields, field.Type, fi)
+		if embedded {
+			if fields, err = appendFields(fields, field.Type, fi); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		fields = append(fields, Field{fi, field.Type, params})
 	}
-	return fields
+	return fields, nil
 }

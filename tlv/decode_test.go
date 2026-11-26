@@ -244,6 +244,32 @@ func TestDecoder_PeekHeader(t *testing.T) {
 	}
 }
 
+func TestDecoder_PeekHeaderLastEmptyChild(t *testing.T) {
+	// The header of the last child fills its parent exactly.
+	for name, data := range map[string][]byte{
+		"Primitive":   {0x30, 0x02, 0x05, 0x00},
+		"Constructed": {0x30, 0x02, 0x30, 0x00},
+		"LongForm":    {0x30, 0x03, 0x04, 0x81, 0x00},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := NewDecoder(bytes.NewReader(data))
+			if _, _, err := d.ReadHeader(); err != nil {
+				t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+			}
+			want, err := d.PeekHeader()
+			if err != nil {
+				t.Fatalf("d.PeekHeader() returned an unexpected error: %q", err)
+			}
+			if h, _, err := d.ReadHeader(); err != nil || h != want {
+				t.Fatalf("d.ReadHeader() = (%v, %v), want (%v, nil)", h, err, want)
+			}
+			if d.InputOffset() != int64(len(data)) {
+				t.Errorf("d.InputOffset() = %d, want %d", d.InputOffset(), len(data))
+			}
+		})
+	}
+}
+
 func TestDecoder_Skip(t *testing.T) {
 	tests := map[string]struct {
 		input  []byte

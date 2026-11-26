@@ -519,3 +519,23 @@ func TestUnmarshal_MatcherSelectsType(t *testing.T) {
 		t.Errorf("Unmarshal() = %q, want %q", got, "A")
 	}
 }
+
+func TestUnmarshal_EmbeddedUnexported(t *testing.T) {
+	type base struct{ A int }
+	type outer struct {
+		base
+		B bool
+	}
+	data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
+	got, err := Marshal(outer{base{5}, true})
+	if err != nil || !bytes.Equal(got, data) {
+		t.Errorf("Marshal() = (% X, %v), want (% X, nil)", got, err, data)
+	}
+	var v outer
+	if err := Unmarshal(data, &v); err != nil {
+		t.Fatalf("Unmarshal() returned an unexpected error: %q", err)
+	}
+	if want := (outer{base{5}, true}); v != want {
+		t.Errorf("Unmarshal() = %+v, want %+v", v, want)
+	}
+}

@@ -1539,6 +1539,7 @@ tz:
 //endregion
 
 //region [UNIVERSAL 16] SEQUENCE
+
 // The SEQUENCE type is also implemented by Sequence.
 
 // makeSequenceCodec returns the codec for slices and arrays as SEQUENCE OF.
@@ -1576,7 +1577,18 @@ func makeSequenceCodec() *codec {
 // makeStructCodec returns the codec for the struct type t. The fields are the
 // elements of a SEQUENCE.
 func makeStructCodec(t reflect.Type) *codec {
-	fields := internal.StructFields(t)
+	fields, err := internal.StructFields(t)
+	if err != nil {
+		msg := t.String() + ": " + err.Error()
+		return &codec{
+			marshal: func(*encodePlan, reflect.Value, asn1.Tag) error {
+				return &UnsupportedTypeError{Type: t, msg: "cannot encode " + msg}
+			},
+			unmarshal: func(_ *tlv.Decoder, v reflect.Value) error {
+				return &InvalidDecodeError{Value: v, msg: "cannot decode into " + msg}
+			},
+		}
+	}
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))

@@ -414,3 +414,24 @@ func TestPrimitiveDataValue(t *testing.T) {
 		})
 	}
 }
+
+func TestStructTagError(t *testing.T) {
+	type invalid struct {
+		A int `asn1:"optinal"`
+	}
+	type nested struct {
+		B invalid
+	}
+	for name, v := range map[string]any{"Direct": &invalid{}, "Nested": &nested{}} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Marshal(v)
+			if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
+				t.Errorf("Marshal() error = %v, want UnsupportedTypeError for struct tag", err)
+			}
+			err = Unmarshal([]byte{0x30, 0x02, 0x30, 0x00}, v)
+			if _, ok := errors.AsType[*InvalidDecodeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
+				t.Errorf("Unmarshal() error = %v, want InvalidDecodeError for struct tag", err)
+			}
+		})
+	}
+}
