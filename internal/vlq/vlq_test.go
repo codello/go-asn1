@@ -82,6 +82,7 @@ func testWrite[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](t *testing.T, tc 
 //region Read Tests
 
 func Test_Read(t *testing.T) {
+	t.Parallel()
 	tests := map[string]readTestCase[uint]{
 		"SingleByte":    {[]byte{0x05}, 0, 5, nil},
 		"MultiByte":     {[]byte{0x85, 0x01, 0x00}, 1, 641, nil},
@@ -91,29 +92,34 @@ func Test_Read(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			testRead(t, Read[uint], tc)
 		})
 	}
 }
 
 func TestRead8(t *testing.T) {
+	t.Parallel()
 	tests := map[string]readTestCase[uint8]{
 		"SingleByte": {[]byte{0x05}, 0, 5, nil},
 		"Overflow":   {[]byte{0x85, 0x01, 0x00}, 0, 0, ErrOverflow},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			testRead(t, Read[uint8], tc)
 		})
 	}
 }
 
 func TestReadMinimal(t *testing.T) {
+	t.Parallel()
 	tests := map[string]readTestCase[uint]{
 		"NonMinimal": {[]byte{0x80, 0x85, 0x01}, 0, 0, ErrNotMinimal},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			testRead(t, ReadMinimal[uint], tc)
 		})
 	}
@@ -124,6 +130,7 @@ func TestReadMinimal(t *testing.T) {
 //region Write Tests
 
 func Test_Write(t *testing.T) {
+	t.Parallel()
 	tests := []writeTestcase[uint]{
 		{0, []byte{0x00}},
 		{25, []byte{25}},
@@ -131,18 +138,21 @@ func Test_Write(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(strconv.FormatUint(uint64(tc.value), 10), func(t *testing.T) {
+			t.Parallel()
 			testWrite(t, tc)
 		})
 	}
 }
 
 func TestWrite8(t *testing.T) {
+	t.Parallel()
 	tests := []writeTestcase[uint8]{
 		{0, []byte{0x00}},
 		{200, []byte{0x81, 0x48}},
 	}
 	for _, tc := range tests {
 		t.Run(strconv.FormatUint(uint64(tc.value), 10), func(t *testing.T) {
+			t.Parallel()
 			testWrite(t, tc)
 		})
 	}

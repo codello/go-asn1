@@ -126,7 +126,7 @@ func (b *bufferedReader) Read(p []byte) (n int, err error) {
 		}
 		return 0, b.readErr()
 	}
-	if b.r == b.w {
+	if b.r == b.w { //nolint:nestif // The structure is the same as in bufio.Reader.Read.
 		if b.err != nil {
 			return 0, b.readErr()
 		}
@@ -239,7 +239,7 @@ func (b *bufferedReader) Discard(n int) (discarded int, err error) {
 // buf holds a byte that discard reads. It can be nil if r implements
 // [io.ByteReader].
 func discard(r io.Reader, n int, buf []byte) (int, error) {
-	if dr, ok := r.(interface{ Discard(int) (int, error) }); ok {
+	if dr, ok := r.(interface{ Discard(n int) (int, error) }); ok {
 		discarded, err := dr.Discard(n)
 		if discarded != 0 || !errors.Is(err, errors.ErrUnsupported) {
 			return discarded, err

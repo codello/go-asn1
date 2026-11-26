@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
+// Package internal contains the struct tag parsing and the encoding options
+// that the asn1 packages share. It is not part of the public API.
 package internal
 
 import "codello.dev/asn1"

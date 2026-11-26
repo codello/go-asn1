@@ -13,6 +13,7 @@ import (
 )
 
 func TestStructFields(t *testing.T) {
+	t.Parallel()
 	type Embedded struct{ A, B int }
 	tests := map[string]struct {
 		value any
@@ -45,6 +46,7 @@ func TestStructFields(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			fields, err := StructFields(reflect.TypeOf(tt.value))
 			if err != nil {
 				t.Fatalf("StructFields() returned an unexpected error: %q", err)
@@ -57,6 +59,7 @@ func TestStructFields(t *testing.T) {
 }
 
 func TestStructFields_Index(t *testing.T) {
+	t.Parallel()
 	type Embedded struct{ A, B int }
 	type outer struct {
 		X string
@@ -77,6 +80,7 @@ func TestStructFields_Index(t *testing.T) {
 }
 
 func TestParseFieldParameters(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		str  string
 		want FieldParameters
@@ -94,6 +98,7 @@ func TestParseFieldParameters(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := ParseFieldParameters(tt.str)
 			if err != nil {
 				t.Fatalf("ParseFieldParameters(%q) returned an unexpected error: %q", tt.str, err)
@@ -106,6 +111,7 @@ func TestParseFieldParameters(t *testing.T) {
 }
 
 func TestParseFieldParameters_Errors(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		str  string
 		want string
@@ -126,6 +132,7 @@ func TestParseFieldParameters_Errors(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := ParseFieldParameters(tt.str)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("ParseFieldParameters(%q) error = %v, want %q", tt.str, err, tt.want)
@@ -135,6 +142,7 @@ func TestParseFieldParameters_Errors(t *testing.T) {
 }
 
 func TestStructFields_Error(t *testing.T) {
+	t.Parallel()
 	type Embedded struct {
 		A int `asn1:"optinal"`
 	}
@@ -157,6 +165,7 @@ func TestStructFields_Error(t *testing.T) {
 	}
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
 				t.Errorf("StructFields() error = %v, want error for struct field A", err)
 			}
@@ -165,6 +174,7 @@ func TestStructFields_Error(t *testing.T) {
 }
 
 func TestStructFields_Unexported(t *testing.T) {
+	t.Parallel()
 	type embedded struct{ A int }
 	tests := map[string]struct {
 		value any
@@ -201,6 +211,7 @@ func TestStructFields_Unexported(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			fields, err := StructFields(reflect.TypeOf(tt.value))
 			if tt.want < 0 {
 				if err == nil {

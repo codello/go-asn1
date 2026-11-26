@@ -637,7 +637,8 @@ func makeFloatCodec() *codec {
 			if b, err = r.ReadByte(); err != nil {
 				return err
 			}
-			if b&0xC0 == 0x40 { // b == 0b01xxxxxx, this indicates a special value
+			switch {
+			case b&0xC0 == 0x40: // b == 0b01xxxxxx, this indicates a special value
 				switch b {
 				case 0b01000000:
 					ret = math.Inf(1)
@@ -652,12 +653,12 @@ func makeFloatCodec() *codec {
 					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 				}
 				goto done
-			} else if b&0x80 == 0x80 {
+			case b&0x80 == 0x80:
 				ret, err = parseBinaryReal(tag, b, r)
 				if err == nil && v.OverflowFloat(ret) {
 					return &SyntaxError{Tag: tag, Err: errors.New("float32 overflow")}
 				}
-			} else {
+			default:
 				ret, err = parseDecimalReal(tag, b, r)
 			}
 			if err == io.EOF {
@@ -745,12 +746,13 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
 	}
 	zeros := bits.LeadingZeros64(m)
-	if zeros >= 11 {
+	switch {
+	case zeros >= 11:
 		m <<= zeros - 11
-	} else if bits.TrailingZeros64(m) >= 11-zeros {
+	case bits.TrailingZeros64(m) >= 11-zeros:
 		// can shift without loss in precision
 		m >>= 11 - zeros
-	} else {
+	default:
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
 	}
 	e += int64(11 - zeros)
@@ -890,14 +892,14 @@ nr3:
 	if s[0] == '-' || s[0] == '+' {
 		s = s[1:]
 	}
-	for i = 0; i < len(s); i++ {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
 		if s[i] < '0' || '9' < s[i] {
 			return false
 		}
 		expCheck += uint(s[i] & 0x0F)
-	}
-	if i == 0 {
-		return false
 	}
 	// zero exponent must have plus sign
 	return check != 0 && expCheck != 0
@@ -931,23 +933,24 @@ func makeBigFloatCodec() *codec {
 			if b, err = r.ReadByte(); err != nil {
 				return err
 			}
-			if b&0xC0 == 0x40 { // b == 0b01xxxxxx, this indicates a special value
+			switch {
+			case b&0xC0 == 0x40: // b == 0b01xxxxxx, this indicates a special value
 				switch b {
 				case 0b01000000:
 					ret = big.NewFloat(math.Inf(1))
 				case 0b01000001:
 					ret = big.NewFloat(math.Inf(-1))
 				case 0b01000010:
-					ret = big.NewFloat(math.NaN())
+					return &StructuralError{Tag: tag, Type: v.Type(), Err: errors.New("big.Float cannot represent NaN")}
 				case 0b01000011:
 					// negative 0
 					ret = big.NewFloat(math.Copysign(0, -1))
 				default:
 					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 				}
-			} else if b&0x80 == 0x80 {
+			case b&0x80 == 0x80:
 				ret, err = parseBinaryBigReal(tag, b, r)
-			} else {
+			default:
 				ret, err = parseDecimalBigReal(tag, b, r)
 			}
 			if err == io.EOF {
@@ -1098,7 +1101,7 @@ func makeStringCodec(st asn1.Tag) *codec {
 				p.addPrimitive(tag, p.keepBuffer(b))
 				return nil
 			}
-			p.addPrimitive(tag, unsafe.Slice(unsafe.StringData(s), len(s)))
+			p.addPrimitive(tag, unsafe.Slice(unsafe.StringData(s), len(s))) //nolint:gosec // The encoder only reads the bytes, so they can share the memory of s.
 			return nil
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {

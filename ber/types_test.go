@@ -36,11 +36,13 @@ type testCase[T any] struct {
 func testCodec[T any](t *testing.T, common map[string]testCase[T], marshal map[string]testCase[T], unmarshal map[string]testCase[T]) {
 	t.Helper()
 	t.Run("Marshal", func(t *testing.T) {
+		t.Parallel()
 		t.Helper()
 		testMarshal[T](t, common)
 		testMarshal[T](t, marshal)
 	})
 	t.Run("Unmarshal", func(t *testing.T) {
+		t.Parallel()
 		t.Helper()
 		testUnmarshal[T](t, common)
 		testUnmarshal[T](t, unmarshal)
@@ -54,6 +56,7 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			t.Helper()
 			got, err := Marshal(tc.val, paramsOptions(tc.params)...)
 			if tc.wantErr != nil {
@@ -97,6 +100,7 @@ func testUnmarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			t.Helper()
 			targetValue := reflect.New(reflect.TypeFor[T]())
 			err := Unmarshal(tc.data, targetValue.Interface(), paramsOptions(tc.params)...)
@@ -142,6 +146,7 @@ func (e *testError) Error() string {
 //region [UNIVERSAL 1] BOOLEAN
 
 func TestBoolCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[bool]{
 		// Marshal & Unmarshal
 		"True":  {val: true, data: []byte{0x01, 0x01, 0xff}},
@@ -159,6 +164,7 @@ func TestBoolCodec(t *testing.T) {
 //region [UNIVERSAL 2] INTEGER
 
 func TestIntCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[int]{
 		// Marshal & Unmarshal
 		"Zero":          {val: 0, data: []byte{0x02, 0x01, 0x00}},
@@ -193,6 +199,7 @@ func TestIntCodec(t *testing.T) {
 }
 
 func TestBigIntCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[*big.Int]{
 		// Marshal & Unmarshal
 		"Zero":     {val: big.NewInt(0), data: []byte{0x02, 0x01, 0x00}},
@@ -215,6 +222,7 @@ func TestBigIntCodec(t *testing.T) {
 //region [UNIVERSAL 3] BIT STRING
 
 func TestBitStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.BitString]{
 		// Marshal & Unmarshal
 		"FullByte": {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}, data: []byte{0x03, 0x02, 0x00, 0xF1}},
@@ -262,6 +270,7 @@ func (v *binaryValue) UnmarshalBinary(data []byte) error {
 }
 
 func TestBinaryCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, nil, map[string]testCase[*binaryValue]{
 		// Marshal
 		"Simple":  {val: &binaryValue{5}, data: []byte{0x04, 0x02, 0x00, 0x05}},
@@ -277,6 +286,7 @@ func TestBinaryCodec(t *testing.T) {
 }
 
 func TestBytesCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[[]byte]{
 		// Marshal & Unmarshal
 		"ByteSlice": {val: []byte{0x01, 0x02}, data: []byte{0x04, 0x02, 0x01, 0x02}},
@@ -301,6 +311,7 @@ func TestBytesCodec(t *testing.T) {
 //region [UNIVERSAL 5] NULL
 
 func TestNullCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, nil, map[string]testCase[any]{
 		// Marshal
 		"AnyPointer":       {val: (*any)(nil), params: "nullable", data: []byte{0x05, 0x00}},
@@ -326,6 +337,7 @@ func TestNullCodec(t *testing.T) {
 //region [UNIVERSAL 6] OBJECT IDENTIFIER
 
 func TestObjectIdentifierCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.ObjectIdentifier]{
 		// Marshal & Unmarshal
 		"Regular": {val: asn1.ObjectIdentifier{1, 2, 840, 113549}, data: []byte{0x06, 0x06, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d}},
@@ -349,6 +361,7 @@ func TestObjectIdentifierCodec(t *testing.T) {
 }
 
 func TestObjectIdentifierCodec_TruncatedInput(t *testing.T) {
+	t.Parallel()
 	// The input ends before the data value, not within the sub-identifier.
 	var got asn1.ObjectIdentifier
 	err := Unmarshal([]byte{0x06, 0x03, 0x2a, 0x86}, &got)
@@ -365,6 +378,7 @@ func TestObjectIdentifierCodec_TruncatedInput(t *testing.T) {
 //region [UNIVERSAL 9] REAL
 
 func TestFloatCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[float64]{
 		// Marshal & Unmarshal
 		"Regular":    {val: 10, data: []byte{0x09, 0x03, 0x80, 0x01, 0x05}},
@@ -394,6 +408,7 @@ func TestFloatCodec(t *testing.T) {
 }
 
 func TestBigFloatCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[*big.Float]{
 		// Marshal & Unmarshal
 		"Regular":    {val: big.NewFloat(10), data: []byte{0x09, 0x03, 0x80, 0x01, 0x05}},
@@ -414,6 +429,7 @@ func TestBigFloatCodec(t *testing.T) {
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: big.NewFloat(0)},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
+		"NaN":               {data: []byte{0x09, 0x01, 0x42}, wantErr: &StructuralError{}},
 	})
 }
 
@@ -429,6 +445,7 @@ func (t testEnum) IsValid() bool {
 }
 
 func TestEnumeratedCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[testEnum]{
 		// Marshal & Unmarshal
 		"Zero":     {val: testEnum(0), data: []byte{0x0A, 0x01, 0x00}},
@@ -448,6 +465,7 @@ func TestEnumeratedCodec(t *testing.T) {
 //region [UNIVERSAL 12] UTF8String
 
 func TestUTF8StringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.UTF8String]{
 		// Marshal & Unmarshal
 		"Simple":        {val: "Hello", data: []byte{0x0C, 0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F}},
@@ -472,6 +490,7 @@ func TestUTF8StringCodec(t *testing.T) {
 //region [UNIVERSAL 13] RELATIVE-OID
 
 func TestRelativeOIDCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.RelativeOID]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.RelativeOID{8571, 3, 2}, data: []byte{0x0D, 0x04, 0xC2, 0x7B, 0x03, 0x02}},
@@ -494,6 +513,7 @@ func timeData(s string, h ...byte) []byte {
 }
 
 func TestTimeCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.Time]{
 		// Marshal & Unmarshal
 		"Simple":        {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 200000000, time.UTC)), data: timeData("2014-03-12T13:31:42.2Z", 0x0E)},
@@ -538,6 +558,7 @@ func TestTimeCodec(t *testing.T) {
 }
 
 func TestMakeTime_DaylightSavingTime(t *testing.T) {
+	t.Parallel()
 	loc, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
 		t.Skip(err)
@@ -554,6 +575,7 @@ func TestMakeTime_DaylightSavingTime(t *testing.T) {
 //region [UNIVERSAL 17] SET
 
 func TestSetCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.Set[int]]{
 		// Marshal & Unmarshal
 		"Empty": {val: asn1.NewSet[int](), data: []byte{0x31, 0x00}},
@@ -574,6 +596,7 @@ func TestSetCodec(t *testing.T) {
 //region [UNIVERSAL 18] NumericString
 
 func TestNumericStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.NumericString]{
 		// Marshal & Unmarshal
 		"Simple": {val: "12345", data: []byte{0x12, 0x05, 0x31, 0x32, 0x33, 0x34, 0x35}},
@@ -595,6 +618,7 @@ func TestNumericStringCodec(t *testing.T) {
 //region [UNIVERSAL 19] PrintableString
 
 func TestPrintableStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.PrintableString]{
 		// Marshal & Unmarshal
 		"Simple": {val: "Hello World", data: []byte{0x13, 0x0B, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64}},
@@ -616,6 +640,7 @@ func TestPrintableStringCodec(t *testing.T) {
 //region [UNIVERSAL 22] IA5String
 
 func TestIA5StringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.IA5String]{
 		// Marshal & Unmarshal
 		"Simple":  {val: "Hello World", data: []byte{0x16, 0x0B, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64}},
@@ -638,6 +663,7 @@ func TestIA5StringCodec(t *testing.T) {
 //region [UNIVERSAL 23] UTCTime
 
 func TestUTCTimeCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.UTCTime]{
 		// Marshal & Unmarshal
 		"Pre2000":  {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC)), data: []byte{0x17, 0x0D, 0x39, 0x36, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, 0x33, 0x30, 0x30, 0x30, 0x5A}},
@@ -665,6 +691,7 @@ func TestUTCTimeCodec(t *testing.T) {
 //region [UNIVERSAL 24] GeneralizedTime
 
 func TestGeneralizedTimeCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.GeneralizedTime]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.GeneralizedTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC)), data: append([]byte{0x18, 0x0F}, []byte("19960415203000Z")...)},
@@ -697,6 +724,7 @@ func TestGeneralizedTimeCodec(t *testing.T) {
 //region [UNIVERSAL 26] VisibleString
 
 func TestVisibleStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.VisibleString]{
 		// Marshal & Unmarshal
 		"Simple": {val: "FTAM PCI", data: []byte{0x1A, 0x08, 0x46, 0x54, 0x41, 0x4D, 0x20, 0x50, 0x43, 0x49}},
@@ -717,6 +745,7 @@ func TestVisibleStringCodec(t *testing.T) {
 //region [UNIVERSAL 28] UniversalString
 
 func TestUniversalStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.UniversalString]{
 		// Marshal & Unmarshal
 		"SingleRune": {val: "\U000102C8", data: []byte{0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8}},
@@ -735,6 +764,7 @@ func TestUniversalStringCodec(t *testing.T) {
 //region [UNIVERSAL 30] BMPString
 
 func TestBMPStringCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.BMPString]{
 		// Marshal & Unmarshal
 		"SingleRune": {val: "\u0391", data: []byte{0x1E, 0x02, 0x03, 0x91}},
@@ -754,6 +784,7 @@ func TestBMPStringCodec(t *testing.T) {
 //region [UNIVERSAL 31] DATE
 
 func TestDateCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.Date]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, asn1.LocalTime)), data: timeData("20140523", 0x1F, 0x1F)},
@@ -775,6 +806,7 @@ func TestDateCodec(t *testing.T) {
 //region [UNIVERSAL 32] TIME-OF-DAY
 
 func TestTimeOfDayCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.TimeOfDay]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, asn1.LocalTime)), data: timeData("151203", 0x1F, 0x20)},
@@ -797,6 +829,7 @@ func TestTimeOfDayCodec(t *testing.T) {
 //region [UNIVERSAL 33] DATE-TIME
 
 func TestDateTimeCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.DateTime]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, asn1.LocalTime)), data: timeData("20190829151203", 0x1F, 0x21)},
@@ -823,6 +856,7 @@ func TestDateTimeCodec(t *testing.T) {
 //region [UNIVERSAL 34] DURATION
 
 func TestDurationCodec(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.Duration]{
 		// Marshal & Unmarshal
 		"Zero":           {val: asn1.Duration(0), data: timeData("T0S", 0x1F, 0x22)},
@@ -859,11 +893,14 @@ func TestDurationCodec(t *testing.T) {
 //region type Flag
 
 func TestFlag(t *testing.T) {
-	var data struct {
+	t.Parallel()
+	type flagData struct {
 		A int
 		B Flag `asn1:"optional"`
 	}
 	t.Run("Absent", func(t *testing.T) {
+		t.Parallel()
+		var data flagData
 		err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x00}, &data)
 		if err != nil {
 			t.Fatalf("BerDecode() error = %v, wantErr %v", err, nil)
@@ -873,6 +910,8 @@ func TestFlag(t *testing.T) {
 		}
 	})
 	t.Run("Present", func(t *testing.T) {
+		t.Parallel()
+		var data flagData
 		err := Unmarshal([]byte{0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00}, &data)
 		if err != nil {
 			t.Fatalf("BerDecode() error = %v, wantErr %v", err, nil)
@@ -882,7 +921,8 @@ func TestFlag(t *testing.T) {
 		}
 	})
 	t.Run("PresentConstructed", func(t *testing.T) {
-		data.B = false
+		t.Parallel()
+		var data flagData
 		err := Unmarshal([]byte{0x30, 0x08, 0x02, 0x01, 0x00, 0x30, 0x03, 0x02, 0x01, 0x00}, &data)
 		if err != nil {
 			t.Fatalf("BerDecode() error = %v, wantErr %v", err, nil)
@@ -898,6 +938,7 @@ func TestFlag(t *testing.T) {
 //region type RawValue
 
 func TestRawValue(t *testing.T) {
+	t.Parallel()
 	testCodec(t, map[string]testCase[RawValue]{
 		"Primitive":        {val: RawValue{0x46, 0x02, 0x01, 0x02}, data: []byte{0x46, 0x02, 0x01, 0x02}},
 		"NonMinimalLength": {val: RawValue{0x04, 0x81, 0x02, 0xAB, 0xCD}, data: []byte{0x04, 0x81, 0x02, 0xAB, 0xCD}},
@@ -919,6 +960,7 @@ func TestRawValue(t *testing.T) {
 }
 
 func TestRawValue_InStruct(t *testing.T) {
+	t.Parallel()
 	type S struct {
 		A RawValue
 		B int
@@ -943,6 +985,7 @@ func TestRawValue_InStruct(t *testing.T) {
 }
 
 func TestRawValue_Header(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		v       RawValue
 		want    tlv.Header
@@ -958,6 +1001,7 @@ func TestRawValue_Header(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			h, n, err := tc.v.Header()
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Header() error = %v, wantErr %v", err, tc.wantErr)
@@ -970,6 +1014,7 @@ func TestRawValue_Header(t *testing.T) {
 }
 
 func TestRawValue_IsValid(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		v    RawValue
 		want bool
@@ -984,6 +1029,7 @@ func TestRawValue_IsValid(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tc.v.IsValid(); got != tc.want {
 				t.Errorf("IsValid() = %v, want %v", got, tc.want)
 			}

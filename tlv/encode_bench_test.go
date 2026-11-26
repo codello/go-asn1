@@ -6,6 +6,7 @@ package tlv
 
 import (
 	"bytes"
+	"strconv"
 	"testing"
 
 	"codello.dev/asn1"
@@ -31,8 +32,8 @@ func BenchmarkEncodePrimitive(b *testing.B) {
 }
 
 func BenchmarkEncodeConstructed(b *testing.B) {
-	run := func(k int) func(*testing.B) {
-		return func(b *testing.B) {
+	for _, k := range []int{1, 3, 10, 20} {
+		b.Run(strconv.Itoa(k), func(b *testing.B) {
 			var out bytes.Buffer
 			out.Grow(k * 2)
 			e := NewEncoder(&out)
@@ -52,11 +53,6 @@ func BenchmarkEncodeConstructed(b *testing.B) {
 					}
 				}
 			}
-		}
+		})
 	}
-
-	b.Run("1", run(1))
-	b.Run("3", run(3))
-	b.Run("10", run(10))
-	b.Run("20", run(20))
 }

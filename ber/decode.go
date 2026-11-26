@@ -75,7 +75,8 @@ func (e *InvalidDecodeError) Error() string {
 	if !e.Value.IsValid() {
 		return "ber: cannot decode into nil value"
 	}
-	if e.Value.Kind() == reflect.Interface {
+	switch {
+	case e.Value.Kind() == reflect.Interface:
 		if e.Value.IsNil() {
 			return "ber: cannot decode into nil interface of type " + e.Value.Type().String()
 		}
@@ -86,9 +87,9 @@ func (e *InvalidDecodeError) Error() string {
 		if el.IsNil() {
 			return "ber: cannot decode into non-addressable nil pointer of type " + el.Type().String()
 		}
-	} else if e.Value.Kind() == reflect.Pointer && e.Value.IsNil() {
+	case e.Value.Kind() == reflect.Pointer && e.Value.IsNil():
 		return "ber: cannot decode into nil pointer of type " + e.Value.Type().String()
-	} else if !e.Value.CanAddr() {
+	case !e.Value.CanAddr():
 		return "ber: cannot decode into non-pointer type " + e.Value.Type().String()
 	}
 	return "ber: unsupported Go type: " + e.Value.Type().String()

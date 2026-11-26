@@ -12,6 +12,7 @@ import (
 )
 
 func TestTime_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -26,6 +27,7 @@ func TestTime_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := Time(tt.t).String(); got != tt.want {
 				t.Errorf("Time.String() = %v, want %v", got, tt.want)
 			}
@@ -34,6 +36,7 @@ func TestTime_String(t *testing.T) {
 }
 
 func TestUTCTime_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -45,6 +48,7 @@ func TestUTCTime_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := UTCTime(tt.t).String(); got != tt.want {
 				t.Errorf("UTCTime.String() = %v, want %v", got, tt.want)
 			}
@@ -53,6 +57,7 @@ func TestUTCTime_String(t *testing.T) {
 }
 
 func TestGeneralizedTime_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -68,6 +73,7 @@ func TestGeneralizedTime_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := GeneralizedTime(tt.t).String(); got != tt.want {
 				t.Errorf("GeneralizedTime.String() = %v, want %v", got, tt.want)
 			}
@@ -76,6 +82,7 @@ func TestGeneralizedTime_String(t *testing.T) {
 }
 
 func TestDate_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -86,6 +93,7 @@ func TestDate_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := Date(tt.t).String(); got != tt.want {
 				t.Errorf("Date.String() = %v, want %v", got, tt.want)
 			}
@@ -94,6 +102,7 @@ func TestDate_String(t *testing.T) {
 }
 
 func TestTimeOfDay_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -104,6 +113,7 @@ func TestTimeOfDay_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := TimeOfDay(tt.t).String(); got != tt.want {
 				t.Errorf("TimeOfDay.String() = %v, want %v", got, tt.want)
 			}
@@ -112,6 +122,7 @@ func TestTimeOfDay_String(t *testing.T) {
 }
 
 func TestDateTime_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Time
 		want string
@@ -121,6 +132,7 @@ func TestDateTime_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := DateTime(tt.t).String(); got != tt.want {
 				t.Errorf("DateTime.String() = %v, want %v", got, tt.want)
 			}
@@ -129,6 +141,7 @@ func TestDateTime_String(t *testing.T) {
 }
 
 func TestDuration_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		t    time.Duration
 		want string
@@ -147,6 +160,7 @@ func TestDuration_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := Duration(tt.t).String(); got != tt.want {
 				t.Errorf("Duration.String() = %v, want %v", got, tt.want)
 			}
@@ -155,6 +169,7 @@ func TestDuration_String(t *testing.T) {
 }
 
 func TestTimeTypes_IsValid(t *testing.T) {
+	t.Parallel()
 	offset := time.FixedZone("", 20)
 	tests := map[string]struct {
 		valid interface{ IsValid() bool }
@@ -177,6 +192,7 @@ func TestTimeTypes_IsValid(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tt.valid.IsValid(); got != tt.want {
 				t.Errorf("IsValid() = %v, want %v", got, tt.want)
 			}
@@ -185,6 +201,7 @@ func TestTimeTypes_IsValid(t *testing.T) {
 }
 
 func TestObjectIdentifier_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		oid  ObjectIdentifier
 		want string
@@ -195,6 +212,7 @@ func TestObjectIdentifier_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tt.oid.String(); got != tt.want {
 				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
@@ -203,6 +221,7 @@ func TestObjectIdentifier_String(t *testing.T) {
 }
 
 func TestRelativeOID_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		oid  RelativeOID
 		want string
@@ -213,6 +232,7 @@ func TestRelativeOID_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tt.oid.String(); got != tt.want {
 				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
@@ -221,6 +241,7 @@ func TestRelativeOID_String(t *testing.T) {
 }
 
 func TestBitString_String(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		s    BitString
 		want string
@@ -234,6 +255,7 @@ func TestBitString_String(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tt.s.String(); got != tt.want {
 				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
@@ -242,6 +264,7 @@ func TestBitString_String(t *testing.T) {
 }
 
 func TestBMPString_IsValid(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		s    BMPString
 		want bool
@@ -254,6 +277,7 @@ func TestBMPString_IsValid(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if got := tt.s.IsValid(); got != tt.want {
 				t.Errorf("BMPString(%q).IsValid() = %v, want %v", tt.s, got, tt.want)
 			}
@@ -262,6 +286,7 @@ func TestBMPString_IsValid(t *testing.T) {
 }
 
 func TestInLocal(t *testing.T) {
+	t.Parallel()
 	in := time.Date(2026, 11, 26, 10, 5, 7, 8, LocalTime)
 	got := InLocal(in)
 	want := time.Date(2026, 11, 26, 10, 5, 7, 8, time.Local)

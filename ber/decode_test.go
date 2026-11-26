@@ -20,6 +20,7 @@ import (
 )
 
 func TestUnmarshal_InvalidDecodePlain(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x13, 0x0b, 0x54, 0x65, 0x73, 0x74, 0x20, 0x55, 0x73, 0x65, 0x72, 0x20, 0x31}
 	tests := map[string]struct {
 		value any
@@ -33,6 +34,7 @@ func TestUnmarshal_InvalidDecodePlain(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			err := Unmarshal(data, tt.value)
 			if !errors.As(err, new(*InvalidDecodeError)) {
 				t.Errorf("Unmarshal() error = %v, wantErr InvalidDecodeError", err)
@@ -42,6 +44,7 @@ func TestUnmarshal_InvalidDecodePlain(t *testing.T) {
 }
 
 func TestUnmarshal_InvalidDecodeNested(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
 	tests := map[string]struct {
 		value any
@@ -52,6 +55,7 @@ func TestUnmarshal_InvalidDecodeNested(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			err := Unmarshal(data, tt.value)
 			if !errors.As(err, new(*InvalidDecodeError)) {
 				t.Errorf("Unmarshal() error = %v, wantErr InvalidDecodeError", err)
@@ -61,6 +65,7 @@ func TestUnmarshal_InvalidDecodeNested(t *testing.T) {
 }
 
 func TestUnmarshal_Any(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data []byte
 		want any
@@ -77,6 +82,7 @@ func TestUnmarshal_Any(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var got any
 			err := Unmarshal(tc.data, &got)
 			if err != nil {
@@ -90,6 +96,7 @@ func TestUnmarshal_Any(t *testing.T) {
 }
 
 func TestUnmarshal_SliceArray(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		target  any // must be pointer type
@@ -107,6 +114,7 @@ func TestUnmarshal_SliceArray(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			err := Unmarshal(tt.data, tt.target)
 			if tt.wantErr == nil && err != nil {
 				t.Fatalf("Unmarshal() error = %v, want %v", err, nil)
@@ -124,6 +132,7 @@ func TestUnmarshal_SliceArray(t *testing.T) {
 }
 
 func TestUnmarshal_Struct(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		want    any // also defines type for unmarshalling
@@ -152,6 +161,7 @@ func TestUnmarshal_Struct(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			target := reflect.New(reflect.TypeOf(tt.want))
 			err := Unmarshal(tt.data, target.Interface())
 			if tt.wantErr == nil && err != nil {
@@ -170,6 +180,7 @@ func TestUnmarshal_Struct(t *testing.T) {
 }
 
 func TestUnmarshal_IndefiniteLength(t *testing.T) {
+	t.Parallel()
 	type test struct{ A, B int }
 	testCodec(t, nil, nil, map[string]testCase[test]{
 		// Unmarshal
@@ -206,6 +217,7 @@ type testMatcher struct{ testUnmarshaler }
 func (*testMatcher) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBoolean }
 
 func TestUnmarshal_Unmarshaler(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		n       int
@@ -220,6 +232,7 @@ func TestUnmarshal_Unmarshaler(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var data []byte
 			if tc.n == 2 {
 				// the custom type reads two values within a SEQUENCE
@@ -249,11 +262,13 @@ func TestUnmarshal_Unmarshaler(t *testing.T) {
 }
 
 func TestUnmarshal_Matcher(t *testing.T) {
+	t.Parallel()
 	type target struct {
 		A *testMatcher `asn1:"optional"`
 		B int
 	}
 	t.Run("Absent", func(t *testing.T) {
+		t.Parallel()
 		var v target
 		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
@@ -263,6 +278,7 @@ func TestUnmarshal_Matcher(t *testing.T) {
 		}
 	})
 	t.Run("Present", func(t *testing.T) {
+		t.Parallel()
 		v := target{A: &testMatcher{testUnmarshaler{n: 1}}}
 		if err := Unmarshal([]byte{0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
@@ -274,6 +290,7 @@ func TestUnmarshal_Matcher(t *testing.T) {
 }
 
 func TestUnmarshal_Options(t *testing.T) {
+	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
 	tests := map[string]struct {
 		data []byte
@@ -287,6 +304,7 @@ func TestUnmarshal_Options(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			target := reflect.New(reflect.TypeOf(tc.want))
 			if err := Unmarshal(tc.data, target.Interface(), tc.opts...); err != nil {
 				t.Fatalf("Unmarshal() error = %v", err)
@@ -297,6 +315,7 @@ func TestUnmarshal_Options(t *testing.T) {
 		})
 	}
 	t.Run("TagMismatch", func(t *testing.T) {
+		t.Parallel()
 		var i int
 		if err := Unmarshal([]byte{0x81, 0x01, 0x15}, &i, Implicit(ctx0)); !errors.As(err, new(*StructuralError)) {
 			t.Errorf("Unmarshal() error = %v, want StructuralError", err)
@@ -305,6 +324,7 @@ func TestUnmarshal_Options(t *testing.T) {
 }
 
 func TestUnmarshalDecode(t *testing.T) {
+	t.Parallel()
 	d := tlv.NewDecoder(bytes.NewReader([]byte{0x02, 0x01, 0x01, 0x02, 0x01, 0x02}))
 	for _, want := range []int{1, 2} {
 		var got int
@@ -322,7 +342,9 @@ func TestUnmarshalDecode(t *testing.T) {
 }
 
 func TestUnmarshalDecodeAll(t *testing.T) {
+	t.Parallel()
 	t.Run("TopLevel", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x02, 0x01, 0x03}))
 		var got []any
 		if err := UnmarshalDecodeAll(d, &got); err != nil {
@@ -333,6 +355,7 @@ func TestUnmarshalDecodeAll(t *testing.T) {
 		}
 	})
 	t.Run("ReadsEndOfContents", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x05, 0x00}))
 		if _, _, err := d.ReadHeader(); err != nil {
 			t.Fatalf("d.ReadHeader() error = %v", err)
@@ -352,6 +375,7 @@ func TestUnmarshalDecodeAll(t *testing.T) {
 }
 
 func TestUnmarshal_ErrorOffset(t *testing.T) {
+	t.Parallel()
 	// the second INTEGER is not minimally encoded
 	err := Unmarshal([]byte{0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x00, 0x01}, new([]int))
 	var se *SyntaxError
@@ -364,6 +388,7 @@ func TestUnmarshal_ErrorOffset(t *testing.T) {
 }
 
 func TestUnmarshal_ExtraData(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data   []byte
 		target any
@@ -374,6 +399,7 @@ func TestUnmarshal_ExtraData(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			err := Unmarshal(tc.data, tc.target)
 			if err == nil {
 				t.Fatalf("Unmarshal() error = nil, want error")
@@ -393,11 +419,13 @@ type matchedStruct struct{ A int }
 func (*matchedStruct) MatchBER(tag asn1.Tag) bool { return tag == asn1.ClassApplication|1 }
 
 func TestUnmarshal_MatcherBuiltIn(t *testing.T) {
+	t.Parallel()
 	type target struct {
 		M matchedStruct `asn1:"optional"`
 		B int
 	}
 	t.Run("Absent", func(t *testing.T) {
+		t.Parallel()
 		var v target
 		// a SEQUENCE matches the intrinsic tag of a struct, but not the Matcher
 		if err := Unmarshal([]byte{0x30, 0x08, 0x30, 0x03, 0x02, 0x01, 0x07, 0x02, 0x01, 0x15}, &v); err == nil {
@@ -411,6 +439,7 @@ func TestUnmarshal_MatcherBuiltIn(t *testing.T) {
 		}
 	})
 	t.Run("Present", func(t *testing.T) {
+		t.Parallel()
 		var v target
 		if err := Unmarshal([]byte{0x30, 0x08, 0x61, 0x03, 0x02, 0x01, 0x07, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
@@ -433,6 +462,7 @@ func (l *testList) UnmarshalBER(d *tlv.Decoder) error {
 }
 
 func TestUnmarshalDecodeAll_Unmarshaler(t *testing.T) {
+	t.Parallel()
 	var l testList
 	if err := Unmarshal([]byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00, 0x00}, &l); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -455,7 +485,9 @@ func (partialUnmarshaler) UnmarshalBER(d *tlv.Decoder) error {
 }
 
 func TestUnmarshalDecode_FinishesValue(t *testing.T) {
+	t.Parallel()
 	t.Run("PartialRead", func(t *testing.T) {
+		t.Parallel()
 		// the error is reported by the call that decodes the data value
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x04, 0x02, 0xAA, 0xBB}))
 		if err := UnmarshalDecode(d, new(partialUnmarshaler)); err == nil {
@@ -463,6 +495,7 @@ func TestUnmarshalDecode_FinishesValue(t *testing.T) {
 		}
 	})
 	t.Run("State", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x02, 0x01, 0x15, 0x05, 0x00}))
 		var i int
 		if err := UnmarshalDecode(d, &i); err != nil {
@@ -481,11 +514,13 @@ type valueMatcher struct{ testUnmarshaler }
 func (valueMatcher) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBoolean }
 
 func TestUnmarshal_MatcherValueReceiver(t *testing.T) {
+	t.Parallel()
 	type target struct {
 		A valueMatcher `asn1:"optional"`
 		B int
 	}
 	t.Run("Absent", func(t *testing.T) {
+		t.Parallel()
 		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
 		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
@@ -495,6 +530,7 @@ func TestUnmarshal_MatcherValueReceiver(t *testing.T) {
 		}
 	})
 	t.Run("Present", func(t *testing.T) {
+		t.Parallel()
 		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
 		if err := Unmarshal([]byte{0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
@@ -511,6 +547,7 @@ type bmpName string
 func (bmpName) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBMPString }
 
 func TestUnmarshal_MatcherSelectsType(t *testing.T) {
+	t.Parallel()
 	// The tag of the data value selects the decoding: BMPString, not UTF8String.
 	var got bmpName
 	if err := Unmarshal([]byte{0x1E, 0x02, 0x00, 0x41}, &got); err != nil {
@@ -522,6 +559,7 @@ func TestUnmarshal_MatcherSelectsType(t *testing.T) {
 }
 
 func TestUnmarshal_EmbeddedUnexported(t *testing.T) {
+	t.Parallel()
 	type base struct{ A int }
 	type outer struct {
 		base
@@ -542,6 +580,7 @@ func TestUnmarshal_EmbeddedUnexported(t *testing.T) {
 }
 
 func TestUnmarshalRead_AfterError(t *testing.T) {
+	t.Parallel()
 	// The reader returns the last bytes together with io.EOF. The first call
 	// fails before the decoder returns that error.
 	var i int
@@ -553,7 +592,7 @@ func TestUnmarshalRead_AfterError(t *testing.T) {
 	}
 }
 
-func TestUnmarshal_WrongLength(t *testing.T) {
+func TestUnmarshal_WrongLength(t *testing.T) { //nolint:paralleltest // Other tests that run at the same time change runtime.MemStats.TotalAlloc.
 	// Each data value has a length of 2^40 in its header and is truncated after
 	// one byte. Decoding must not allocate memory for the length in the header.
 	header := func(tag ...byte) []byte {
@@ -573,7 +612,7 @@ func TestUnmarshal_WrongLength(t *testing.T) {
 		"Date":      {header(0x1F, 0x1F), new(asn1.Date)},
 		"RawValue":  {header(0x04), new(RawValue)},
 	}
-	for name, tt := range tests {
+	for name, tt := range tests { //nolint:paralleltest // The subtests measure runtime.MemStats.TotalAlloc.
 		t.Run(name, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)

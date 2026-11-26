@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,11 +16,13 @@ import (
 )
 
 func TestBufferedReader(t *testing.T) {
+	t.Parallel()
 	limits := []int{-1, 0, 1, 10, 20, 64, 1024}
 	input := strings.Repeat("abc", 1024)
 
 	for _, limit := range limits {
 		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			t.Parallel()
 			r := new(bufferedReader)
 			r.Reset(strings.NewReader(input))
 			if err := iotest.TestReader(r, []byte(input)); err != nil {
@@ -30,10 +33,12 @@ func TestBufferedReader(t *testing.T) {
 }
 
 func TestBufferedReader_Limit(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("abc", 1024)
 
 	for _, limit := range []int{0, 1, 10, 20, 64, 1024} {
 		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			t.Parallel()
 			sr := strings.NewReader(input)
 			r := new(bufferedReader)
 			r.Reset(sr)
@@ -53,6 +58,7 @@ func TestBufferedReader_Limit(t *testing.T) {
 }
 
 func TestBufferedReader_LimitDirectRead(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("abc", 1024)
 	sr := strings.NewReader(input)
 	r := new(bufferedReader)
@@ -71,8 +77,10 @@ func TestBufferedReader_LimitDirectRead(t *testing.T) {
 }
 
 func TestBufferedReader_Discard(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("abc", 1024)
 	t.Run("Seeker", func(t *testing.T) {
+		t.Parallel()
 		sr := strings.NewReader(input)
 		r := new(bufferedReader)
 		r.Reset(sr)
@@ -85,6 +93,7 @@ func TestBufferedReader_Discard(t *testing.T) {
 		}
 	})
 	t.Run("DiscardMore", func(t *testing.T) {
+		t.Parallel()
 		sr := strings.NewReader(input)
 		r := new(bufferedReader)
 		r.Reset(sr)
@@ -99,6 +108,7 @@ func TestBufferedReader_Discard(t *testing.T) {
 }
 
 func TestBufferedWriter(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("abc", 1024)
 
 	var buf bytes.Buffer
@@ -119,6 +129,7 @@ func TestBufferedWriter(t *testing.T) {
 }
 
 func TestBufferedWriter_Flushable(t *testing.T) {
+	t.Parallel()
 	input := strings.Repeat("abc", 1024)
 
 	var buf bytes.Buffer
@@ -165,6 +176,7 @@ func (r byteReader) ReadByte() (byte, error)    { return r.r.ReadByte() }
 type readerOnly struct{ io.Reader }
 
 func TestValueReader_Discard(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC, 0x02, 0x01, 0x15}
 	readers := map[string]func([]byte) io.Reader{
 		"Seeker":     func(b []byte) io.Reader { return bytes.NewReader(b) },
@@ -180,6 +192,7 @@ func TestValueReader_Discard(t *testing.T) {
 	}
 	for name, newReader := range readers {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(newReader(data))
 			_, v, err := d.ReadHeader()
 			if err != nil {
@@ -200,6 +213,7 @@ func TestValueReader_Discard(t *testing.T) {
 			}
 		})
 		t.Run(name+"Truncated", func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(newReader(data[:3]))
 			_, v, err := d.ReadHeader()
 			if err != nil {
@@ -212,9 +226,9 @@ func TestValueReader_Discard(t *testing.T) {
 	}
 }
 
-func TestValueReader_DiscardAllocs(t *testing.T) {
+func TestValueReader_DiscardAllocs(t *testing.T) { //nolint:paralleltest // testing.AllocsPerRun panics in a parallel test.
 	data := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC}
-	for name, r := range map[string]interface {
+	for name, r := range map[string]interface { //nolint:paralleltest // testing.AllocsPerRun panics in a parallel test.
 		io.Reader
 		io.ByteReader
 	}{
@@ -255,6 +269,7 @@ func (s *countingSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestBufferedReader_DiscardSeeks(t *testing.T) {
+	t.Parallel()
 	const size = 10_000
 	data := append([]byte{0x04, 0x82, size >> 8, size & 0xFF}, make([]byte, size)...)
 	data = append(data, 0x02, 0x01, 0x15)
@@ -282,7 +297,7 @@ func TestBufferedReader_DiscardSeeks(t *testing.T) {
 	}
 }
 
-func TestBufferedReader_ReadByteAllocs(t *testing.T) {
+func TestBufferedReader_ReadByteAllocs(t *testing.T) { //nolint:paralleltest // testing.AllocsPerRun panics in a parallel test.
 	data := []byte{0x02, 0x01, 0x05}
 	br := bytes.NewReader(data)
 	var r io.Reader = readerOnly{br}
@@ -316,6 +331,7 @@ func (r *unsupportedReader) Seek(int64, int) (int64, error) {
 }
 
 func TestValueReader_DiscardUnsupported(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC, 0x02, 0x01, 0x15}
 	r := &unsupportedReader{Reader: bytes.NewReader(data)}
 	d := NewDecoder(r)
@@ -339,11 +355,13 @@ func TestValueReader_DiscardUnsupported(t *testing.T) {
 }
 
 func TestBufferedReader_DiscardReads(t *testing.T) {
+	t.Parallel()
 	const size = 10_000
 	header := []byte{0x04, 0x82, size >> 8, size & 0xFF}
 
 	t.Run("Complete", func(t *testing.T) {
-		data := append(append(header, make([]byte, size)...), 0x02, 0x01, 0x15)
+		t.Parallel()
+		data := slices.Concat(header, make([]byte, size), []byte{0x02, 0x01, 0x15})
 		d := NewDecoder(readerOnly{bytes.NewReader(data)})
 		_, v, err := d.ReadHeader()
 		if err != nil {
@@ -361,7 +379,8 @@ func TestBufferedReader_DiscardReads(t *testing.T) {
 		}
 	})
 	t.Run("Truncated", func(t *testing.T) {
-		data := append(header, make([]byte, size-1)...)
+		t.Parallel()
+		data := slices.Concat(header, make([]byte, size-1))
 		d := NewDecoder(readerOnly{bytes.NewReader(data)})
 		_, v, err := d.ReadHeader()
 		if err != nil {
@@ -395,6 +414,7 @@ type partialByteDiscarder struct{ partialDiscarder }
 func (p partialByteDiscarder) ReadByte() (byte, error) { return p.r.ReadByte() }
 
 func TestValueReader_DiscardPartialError(t *testing.T) {
+	t.Parallel()
 	const size = 10_000
 	data := append([]byte{0x04, 0x82, size >> 8, size & 0xFF}, make([]byte, size)...)
 	data = append(data, 0x02, 0x01, 0x15)
@@ -403,6 +423,7 @@ func TestValueReader_DiscardPartialError(t *testing.T) {
 		"Buffered":   func(r *bytes.Reader) io.Reader { return partialDiscarder{r} },
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(newReader(bytes.NewReader(data)))
 			_, v, err := d.ReadHeader()
 			if err != nil {
@@ -417,6 +438,7 @@ func TestValueReader_DiscardPartialError(t *testing.T) {
 }
 
 func TestBufferedReader_DiscardSeeksTruncated(t *testing.T) {
+	t.Parallel()
 	const size = 10_000
 	data := append([]byte{0x04, 0x82, size >> 8, size & 0xFF}, make([]byte, size-10)...)
 	s := &countingSeeker{Reader: bytes.NewReader(data)}
@@ -451,6 +473,7 @@ func (s failingSeeker) Seek(offset int64, whence int) (int64, error) {
 }
 
 func TestValueReader_DiscardSeekError(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC}
 	d := NewDecoder(failingSeeker{bytes.NewReader(data)})
 	_, v, err := d.ReadHeader()

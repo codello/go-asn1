@@ -23,6 +23,7 @@ type recursiveTree struct {
 }
 
 func TestCodec_RecursiveTypes(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		val  any
 		data []byte
@@ -38,6 +39,7 @@ func TestCodec_RecursiveTypes(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Marshal(tt.val)
 			if err != nil || !bytes.Equal(got, tt.data) {
 				t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.data)
@@ -54,6 +56,7 @@ func TestCodec_RecursiveTypes(t *testing.T) {
 }
 
 func TestCodec_Pointers(t *testing.T) {
+	t.Parallel()
 	type pointers struct {
 		A **int
 		B []*int
@@ -76,6 +79,7 @@ func TestCodec_Pointers(t *testing.T) {
 }
 
 func TestCodec_NilPointer(t *testing.T) {
+	t.Parallel()
 	_, err := Marshal(struct{ A *int }{})
 	if _, ok := errors.AsType[*EncodeError](err); !ok {
 		t.Errorf("Marshal() with nil pointer error = %v, want EncodeError", err)
@@ -83,6 +87,7 @@ func TestCodec_NilPointer(t *testing.T) {
 }
 
 func TestCodec_OptionalPointerNotMatched(t *testing.T) {
+	t.Parallel()
 	// The INTEGER does not match A, so A stays nil.
 	var v struct {
 		A *string `asn1:"optional"`
@@ -97,19 +102,23 @@ func TestCodec_OptionalPointerNotMatched(t *testing.T) {
 }
 
 func TestCodec_Interface(t *testing.T) {
+	t.Parallel()
 	t.Run("Marshal", func(t *testing.T) {
+		t.Parallel()
 		got, err := Marshal(struct{ A any }{5})
 		if want := []byte{0x30, 0x03, 0x02, 0x01, 0x05}; err != nil || !bytes.Equal(got, want) {
 			t.Errorf("Marshal() = (% X, %v), want (% X, nil)", got, err, want)
 		}
 	})
 	t.Run("MarshalNil", func(t *testing.T) {
+		t.Parallel()
 		_, err := Marshal(struct{ A any }{})
 		if _, ok := errors.AsType[*EncodeError](err); !ok {
 			t.Errorf("Marshal() with nil interface error = %v, want EncodeError", err)
 		}
 	})
 	t.Run("UnmarshalPointer", func(t *testing.T) {
+		t.Parallel()
 		// The interface holds a pointer, so the value is decoded into its target.
 		var i int
 		v := struct{ A any }{&i}
@@ -118,6 +127,7 @@ func TestCodec_Interface(t *testing.T) {
 		}
 	})
 	t.Run("UnmarshalNonPointer", func(t *testing.T) {
+		t.Parallel()
 		v := struct{ A any }{5}
 		err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &v)
 		if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
@@ -127,6 +137,7 @@ func TestCodec_Interface(t *testing.T) {
 }
 
 func TestCodec_SelfReference(t *testing.T) {
+	t.Parallel()
 	var v any
 	v = &v
 	_, err := Marshal(v)
@@ -139,6 +150,7 @@ func TestCodec_SelfReference(t *testing.T) {
 }
 
 func TestCodec_OmitZeroPointer(t *testing.T) {
+	t.Parallel()
 	type omit struct {
 		A *int       `asn1:"omitzero"`
 		B *time.Time `asn1:"omitzero"`
@@ -159,6 +171,7 @@ func TestCodec_OmitZeroPointer(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Marshal(tt.val)
 			if err != nil || !bytes.Equal(got, tt.want) {
 				t.Errorf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.want)

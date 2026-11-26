@@ -34,7 +34,7 @@ func (w *testErrorWriter) WriteByte(c byte) error {
 	}
 	err := w.wr.WriteByte(c)
 	if err != nil {
-		w.n -= 1
+		w.n--
 	}
 	return err
 }
@@ -64,6 +64,7 @@ func (e transientError) Error() string {
 }
 
 func TestEncoder_WriteHeader(t *testing.T) {
+	t.Parallel()
 	anyError := errors.New("any error")
 
 	tests := map[string]struct {
@@ -105,6 +106,7 @@ func TestEncoder_WriteHeader(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got := bytes.Buffer{}
 			got.Grow(len(tc.want))
 			wr := &testErrorWriter{wr: &got}
@@ -145,8 +147,7 @@ func TestEncoder_WriteHeader(t *testing.T) {
 					panic(fmt.Sprintf("invalid input type %T", h))
 				}
 
-				var tErr transientError
-				if errors.As(err, &tErr) {
+				if _, ok := errors.AsType[transientError](err); ok {
 					// retry after transient error
 					err = nil
 					i--
@@ -167,6 +168,7 @@ func TestEncoder_WriteHeader(t *testing.T) {
 }
 
 func TestValueWriter_EncoderState(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		headers []Header // the last header is the primitive value
 		depth   int      // stack depth of the primitive value
@@ -179,6 +181,7 @@ func TestValueWriter_EncoderState(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			e := NewEncoder(io.Discard)
 			var val *ValueWriter
 			var err error
@@ -206,6 +209,7 @@ func TestValueWriter_EncoderState(t *testing.T) {
 }
 
 func TestValueWriter_NotWrittenCompletely(t *testing.T) {
+	t.Parallel()
 	e := NewEncoder(io.Discard)
 	val, err := e.WriteHeader(Header{asn1.TagOctetString, false, 2})
 	if err != nil {
@@ -220,6 +224,7 @@ func TestValueWriter_NotWrittenCompletely(t *testing.T) {
 }
 
 func TestValueWriter_WriteTooLong(t *testing.T) {
+	t.Parallel()
 	var got bytes.Buffer
 	e := NewEncoder(&got)
 	w, err := e.WriteHeader(Header{asn1.TagOctetString, false, 2})
@@ -238,6 +243,7 @@ func TestValueWriter_WriteTooLong(t *testing.T) {
 }
 
 func TestEncoder_Flush(t *testing.T) {
+	t.Parallel()
 	var got bytes.Buffer
 	wr := &testErrorWriter{wr: &got, err: transientError(0)}
 	// io.MultiWriter hides io.ByteWriter so that the Encoder uses its buffer.
@@ -259,6 +265,7 @@ func TestEncoder_Flush(t *testing.T) {
 }
 
 func TestEncoder_StackIndexCount(t *testing.T) {
+	t.Parallel()
 	e := NewEncoder(io.Discard)
 	headers := []Header{
 		{asn1.TagSequence, true, LengthIndefinite},
@@ -290,6 +297,7 @@ func TestEncoder_StackIndexCount(t *testing.T) {
 }
 
 func TestValueWriter_Header(t *testing.T) {
+	t.Parallel()
 	e := NewEncoder(io.Discard)
 	headers := []Header{
 		{asn1.TagSequence, true, 4},
@@ -320,12 +328,14 @@ func TestValueWriter_Header(t *testing.T) {
 }
 
 func TestEncoder_ExpectHeader(t *testing.T) {
+	t.Parallel()
 	expect := func(e *Encoder, h Header) {
 		tlvinternal.ExpectHeader(e, h.Tag, h.Constructed, h.Length)
 	}
 	want := Header{asn1.TagSequence, true, 3}
 
 	t.Run("Match", func(t *testing.T) {
+		t.Parallel()
 		e := NewEncoder(io.Discard)
 		expect(e, want)
 		if _, err := e.WriteHeader(want); err != nil {
@@ -344,6 +354,7 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 		"EndOfContents": {},
 	} {
 		t.Run("Mismatch"+name, func(t *testing.T) {
+			t.Parallel()
 			var got bytes.Buffer
 			e := NewEncoder(&got)
 			expect(e, want)
@@ -360,6 +371,7 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 	}
 
 	t.Run("Removed", func(t *testing.T) {
+		t.Parallel()
 		e := NewEncoder(io.Discard)
 		expect(e, want)
 		expect(e, Header{})
@@ -369,6 +381,7 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 	})
 
 	t.Run("Reset", func(t *testing.T) {
+		t.Parallel()
 		e := NewEncoder(io.Discard)
 		expect(e, want)
 		e.Reset(io.Discard)
@@ -378,6 +391,7 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 	})
 
 	t.Run("TransientError", func(t *testing.T) {
+		t.Parallel()
 		var got bytes.Buffer
 		e := NewEncoder(&testErrorWriter{wr: &got, err: transientError(0)})
 		expect(e, want)
@@ -399,6 +413,7 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 }
 
 func TestEncoder_RetryOtherHeader(t *testing.T) {
+	t.Parallel()
 	var got bytes.Buffer
 	e := NewEncoder(&testErrorWriter{wr: &got, n: 1, err: transientError(0)})
 	want := Header{asn1.TagSequence, true, 3}
@@ -428,7 +443,9 @@ func TestEncoder_RetryOtherHeader(t *testing.T) {
 }
 
 func TestEncoder_WriteRawValue(t *testing.T) {
+	t.Parallel()
 	t.Run("Valid", func(t *testing.T) {
+		t.Parallel()
 		for name, b := range map[string][]byte{
 			"Primitive":         {0x02, 0x01, 0x05},
 			"NonMinimalLength":  {0x04, 0x81, 0x02, 0xAB, 0xCD},
@@ -439,6 +456,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 			"PrimitiveContents": {0x04, 0x02, 0x00, 0x00},
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				var got bytes.Buffer
 				e := NewEncoder(&got)
 				if err := e.WriteRawValue(b); err != nil {
@@ -455,6 +473,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	})
 
 	t.Run("Invalid", func(t *testing.T) {
+		t.Parallel()
 		for name, b := range map[string][]byte{
 			"Empty":            {},
 			"EndOfContents":    {0x00, 0x00},
@@ -468,6 +487,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 			"ConstructedEmpty": {0x30, 0x01, 0x00},
 		} {
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				var got bytes.Buffer
 				e := NewEncoder(&got)
 				err := e.WriteRawValue(b)
@@ -482,6 +502,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	})
 
 	t.Run("InParent", func(t *testing.T) {
+		t.Parallel()
 		var got bytes.Buffer
 		e := NewEncoder(&got)
 		raw := []byte{0x04, 0x81, 0x01, 0xAB}
@@ -503,6 +524,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	})
 
 	t.Run("ExceedsParent", func(t *testing.T) {
+		t.Parallel()
 		e := NewEncoder(io.Discard)
 		if _, err := e.WriteHeader(Header{asn1.TagSequence, true, 3}); err != nil {
 			t.Fatal(err)
@@ -513,6 +535,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	})
 
 	t.Run("ExpectHeader", func(t *testing.T) {
+		t.Parallel()
 		e := NewEncoder(io.Discard)
 		tlvinternal.ExpectHeader(e, asn1.TagInteger, false, 2)
 		if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
@@ -524,6 +547,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	})
 
 	t.Run("TransientError", func(t *testing.T) {
+		t.Parallel()
 		var got bytes.Buffer
 		e := NewEncoder(&testErrorWriter{wr: &got, n: 2, err: transientError(0)})
 		raw := []byte{0x30, 0x03, 0x02, 0x01, 0x05}
@@ -544,6 +568,7 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 }
 
 func TestValidateRawValue_Errors(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		b    []byte
 		want string
@@ -556,6 +581,7 @@ func TestValidateRawValue_Errors(t *testing.T) {
 		"ChildExceeds":       {[]byte{0x30, 0x02, 0x02, 0x01, 0x05}, "data value exceeds parent"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := validateRawValue(tc.b)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("validateRawValue(%# x) error = %v, want %q", tc.b, err, tc.want)
@@ -565,6 +591,7 @@ func TestValidateRawValue_Errors(t *testing.T) {
 }
 
 func TestEncoder_ResetAfterWriteError(t *testing.T) {
+	t.Parallel()
 	e := NewEncoder(&testErrorWriter{wr: new(bytes.Buffer), n: 1, err: transientError(0)})
 	if _, err := e.WriteHeader(Header{asn1.TagSequence, true, 3}); err == nil {
 		t.Fatalf("e.WriteHeader() returned no error")
@@ -579,7 +606,7 @@ func TestEncoder_ResetAfterWriteError(t *testing.T) {
 	}
 }
 
-func TestEncoder_LongTagAllocs(t *testing.T) {
+func TestEncoder_LongTagAllocs(t *testing.T) { //nolint:paralleltest // testing.AllocsPerRun panics in a parallel test.
 	h := Header{Tag: asn1.ClassApplication | 128, Length: 0}
 	e := NewEncoder(io.Discard)
 	allocs := testing.AllocsPerRun(100, func() {

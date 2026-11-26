@@ -59,8 +59,9 @@ func (r *testDataReader) Read(p []byte) (n int, err error) {
 //   - The expected offset is the expected [Decoder.InputOffset] after the output
 //     sequence has been processed.
 func TestDecoder_ReadHeader(t *testing.T) {
+	t.Parallel()
 	// noError can be used in the input array to assert the error of the previous operation
-	var noError error = nil
+	var noError error
 	// otherError can be used in the want array to match any non-nil, non-EOF, non-syntax error
 	var otherError = errors.New("any error")
 	// errTransient simulates a transient error
@@ -148,6 +149,7 @@ func TestDecoder_ReadHeader(t *testing.T) {
 		}
 
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(&testDataReader{tc.input})
 			var val *ValueReader
 			var err error
@@ -170,13 +172,12 @@ func TestDecoder_ReadHeader(t *testing.T) {
 						t.Fatalf("%s(): got %q, wanted %q", op, got, want)
 					}
 					var ok bool
-					var sErr *SyntaxError
 					if err == io.EOF {
 						ok = want == io.EOF
 					} else if errors.Is(err, want) {
 						ok = true
-					} else if errors.As(err, &sErr) {
-						ok = errors.As(want, &sErr)
+					} else if _, isSyntax := errors.AsType[*SyntaxError](err); isSyntax {
+						_, ok = errors.AsType[*SyntaxError](want)
 					} else {
 						ok = want == otherError
 					}
@@ -226,6 +227,7 @@ func TestDecoder_ReadHeader(t *testing.T) {
 }
 
 func TestDecoder_PeekHeader(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x30, 0x07, 0x30, 0x80, 0x02, 0x01, 0x15, 0x00, 0x00}
 	d := NewDecoder(bytes.NewReader(data))
 	for i := 3; i >= 0; i-- {
@@ -249,6 +251,7 @@ func TestDecoder_PeekHeader(t *testing.T) {
 }
 
 func TestDecoder_PeekHeaderLastEmptyChild(t *testing.T) {
+	t.Parallel()
 	// The header of the last child fills its parent exactly.
 	for name, data := range map[string][]byte{
 		"Primitive":   {0x30, 0x02, 0x05, 0x00},
@@ -256,6 +259,7 @@ func TestDecoder_PeekHeaderLastEmptyChild(t *testing.T) {
 		"LongForm":    {0x30, 0x03, 0x04, 0x81, 0x00},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(data))
 			if _, _, err := d.ReadHeader(); err != nil {
 				t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
@@ -275,6 +279,7 @@ func TestDecoder_PeekHeaderLastEmptyChild(t *testing.T) {
 }
 
 func TestDecoder_Skip(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		input  []byte
 		read   int
@@ -296,6 +301,7 @@ func TestDecoder_Skip(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tc.input))
 			for range tc.read {
 				_, _, err := d.ReadHeader()
@@ -315,6 +321,7 @@ func TestDecoder_Skip(t *testing.T) {
 }
 
 func TestDecoder_Stack(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		input  []byte
 		want   Header
@@ -334,6 +341,7 @@ func TestDecoder_Stack(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tc.input))
 			var err error
 			var val *ValueReader
@@ -357,6 +365,7 @@ func TestDecoder_Stack(t *testing.T) {
 }
 
 func TestValueReader_ReadOrDiscard(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		input   []byte
 		consume func(*ValueReader) error
@@ -394,6 +403,7 @@ func TestValueReader_ReadOrDiscard(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tc.input))
 			_, val, err := d.ReadHeader()
 			if err != nil {
@@ -420,6 +430,7 @@ func TestValueReader_ReadOrDiscard(t *testing.T) {
 }
 
 func TestValueReader_DecoderState(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		input  []byte
 		depth  int   // stack depth of the primitive value
@@ -432,6 +443,7 @@ func TestValueReader_DecoderState(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tc.input))
 			var val *ValueReader
 			var err error
@@ -460,6 +472,7 @@ func TestValueReader_DecoderState(t *testing.T) {
 }
 
 func TestDecoder_ReadRawValue(t *testing.T) {
+	t.Parallel()
 	// next is a value after the value under test.
 	next := []byte{0x02, 0x01, 0x15}
 	tests := map[string][]byte{
@@ -501,6 +514,7 @@ func TestDecoder_ReadRawValue(t *testing.T) {
 	for name, data := range tests {
 		for cName, consume := range consumers {
 			t.Run(name+"/"+cName, func(t *testing.T) {
+				t.Parallel()
 				d := NewDecoder(bytes.NewReader(append(bytes.Clone(data), next...)))
 				_, r, err := d.ReadRawValue()
 				if err != nil {
@@ -526,6 +540,7 @@ func TestDecoder_ReadRawValue(t *testing.T) {
 }
 
 func TestDecoder_ReadRawValue_Nested(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x30, 0x80, 0x02, 0x01, 0x15, 0x04, 0x01, 0xAA, 0x00, 0x00}
 	d := NewDecoder(bytes.NewReader(data))
 	if _, _, err := d.ReadHeader(); err != nil {
@@ -552,6 +567,7 @@ func TestDecoder_ReadRawValue_Nested(t *testing.T) {
 }
 
 func TestDecoder_ReadRawValue_NotReadCompletely(t *testing.T) {
+	t.Parallel()
 	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}))
 	_, r, err := d.ReadRawValue()
 	if err != nil {
@@ -566,6 +582,7 @@ func TestDecoder_ReadRawValue_NotReadCompletely(t *testing.T) {
 }
 
 func TestDecoder_ReadRawValue_InvalidStructure(t *testing.T) {
+	t.Parallel()
 	// the nested value exceeds its parent
 	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x04, 0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE}))
 	_, r, err := d.ReadRawValue()
@@ -578,24 +595,23 @@ func TestDecoder_ReadRawValue_InvalidStructure(t *testing.T) {
 }
 
 func TestDecoder_ReadRawValue_TransientError(t *testing.T) {
+	t.Parallel()
 	errTransient := errors.New("transient error")
 	want := []byte{0x30, 0x80, 0x04, 0x82, 0x00, 0x01, 0xAA, 0x00, 0x00}
 	d := NewDecoder(&testDataReader{[]any{0x30, errTransient, 0x80, 0x04, 0x82, 0x00, errTransient, 0x01, 0xAA, 0x00, errTransient, 0x00}})
-	_, r, err := d.ReadRawValue()
-	if !errors.Is(err, errTransient) {
+	if _, _, err := d.ReadRawValue(); !errors.Is(err, errTransient) {
 		t.Fatalf("d.ReadRawValue() error = %v, want %v", err, errTransient)
 	}
-	if _, r, err = d.ReadRawValue(); err != nil {
+	_, r, err := d.ReadRawValue()
+	if err != nil {
 		t.Fatalf("d.ReadRawValue() returned an unexpected error: %q", err)
 	}
 	var got []byte
-	for {
-		b, err := r.ReadByte()
-		if err == io.EOF {
-			break
-		} else if errors.Is(err, errTransient) {
+	for b, err := r.ReadByte(); err != io.EOF; b, err = r.ReadByte() {
+		switch {
+		case errors.Is(err, errTransient):
 			continue
-		} else if err != nil {
+		case err != nil:
 			t.Fatalf("r.ReadByte() returned an unexpected error: %q", err)
 		}
 		got = append(got, b)
@@ -606,6 +622,7 @@ func TestDecoder_ReadRawValue_TransientError(t *testing.T) {
 }
 
 func TestRawReader_Progress(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data       []byte
 		indefinite bool
@@ -618,6 +635,7 @@ func TestRawReader_Progress(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			// a value after the value under test
 			d := NewDecoder(bytes.NewReader(append(bytes.Clone(tc.data), 0x02, 0x01, 0x15)))
 			_, r, err := d.ReadRawValue()
@@ -646,6 +664,7 @@ func TestRawReader_Progress(t *testing.T) {
 }
 
 func TestValueReader_Discard_UnexpectedEOF(t *testing.T) {
+	t.Parallel()
 	data := []byte{0x04, 0x03, 0xAA}
 	readers := map[string]func() io.Reader{
 		"ByteReader": func() io.Reader { return bytes.NewReader(data) },
@@ -654,6 +673,7 @@ func TestValueReader_Discard_UnexpectedEOF(t *testing.T) {
 	for name, newReader := range readers {
 		for _, n := range []int{2, 3, 5} {
 			t.Run(fmt.Sprintf("%s/%d", name, n), func(t *testing.T) {
+				t.Parallel()
 				_, val, err := NewDecoder(newReader()).ReadHeader()
 				if err != nil {
 					t.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
@@ -667,6 +687,7 @@ func TestValueReader_Discard_UnexpectedEOF(t *testing.T) {
 }
 
 func TestDecoder_StackIndexCount(t *testing.T) {
+	t.Parallel()
 	// SEQUENCE { INTEGER, SEQUENCE {}, INTEGER }, INTEGER
 	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x30, 0x00, 0x02, 0x01, 0x02, 0x00, 0x00, 0x02, 0x01, 0x03}))
 	// want holds the counts of all stack levels after each ReadHeader call.
@@ -696,6 +717,7 @@ func TestDecoder_StackIndexCount(t *testing.T) {
 }
 
 func TestValueReader_Header(t *testing.T) {
+	t.Parallel()
 	// a primitive value within a constructed value, followed by a primitive top-level value
 	d := NewDecoder(bytes.NewReader([]byte{0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}))
 	for i := range 4 {
@@ -719,6 +741,7 @@ func TestValueReader_Header(t *testing.T) {
 }
 
 func TestDecoder_UnexpectedEOF(t *testing.T) {
+	t.Parallel()
 	// If the input ends early, the error is io.ErrUnexpectedEOF and not a
 	// SyntaxError: the missing data might have been valid.
 	tests := map[string][]byte{
@@ -732,6 +755,7 @@ func TestDecoder_UnexpectedEOF(t *testing.T) {
 	}
 	for name, data := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(data))
 			var err error
 			for err == nil {
@@ -748,6 +772,7 @@ func TestDecoder_UnexpectedEOF(t *testing.T) {
 }
 
 func TestDecoder_ResetClearsReadError(t *testing.T) {
+	t.Parallel()
 	// The reader returns the last bytes together with io.EOF. The decoder
 	// buffers both, but its user stops before the error is returned.
 	d := NewDecoder(iotest.DataErrReader(bytes.NewReader([]byte{0x04, 0x02, 0x00, 0x05})))
@@ -764,7 +789,7 @@ func TestDecoder_ResetClearsReadError(t *testing.T) {
 	}
 }
 
-func TestDecoder_LongTagAllocs(t *testing.T) {
+func TestDecoder_LongTagAllocs(t *testing.T) { //nolint:paralleltest // testing.AllocsPerRun panics in a parallel test.
 	data := []byte{0x1F, 0x81, 0x00, 0x00} // [UNIVERSAL 128], empty
 	br := bytes.NewReader(data)
 	d := NewDecoder(br)
@@ -781,6 +806,7 @@ func TestDecoder_LongTagAllocs(t *testing.T) {
 }
 
 func TestValueReader_AppendTo(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		dst     []byte
@@ -798,6 +824,7 @@ func TestValueReader_AppendTo(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tt.data))
 			_, v, err := d.ReadHeader()
 			if err != nil {
@@ -815,6 +842,7 @@ func TestValueReader_AppendTo(t *testing.T) {
 }
 
 func TestRawReader_AppendTo(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		dst     []byte
@@ -833,6 +861,7 @@ func TestRawReader_AppendTo(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := NewDecoder(bytes.NewReader(tt.data))
 			_, r, err := d.ReadRawValue()
 			if err != nil {

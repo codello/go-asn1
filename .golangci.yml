@@ -1,0 +1,199 @@
+# Policy: enable all linters. Disable only the linters that contradict:
+#   [EG]  Effective Go             https://go.dev/doc/effective_go
+#   [CRC] Go Code Review Comments  https://go.dev/wiki/CodeReviewComments
+#   [GSG] Google Go Style Guide    https://google.github.io/styleguide/go/guide
+#     (and its Decisions page,     https://google.github.io/styleguide/go/decisions)
+#
+# Each disabled linter names the section that it contradicts.
+
+version: "2"
+
+linters:
+  default: all
+  disable:
+    # [EG] "Errors" and [CRC] "Error Strings" use errors.New and fmt.Errorf to
+    # make errors. err113 requires package-level sentinel errors for all
+    # errors.
+    - err113
+
+    # [EG] "Allocation with new": the zero value of a type is useful, so
+    # idiomatic Go omits fields that have their zero value. exhaustruct requires
+    # all fields.
+    - exhaustruct_v5
+    - exhaustruct
+
+    # Deprecated. depguard controls the dependencies.
+    - gomodguard
+
+    # [EG] "The init function" uses init for setup that declarations cannot
+    # express. gochecknoinits forbids init.
+    - gochecknoinits
+
+    # [CRC] "Line Length" and [GSG Decisions] "Line length": Go has no fixed
+    # line length limit.
+    - lll
+
+    # [EG] "Formatting" and [CRC] "Gofmt": gofmt sets the layout. The examples
+    # in [EG] fail the blank-line rules of nlreturn and wsl.
+    - nlreturn
+    - wsl_v5
+    - wsl
+
+    # [EG] "If" uses `if err := f(); err != nil { ... }`. noinlineerr forbids
+    # this form.
+    - noinlineerr
+
+    # [EG] "Named result parameters" and [CRC] "Named Result Parameters" allow
+    # named results. nonamedreturns forbids them.
+    - nonamedreturns
+
+    # [CRC] "Variable Names" and [GSG Decisions] "Variable names": short names
+    # are preferred in small scopes. varnamelen forbids short names.
+    - varnamelen
+
+    # The standard library and [GSG] use tests in the same package and in a
+    # separate _test package. testpackage forbids tests in the same package.
+    - testpackage
+
+    # The standard library writes repeated strings with a fixed meaning as
+    # literals, for example the operation names in os.PathError ("read",
+    # "write"). goconst requires a constant, which adds no information.
+    - goconst
+
+    # This package switches over sets of values that are not closed, for
+    # example tags and reflect.Kind. Code after the switch handles the other
+    # values.
+    - exhaustive
+
+    # [EG] "Interface conversions and type assertions" uses type assertions
+    # without a check. This package uses them only where an invariant makes
+    # sure of the type, for example values from a sync.Pool. If the invariant
+    # is broken, a panic is correct.
+    - forcetypeassert
+
+    # The order of struct fields is the order of the SEQUENCE components.
+    # embeddedstructfieldcheck requires embedded fields first.
+    - embeddedstructfieldcheck
+
+    # [GSG Best Practices] "Global state" permits global state that does not
+    # change the behavior for clients. This package uses it only for logically
+    # constant values and for caches and pools, as encoding/json does.
+    - gochecknoglobals
+
+    # This package supports time.Local on purpose: it is the local time of
+    # ASN.1. gosmopolitan is for code that must not depend on the locale.
+    - gosmopolitan
+
+    # Cyclomatic complexity counts each case of a switch. Parsers that follow a
+    # specification have many simple cases and are easy to read.
+    - cyclop
+    - gocyclo
+
+    # A codec function contains the marshal and unmarshal functions of one
+    # type. gocognit adds their complexity, so the result does not show how
+    # easy the code is to read.
+    - gocognit
+
+    # [CRC] and [GSG] have no fixed limit for the length of a function (see
+    # lll).
+    - funlen
+
+    # The package wraps errors where it adds information: tlv wraps I/O errors
+    # in its own error type, and ber returns tlv errors and the errors of
+    # custom types unchanged. io.EOF must not be wrapped. wrapcheck requires
+    # wrapping at each package boundary.
+    - wrapcheck
+
+    # The numbers come from the encoding rules: bit masks, bits per byte, and
+    # the special values of Rec. ITU-T X.690. A name does not make them
+    # clearer.
+    - mnd
+
+  settings:
+    # The module has no dependencies other than the standard library. Tools
+    # in go.mod are not imported, so they are permitted.
+    depguard:
+      rules:
+        main:
+          list-mode: strict
+          allow:
+            - $gostd
+            - codello.dev/asn1
+
+    # The io.Reader contract requires io.EOF without wrapping: "callers will
+    # test for EOF using ==". The readers of this package follow it.
+    errorlint:
+      comparison: false
+
+    # Methods are ordered by topic, as in bufio.Reader. Only the position of
+    # constructors is checked.
+    funcorder:
+      struct-method: false
+
+    # The encoders pack integers into bytes and truncate them on purpose.
+    gosec:
+      excludes:
+        - G115
+
+    # Generic functions return their type parameter. DataValue is the result
+    # type of the Marshaler interface.
+    ireturn:
+      allow:
+        - anon
+        - error
+        - empty
+        - stdlib
+        - generic
+        - codello.dev/asn1/ber.DataValue
+
+    # Each nolint directive must name the linter and give a reason. nolintlint
+    # reports unused directives.
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    # The default checks, without QF1001: a condition can be easier to read
+    # without De Morgan's law, for example a rule from a specification.
+    staticcheck:
+      checks:
+        - all # default
+        - -ST1000 # default
+        - -ST1003 # default
+        - -ST1016 # default
+        - -ST1020 # default
+        - -ST1021 # default
+        - -ST1022 # default
+        - -QF1001 # Conditions matching the ASN.1 specs do not always follow this rule
+
+  exclusions:
+    rules:
+      # Tests have fewer rules:
+      #   - Table-driven tests ([GSG Best Practices] "Test tables") are long and
+      #     repetitive by design: dupl, nestif, maintidx.
+      #   - Tests are not an attack surface: gosec.
+      #   - The performance of tests is not important: prealloc, perfsprint.
+      - path: _test\.go
+        linters:
+          - dupl
+          - gosec
+          - maintidx
+          - nestif
+          - perfsprint
+          - prealloc
+
+      # The example shows that an unexported field is permitted after
+      # Extensible. A nolint directive would appear in the documentation.
+      - path: example_test\.go
+        text: "field private is unused"
+        linters:
+          - unused
+
+      # The notation of a tag is its class and its number, also for number 0.
+      - text: 'SA4016: .*Class\w* \| 0 always equals'
+        linters:
+          - staticcheck
+
+formatters:
+  # [CRC] "Imports": goimports sorts and groups the imports.
+  enable:
+    - goimports

@@ -70,11 +70,12 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 		n, err = w.e.wr.Write(p[:write])
 	}
 	w.n -= n
-	if err != nil {
+	switch {
+	case err != nil:
 		err = &ioError{"write", err}
-	} else if n < write {
+	case n < write:
 		err = &ioError{"write", io.ErrShortWrite}
-	} else if write < len(p) {
+	case write < len(p):
 		err = errWriteTooLong
 	}
 	if n > 0 && w.n == 0 {
@@ -147,7 +148,7 @@ func NewEncoder(w io.Writer) *Encoder {
 // Reset reuses the internal buffer of e which may save some allocations
 // compared to [NewEncoder].
 func (e *Encoder) Reset(w io.Writer) {
-	e.state.reset()
+	e.reset()
 
 	if bw, ok := w.(interface {
 		io.Writer
@@ -212,9 +213,9 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	}
 
 	if h.Tag == TagEndOfContents {
-		e.state.pop(int(e.peekAt))
+		e.pop(int(e.peekAt))
 	} else {
-		e.state.push(h, int(e.peekAt))
+		e.push(h, int(e.peekAt))
 	}
 	// successfully written, invalidate peek
 	e.peekLen = 0
@@ -225,7 +226,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	e.buf.Flushable()
 
 	if h.Constructed || h.Tag == TagEndOfContents {
-		return nil, nil
+		return nil, nil //nolint:nilnil // Constructed values and end-of-contents have no ValueWriter. This is not an error.
 	}
 	e.val = ValueWriter{e, e.curr.remaining()}
 	return &e.val, nil
@@ -234,11 +235,11 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 // writeHeader encodes a TLV header into e. If encoding fails or h is not a
 // valid next TLV, an error is returned.
 func (e *Encoder) writeHeader(h Header) error {
-	if h.Tag == TagEndOfContents {
+	if h.Tag == TagEndOfContents { //nolint:nestif // This block validates and writes end-of-contents completely.
 		switch {
 		case h != Header{}:
 			return errInvalidEOC
-		case e.state.root() || !e.curr.header.Constructed:
+		case e.root() || !e.curr.header.Constructed:
 			return errUnexpectedEOC
 		case e.curr.header.Length != LengthIndefinite && e.curr.remaining() != 0:
 			return errUnexpectedEOC
@@ -397,8 +398,8 @@ func (e *Encoder) writeRawValue(b []byte, h Header) (err error) {
 	e.rawAt = 0
 	e.expect = Header{}
 	// The data value is complete: it counts as one data value of its parent.
-	e.state.push(h, len(b))
-	e.state.pop(0)
+	e.push(h, len(b))
+	e.pop(0)
 	e.buf.Flushable()
 	if e.StackDepth() == 0 {
 		return e.Flush()
@@ -416,7 +417,7 @@ func (e *Encoder) finishPrimitive() error {
 		}
 		e.val.e = nil
 		// The next write is another TLV header.
-		e.state.pop(e.curr.remaining())
+		e.pop(e.curr.remaining())
 	}
 	return nil
 }

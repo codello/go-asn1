@@ -20,12 +20,6 @@ var (
 	errWriteTooLong = errors.New("tlv: write too long")
 )
 
-// requireKeyedLiterals can be embedded in a struct to require keyed literals.
-type requireKeyedLiterals struct{}
-
-// nonComparable can be embedded in a struct to prevent comparability.
-type nonComparable [0]func()
-
 // ioError represents an error that occurred when reading from or writing to an
 // underlying data stream.
 type ioError struct {
@@ -40,8 +34,7 @@ func (e *ioError) Error() string { return "tlv: " + e.action + " error: " + e.er
 // the location of the error within the input as well as the [Header] of the
 // surrounding data value.
 type SyntaxError struct {
-	requireKeyedLiterals
-	nonComparable
+	_ [0]func() // requires keyed literals and prevents comparison
 
 	Err error // underlying error
 

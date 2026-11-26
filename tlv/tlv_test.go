@@ -26,6 +26,7 @@ func ExampleMinLength() {
 }
 
 func TestHeaderSize(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		h    Header
 		want int
@@ -40,6 +41,7 @@ func TestHeaderSize(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got := HeaderSize(tc.h)
 			if got != tc.want {
 				t.Errorf("HeaderSize(%s) = %d, want %d", tc.h, got, tc.want)

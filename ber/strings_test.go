@@ -44,10 +44,12 @@ var stringReaderTests = map[string]struct {
 }
 
 func TestStringReader_Read(t *testing.T) {
+	t.Parallel()
 	testStringReader(t, func(r *StringReader) ([]byte, error) { return io.ReadAll(r) })
 }
 
 func TestStringReader_ReadByte(t *testing.T) {
+	t.Parallel()
 	testStringReader(t, func(r *StringReader) ([]byte, error) {
 		var got []byte
 		for {
@@ -64,6 +66,7 @@ func TestStringReader_ReadByte(t *testing.T) {
 }
 
 func TestStringReader_AppendTo(t *testing.T) {
+	t.Parallel()
 	testStringReader(t, func(r *StringReader) ([]byte, error) {
 		b, err := r.AppendTo([]byte("prefix"))
 		if !bytes.HasPrefix(b, []byte("prefix")) {
@@ -74,6 +77,7 @@ func TestStringReader_AppendTo(t *testing.T) {
 }
 
 func TestStringReader_ReadString(t *testing.T) {
+	t.Parallel()
 	testStringReader(t, func(r *StringReader) ([]byte, error) {
 		s, err := r.ReadString()
 		return []byte(s), err
@@ -87,6 +91,7 @@ func testStringReader(t *testing.T, readAll func(*StringReader) ([]byte, error))
 	t.Helper()
 	for name, tc := range stringReaderTests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := tlv.NewDecoder(bytes.NewReader(append(bytes.Clone(tc.data), 0x05, 0x00)))
 			r, err := NewStringReader(d)
 			if err != nil {
@@ -112,6 +117,7 @@ func testStringReader(t *testing.T, readAll func(*StringReader) ([]byte, error))
 }
 
 func TestStringReader_Segments(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		data    []byte
 		lens    []int
@@ -139,6 +145,7 @@ func TestStringReader_Segments(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			d := tlv.NewDecoder(bytes.NewReader(append(bytes.Clone(tc.data), 0x05, 0x00)))
 			r, err := NewStringReader(d)
 			if err != nil {
@@ -171,6 +178,7 @@ func TestStringReader_Segments(t *testing.T) {
 		})
 	}
 	t.Run("NotReadCompletely", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader(stringReaderTests["Constructed"].data))
 		r, err := NewStringReader(d)
 		if err != nil {
@@ -188,7 +196,9 @@ func TestStringReader_Segments(t *testing.T) {
 }
 
 func TestNewStringReader(t *testing.T) {
+	t.Parallel()
 	t.Run("Header", func(t *testing.T) {
+		t.Parallel()
 		for _, data := range [][]byte{stringReaderTests["Primitive"].data, stringReaderTests["Constructed"].data} {
 			d := tlv.NewDecoder(bytes.NewReader(data))
 			want, err := d.PeekHeader()
@@ -205,6 +215,7 @@ func TestNewStringReader(t *testing.T) {
 		}
 	})
 	t.Run("EndOfContents", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x00}))
 		if _, _, err := d.ReadHeader(); err != nil {
 			t.Fatalf("d.ReadHeader() error = %v", err)
@@ -218,6 +229,7 @@ func TestNewStringReader(t *testing.T) {
 		}
 	})
 	t.Run("EOF", func(t *testing.T) {
+		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader(nil))
 		if _, err := NewStringReader(d); err != io.EOF {
 			t.Errorf("NewStringReader() error = %v, want %v", err, io.EOF)
@@ -226,6 +238,7 @@ func TestNewStringReader(t *testing.T) {
 }
 
 func TestStringReader_Tag(t *testing.T) {
+	t.Parallel()
 	// a constructed PrintableString with PrintableString segments
 	data := stringReaderTests["StringTagSegment"].data
 	tests := map[string]struct {
@@ -239,6 +252,7 @@ func TestStringReader_Tag(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r, err := NewStringReader(tlv.NewDecoder(bytes.NewReader(data)))
 			if err != nil {
 				t.Fatalf("NewStringReader() error = %v", err)
@@ -262,6 +276,7 @@ func TestStringReader_Tag(t *testing.T) {
 }
 
 func TestStringReader_SegmentHeader(t *testing.T) {
+	t.Parallel()
 	// with disabled tag checks, the header shows the tag of each segment
 	r, err := NewStringReader(tlv.NewDecoder(bytes.NewReader(stringReaderTests["StringTagSegment"].data)))
 	if err != nil {

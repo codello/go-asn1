@@ -191,6 +191,5 @@ func (r *StringReader) AppendTo(dst []byte) ([]byte, error) {
 // ReadString returns all unread bytes of r as a string.
 func (r *StringReader) ReadString() (string, error) {
 	b, err := r.AppendTo(nil)
-	// b is not used after this point, so the string can share its memory.
-	return unsafe.String(unsafe.SliceData(b), len(b)), err
+	return unsafe.String(unsafe.SliceData(b), len(b)), err //nolint:gosec // b is not used after this point, so the string can share its memory.
 }

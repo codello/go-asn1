@@ -19,6 +19,7 @@ import (
 )
 
 func TestMarshal(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		val  any
 		want []byte
@@ -43,6 +44,7 @@ func TestMarshal(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Marshal(tt.val)
 			if err != nil {
 				t.Fatalf("Marshal() error = %v, want nil", err)
@@ -55,6 +57,7 @@ func TestMarshal(t *testing.T) {
 }
 
 func TestMarshal_Extensible(t *testing.T) {
+	t.Parallel()
 	type extensible struct {
 		A int
 		asn1.Extensible
@@ -69,6 +72,7 @@ func TestMarshal_Extensible(t *testing.T) {
 }
 
 func TestMarshalWrite(t *testing.T) {
+	t.Parallel()
 	// The writer intentionally does not implement io.ByteWriter.
 	var buf bytes.Buffer
 	w := struct{ io.Writer }{&buf}
@@ -90,6 +94,7 @@ func TestMarshalWrite(t *testing.T) {
 }
 
 func TestMarshalEncode(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	e := tlv.NewEncoder(&buf)
 	if err := MarshalEncode(e, 5); err != nil {
@@ -108,6 +113,7 @@ func TestMarshalEncode(t *testing.T) {
 }
 
 func TestSequence(t *testing.T) {
+	t.Parallel()
 	var s Sequence
 	s.Append(5)
 	s.Append("A", Implicit(asn1.ClassContextSpecific|0))
@@ -125,6 +131,7 @@ func TestSequence(t *testing.T) {
 	}
 
 	t.Run("Tag", func(t *testing.T) {
+		t.Parallel()
 		s := Sequence{Tag: asn1.TagSet}
 		s.Append(5)
 		got, err := Marshal(&s)
@@ -137,6 +144,7 @@ func TestSequence(t *testing.T) {
 	})
 
 	t.Run("Error", func(t *testing.T) {
+		t.Parallel()
 		var s Sequence
 		s.Append(make(chan int))
 		if _, _, err := s.MarshalBER(); !errors.As(err, new(*UnsupportedTypeError)) {
@@ -145,6 +153,7 @@ func TestSequence(t *testing.T) {
 	})
 
 	t.Run("IndefiniteElement", func(t *testing.T) {
+		t.Parallel()
 		var s Sequence
 		s.Append(&testMarshaler{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}})
 		h, _, err := s.MarshalBER()
@@ -185,6 +194,7 @@ func writeEmpty(e *tlv.Encoder, h tlv.Header) error {
 }
 
 func TestMarshaler(t *testing.T) {
+	t.Parallel()
 	null := tlv.Header{Tag: asn1.TagNull}
 	tests := map[string]struct {
 		m       *testMarshaler
@@ -215,11 +225,11 @@ func TestMarshaler(t *testing.T) {
 		"MissingTag":   {m: &testMarshaler{h: tlv.Header{Length: 0}}, wantErr: true},
 		"IndefinitePrimitive": {m: &testMarshaler{h: tlv.Header{Tag: asn1.TagOctetString, Length: tlv.LengthIndefinite}},
 			wantErr: true},
-		"WrongHeader": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
+		"WrongHeader": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, _ tlv.Header) error {
 			_, err := e.WriteHeader(tlv.Header{Tag: asn1.TagBoolean, Length: 0})
 			return err
 		}}, wantErr: true},
-		"NoValue": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
+		"NoValue": {m: &testMarshaler{h: null, write: func(*tlv.Encoder, tlv.Header) error {
 			return nil
 		}}, wantErr: true},
 		"TwoValues": {m: &testMarshaler{h: null, write: func(e *tlv.Encoder, h tlv.Header) error {
@@ -239,6 +249,7 @@ func TestMarshaler(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Marshal(tt.m, tt.opts...)
 			if tt.wantErr {
 				if err == nil {
@@ -257,6 +268,7 @@ func TestMarshaler(t *testing.T) {
 }
 
 func TestMarshaler_ErrorType(t *testing.T) {
+	t.Parallel()
 	_, err := Marshal(&testMarshaler{h: tlv.Header{Tag: asn1.TagNull}, err: errTest})
 	var ee *EncodeError
 	if !errors.As(err, &ee) || !errors.Is(err, errTest) {
@@ -272,6 +284,7 @@ type zeroIfEven int
 func (z zeroIfEven) IsZero() bool { return z%2 == 0 }
 
 func TestMarshal_OmitZeroIsZero(t *testing.T) {
+	t.Parallel()
 	type omit struct {
 		A zeroIfEven `asn1:"omitzero"`
 		B zeroIfEven `asn1:"omitzero"`
@@ -287,6 +300,7 @@ func TestMarshal_OmitZeroIsZero(t *testing.T) {
 }
 
 func TestMarshaler_PointerReceiver(t *testing.T) {
+	t.Parallel()
 	// The value is not addressable, but the method of its pointer type is used.
 	m := testMarshaler{h: tlv.Header{Tag: asn1.TagNull}}
 	got, err := Marshal(m)
@@ -299,6 +313,7 @@ func TestMarshaler_PointerReceiver(t *testing.T) {
 }
 
 func TestMarshal_KnownTypeBeforeBinaryMarshaler(t *testing.T) {
+	t.Parallel()
 	// time.Time implements encoding.BinaryMarshaler, but is a TIME.
 	v := time.Date(2025, 11, 25, 13, 45, 12, 0, time.UTC)
 	data, err := Marshal(v)
@@ -318,6 +333,7 @@ func TestMarshal_KnownTypeBeforeBinaryMarshaler(t *testing.T) {
 }
 
 func TestMarshal_Seq(t *testing.T) {
+	t.Parallel()
 	tests := map[string]struct {
 		val  any
 		want []byte
@@ -334,6 +350,7 @@ func TestMarshal_Seq(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, err := Marshal(tc.val)
 			if err != nil {
 				t.Fatalf("Marshal() error = %v", err)
@@ -346,6 +363,7 @@ func TestMarshal_Seq(t *testing.T) {
 }
 
 func TestMarshal_SeqCalledOnce(t *testing.T) {
+	t.Parallel()
 	calls := 0
 	seq := func(yield func(int) bool) {
 		calls++
@@ -360,6 +378,7 @@ func TestMarshal_SeqCalledOnce(t *testing.T) {
 }
 
 func TestMarshalWrite_SeqStreams(t *testing.T) {
+	t.Parallel()
 	// The first element is written before the second element fails.
 	seq := func(yield func(any) bool) {
 		_ = yield(1) && yield(make(chan int))
@@ -375,6 +394,7 @@ func TestMarshalWrite_SeqStreams(t *testing.T) {
 }
 
 func TestUnmarshal_Seq(t *testing.T) {
+	t.Parallel()
 	var seq iter.Seq[int]
 	err := Unmarshal([]byte{0x30, 0x80, 0x00, 0x00}, &seq)
 	if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
@@ -383,6 +403,7 @@ func TestUnmarshal_Seq(t *testing.T) {
 }
 
 func TestPrimitiveDataValue(t *testing.T) {
+	t.Parallel()
 	tag := asn1.ClassApplication | 15
 	tests := map[string]struct {
 		contents string
@@ -395,6 +416,7 @@ func TestPrimitiveDataValue(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := &testMarshaler{h: tlv.Header{Tag: tag, Length: tc.length}}
 			w := PrimitiveDataValue(strings.NewReader(tc.contents))
 			m.write = w.WriteBER
@@ -416,6 +438,7 @@ func TestPrimitiveDataValue(t *testing.T) {
 }
 
 func TestStructTagError(t *testing.T) {
+	t.Parallel()
 	type invalid struct {
 		A int `asn1:"optinal"`
 	}
@@ -424,6 +447,7 @@ func TestStructTagError(t *testing.T) {
 	}
 	for name, v := range map[string]any{"Direct": &invalid{}, "Nested": &nested{}} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			_, err := Marshal(v)
 			if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
 				t.Errorf("Marshal() error = %v, want UnsupportedTypeError for struct tag", err)

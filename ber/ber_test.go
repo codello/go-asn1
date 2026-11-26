@@ -9,6 +9,7 @@ import "testing"
 // This file contains general encoding/decoding tests not related to a specific type.
 
 func TestCodec_Explicit(t *testing.T) {
+	t.Parallel()
 	type appSpecificTest struct {
 		A int `asn1:"explicit,tag:5"`
 		B int
@@ -22,6 +23,7 @@ func TestCodec_Explicit(t *testing.T) {
 }
 
 func TestCodec_OptionalExplicit(t *testing.T) {
+	t.Parallel()
 	type optionalTest struct {
 		A int  `asn1:"optional,explicit,tag:0"`
 		B *int `asn1:"optional,explicit,tag:1"`
@@ -48,6 +50,7 @@ func TestCodec_OptionalExplicit(t *testing.T) {
 }
 
 func TestCodec_TagOverride(t *testing.T) {
+	t.Parallel()
 	type universalTest struct {
 		A string `asn1:"universal,tag:18"`
 	}

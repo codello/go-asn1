@@ -68,6 +68,6 @@ func (v RawValue) Header() (tlv.Header, int, error) {
 // valid TLV structure. IsValid does not validate the contents of primitive
 // values.
 func (v RawValue) IsValid() bool {
-	_, _, _, err := tlvinternal.ValidateRawValue(v)
+	_, _, _, err := tlvinternal.ValidateRawValue(v) //nolint:dogsled // The blank identifiers are the header, which is split to prevent an import cycle.
 	return err == nil
 }

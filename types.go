@@ -315,7 +315,7 @@ type NumericString string
 
 // IsValid reports whether s consists only of allowed numeric characters.
 func (s NumericString) IsValid() bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if !isNumeric(s[i]) {
 			return false
 		}
@@ -351,7 +351,7 @@ type PrintableString string
 
 // IsValid reports whether s consists only of printable characters.
 func (s PrintableString) IsValid() bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if !isPrintable(s[i], false, false) {
 			return false
 		}
@@ -407,7 +407,7 @@ type IA5String string
 
 // IsValid reports whether the contents of s consist only of ASCII characters.
 func (s IA5String) IsValid() bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] >= utf8.RuneSelf {
 			return false
 		}
@@ -486,7 +486,7 @@ type VisibleString string
 
 // IsValid reports whether s only consists of visible ASCII characters.
 func (s VisibleString) IsValid() bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < ' ' || s[i] >= 0x7F {
 			return false
 		}
@@ -564,8 +564,8 @@ type Date time.Time
 
 // IsValid reports whether t only contains date information and the year of t
 // is between 1582 and 9999.
-func (t Date) IsValid() bool {
-	tt := time.Time(t)
+func (d Date) IsValid() bool {
+	tt := time.Time(d)
 	return tt.Hour() == 0 && tt.Minute() == 0 && tt.Second() == 0 && tt.Nanosecond() == 0 &&
 		tt.Year() >= 1582 && tt.Year() <= 9999
 }

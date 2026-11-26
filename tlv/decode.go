@@ -344,7 +344,7 @@ func NewDecoder(r io.Reader) *Decoder {
 // Reset reuses the internal buffer of d which may save some allocations
 // compared to [NewDecoder].
 func (d *Decoder) Reset(r io.Reader) {
-	d.state.reset()
+	d.reset()
 
 	if br, ok := r.(interface {
 		io.Reader
@@ -421,9 +421,9 @@ func (d *Decoder) ReadRawValue() (Header, *RawReader, error) {
 // call to peekHeader. It returns the ValueReader for a primitive value.
 func (d *Decoder) consumeHeader(h Header) *ValueReader {
 	if h.Tag == TagEndOfContents {
-		d.state.pop(d.peekLen)
+		d.pop(d.peekLen)
 	} else {
-		d.state.push(h, d.peekLen)
+		d.push(h, d.peekLen)
 	}
 	d.peekLen = 0
 
@@ -490,7 +490,7 @@ func (d *Decoder) finishPrimitive() error {
 		d.val.d = nil
 		// The next byte is the start of another TLV. d.peekLen might be non-zero
 		// when discarding a constructed value.
-		d.state.pop(d.curr.remaining() + d.peekLen)
+		d.pop(d.curr.remaining() + d.peekLen)
 		d.peekLen = 0
 	}
 	return nil
@@ -514,14 +514,15 @@ func (d *Decoder) readHeader() (Header, error) {
 		// The end-of-contents marker is 0x0000, coinciding with the empty header.
 		return h, nil
 	}
-	if h == (Header{}) {
+	switch {
+	case h == (Header{}):
 		err = errUnexpectedEOC
-	} else if h.Tag == TagEndOfContents {
+	case h.Tag == TagEndOfContents:
 		// end-of-contents is a reserved tag
 		err = errInvalidEOC
-	} else if !h.Constructed && h.Length == LengthIndefinite {
+	case !h.Constructed && h.Length == LengthIndefinite:
 		err = errors.New("indefinite-length primitive data value")
-	} else if h.Length != LengthIndefinite && uint(d.peekLen+h.Length) > uint(d.curr.remaining()) {
+	case h.Length != LengthIndefinite && uint(d.peekLen+h.Length) > uint(d.curr.remaining()):
 		// uint conversion takes care of indefinite length
 		err = errors.New("data value exceeds parent")
 	}
@@ -559,12 +560,13 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 	if b, err = d.readByte(); err != nil {
 		return h, noEOF(err)
 	}
-	if b&0x80 == 0 {
+	switch {
+	case b&0x80 == 0:
 		// The length is encoded in the bottom 7 bits.
 		h.Length = int(b & 0x7f)
-	} else if b == 0x80 {
+	case b == 0x80:
 		h.Length = LengthIndefinite
-	} else {
+	default:
 		// Bottom 7 bits give the number of length bytes to follow.
 		for numBytes := int(b & 0x7f); numBytes > 0; numBytes-- {
 			if b, err = d.readByte(); err != nil {
@@ -623,7 +625,7 @@ func (d *Decoder) readByte() (byte, error) {
 // discard method until a nil-error is returned. A nil-error indicates a valid
 // state of d.
 func (d *Decoder) discard() (err error) {
-	if d.state.root() {
+	if d.root() {
 		return errors.New("tlv: cannot discard root data value")
 	}
 	if d.curr.length == LengthIndefinite {

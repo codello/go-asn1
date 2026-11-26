@@ -20,7 +20,7 @@ type indefiniteReader struct {
 }
 
 func (r *indefiniteReader) Read(b []byte) (int, error) {
-	for i := 0; i < len(b); i++ {
+	for i := range b {
 		b[i] = r.data[(r.offset+i)%len(r.data)]
 	}
 	r.offset = (r.offset + len(b)) % len(r.data)
@@ -48,8 +48,8 @@ func BenchmarkDecodePrimitive(b *testing.B) {
 }
 
 func BenchmarkDecodeConstructed(b *testing.B) {
-	run := func(k int) func(*testing.B) {
-		return func(b *testing.B) {
+	for _, k := range []int{1, 3, 10, 20} {
+		b.Run(strconv.Itoa(k), func(b *testing.B) {
 			data := make([]byte, 0, 2*k+3)
 			for i := k - 1; i >= 0; i-- {
 				data = append(data, 0x30, byte(i)*2)
@@ -68,33 +68,7 @@ func BenchmarkDecodeConstructed(b *testing.B) {
 					b.Fatalf("d.Skip() returned an unexpected error: %q", err)
 				}
 			}
-		}
-	}
-
-	b.Run("1", run(1))
-	b.Run("3", run(3))
-	b.Run("10", run(10))
-	b.Run("20", run(20))
-}
-
-func benchSkip(b *testing.B, data []byte, newReader func(*bytes.Reader) io.Reader) {
-	br := bytes.NewReader(data)
-	r := newReader(br)
-	d := NewDecoder(r)
-	b.ReportAllocs()
-	b.SetBytes(int64(len(data)))
-	for b.Loop() {
-		br.Reset(data)
-		if bf, ok := r.(*bufio.Reader); ok {
-			bf.Reset(br)
-		}
-		d.Reset(r)
-		if _, _, err := d.ReadHeader(); err != nil {
-			b.Fatal(err)
-		}
-		if err := d.Skip(); err != nil {
-			b.Fatal(err)
-		}
+		})
 	}
 }
 
@@ -124,7 +98,26 @@ func BenchmarkSkip(b *testing.B) {
 		b    []byte
 	}{{"Small", small}, {"Large", large}} {
 		for _, rd := range readers {
-			b.Run(data.name+"/"+rd.name, func(b *testing.B) { benchSkip(b, data.b, rd.f) })
+			b.Run(data.name+"/"+rd.name, func(b *testing.B) {
+				br := bytes.NewReader(data.b)
+				r := rd.f(br)
+				d := NewDecoder(r)
+				b.ReportAllocs()
+				b.SetBytes(int64(len(data.b)))
+				for b.Loop() {
+					br.Reset(data.b)
+					if bf, ok := r.(*bufio.Reader); ok {
+						bf.Reset(br)
+					}
+					d.Reset(r)
+					if _, _, err := d.ReadHeader(); err != nil {
+						b.Fatal(err)
+					}
+					if err := d.Skip(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
 		}
 	}
 }
@@ -159,11 +152,17 @@ func BenchmarkValueReader_Discard(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			defer f.Close()
+			b.Cleanup(func() {
+				if err := f.Close(); err != nil {
+					b.Error(err)
+				}
+			})
 			d := NewDecoder(f)
 			b.ReportAllocs()
 			for b.Loop() {
-				f.Seek(0, io.SeekStart)
+				if _, err := f.Seek(0, io.SeekStart); err != nil {
+					b.Fatal(err)
+				}
 				d.Reset(f)
 				_, v, _ := d.ReadHeader()
 				if _, err := v.Discard(n); err != nil {
