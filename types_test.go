@@ -19,6 +19,7 @@ func TestTime_String(t *testing.T) {
 		"Example":      {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
 		"Nanos":        {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
 		"LocalTime":    {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
+		"ASN1Local":    {time.Date(1985, 11, 06, 21, 06, 21, 500000000, LocalTime), "1985-11-06T21:06:21.5"},
 		"FixedTime":    {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05:00"},
 		"NegativeYear": {time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC), "-0005-01-02T03:04:05Z"},
 		"LargeYear":    {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "+12345-01-02T03:04:05Z"},
@@ -57,6 +58,7 @@ func TestGeneralizedTime_String(t *testing.T) {
 		want string
 	}{
 		"Example":       {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.Local), "19851106210627.3"},
+		"ASN1Local":     {time.Date(1985, 11, 06, 21, 06, 27, 300000000, LocalTime), "19851106210627.3"},
 		"ExampleUTC":    {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC), "19851106210627.3Z"},
 		"Fractional":    {time.Date(1985, 11, 06, 21, 06, 27, 30000000, time.UTC), "19851106210627.03Z"},
 		"ExampleOffset": {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600)), "19851106210627.3-0500"},
@@ -164,10 +166,12 @@ func TestTimeTypes_IsValid(t *testing.T) {
 		"GeneralizedTimeOffset": {GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
 		"Date":                  {Date(time.Date(1582, 1, 1, 0, 0, 0, 0, time.Local)), true},
 		"DateProleptic":         {Date(time.Date(1581, 12, 31, 0, 0, 0, 0, time.Local)), false},
+		"DateUTC":               {Date(time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)), true},
 		"TimeOfDayFraction":     {TimeOfDay(time.Date(1, 1, 1, 10, 5, 7, 1, time.Local)), false},
 		"DateTime":              {DateTime(time.Date(9999, 12, 31, 23, 59, 59, 0, time.Local)), true},
 		"DateTimeFraction":      {DateTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.Local)), false},
 		"DateTimeLargeYear":     {DateTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.Local)), false},
+		"DateTimeOffset":        {DateTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), true},
 		"Duration":              {Duration(0), true},
 		"DurationNegative":      {Duration(-1), false},
 	}
@@ -254,5 +258,14 @@ func TestBMPString_IsValid(t *testing.T) {
 				t.Errorf("BMPString(%q).IsValid() = %v, want %v", tt.s, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestInLocal(t *testing.T) {
+	in := time.Date(2026, 11, 26, 10, 5, 7, 8, LocalTime)
+	got := InLocal(in)
+	want := time.Date(2026, 11, 26, 10, 5, 7, 8, time.Local)
+	if !got.Equal(want) || got.Location() != time.Local {
+		t.Errorf("InLocal(%v) = %v, want %v", in, got, want)
 	}
 }

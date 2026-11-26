@@ -215,6 +215,29 @@ func (oid RelativeOID) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type Time time.Time
 
+// LocalTime is the location of time values that are local time, that is values
+// without a time zone. Encoding rules decode local time in LocalTime. During
+// encoding both LocalTime and [time.Local] are understood as local time.
+//
+// This value exists because not all local times are valid in [time.Local]
+// because of daylight saving time. To prevent different decoding behavior
+// depending on the machine time zone, LocalTime is a fixed zone with a UTC
+// offset of zero.
+//
+// Use [InLocal] to convert a value to [time.Local]. Note that the conversion is
+// lossy.
+var LocalTime = time.FixedZone("local", 0)
+
+// InLocal returns the time in [time.Local] that has the same date and time of
+// day as t. If this time of day does not exist in time.Local, for example
+// because of a change to daylight saving time, the time of day of the result
+// is different. See [time.Date] for details.
+func InLocal(t time.Time) time.Time {
+	year, month, day := t.Date()
+	hour, minute, second := t.Clock()
+	return time.Date(year, month, day, hour, minute, second, t.Nanosecond(), time.Local)
+}
+
 // IsValid reports whether the offset of the time zone of t is a whole number
 // of minutes.
 func (t Time) IsValid() bool {
@@ -227,7 +250,7 @@ func (t Time) IsValid() bool {
 func (t Time) String() string {
 	tt := time.Time(t)
 	layout := time.RFC3339Nano
-	if tt.Location() == time.Local {
+	if loc := tt.Location(); loc == time.Local || loc == LocalTime {
 		layout = "2006-01-02T15:04:05.999999999"
 	}
 	s := tt.Format(layout)
@@ -437,7 +460,7 @@ func (t GeneralizedTime) IsValid() bool {
 // in ASN.1 notation.
 func (t GeneralizedTime) String() string {
 	tt := time.Time(t)
-	if tt.Location() == time.Local {
+	if loc := tt.Location(); loc == time.Local || loc == LocalTime {
 		return tt.Format("20060102150405.999999999")
 	}
 	return tt.Format("20060102150405.999999999Z0700")
@@ -533,8 +556,8 @@ func (s BMPString) IsValid() bool {
 
 //region [UNIVERSAL 31] DATE
 
-// Date represents the ASN.1 DATE type. The value must not contain time or
-// location information.
+// Date represents the ASN.1 DATE type. The value must not contain a time of
+// day. The location of the value is ignored.
 //
 // See also section 38 of Rec. ITU-T X.680.
 type Date time.Time
@@ -543,7 +566,7 @@ type Date time.Time
 // is between 1582 and 9999.
 func (t Date) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Hour() == 0 && tt.Minute() == 0 && tt.Second() == 0 && tt.Nanosecond() == 0 && tt.Location() == time.Local &&
+	return tt.Hour() == 0 && tt.Minute() == 0 && tt.Second() == 0 && tt.Nanosecond() == 0 &&
 		tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
@@ -556,7 +579,7 @@ func (d Date) String() string {
 //region [UNIVERSAL 32] TIME-OF-DAY
 
 // TimeOfDay represents the ASN.1 TIME-OF-DAY type. The value must not contain
-// date or location information.
+// date information. The location of the value is ignored.
 //
 // See also section 38 of Rec. ITU-T X.680.
 type TimeOfDay time.Time
@@ -565,7 +588,7 @@ type TimeOfDay time.Time
 // seconds.
 func (t TimeOfDay) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Year() == 1 && tt.Month() == 1 && tt.Day() == 1 && tt.Nanosecond() == 0 && tt.Location() == time.Local
+	return tt.Year() == 1 && tt.Month() == 1 && tt.Day() == 1 && tt.Nanosecond() == 0
 }
 
 // String returns the ASN.1 notation of t.
@@ -577,8 +600,8 @@ func (t TimeOfDay) String() string {
 
 //region [UNIVERSAL 33] DATE-TIME
 
-// DateTime represents the ASN.1 DATE-TIME type. Values cannot contain location
-// information.
+// DateTime represents the ASN.1 DATE-TIME type. The location of the value is
+// ignored.
 //
 // See also section 38 of Rec. ITU-T X.680.
 type DateTime time.Time
@@ -587,7 +610,7 @@ type DateTime time.Time
 // precision of seconds, and the year of t is between 1582 and 9999.
 func (t DateTime) IsValid() bool {
 	tt := time.Time(t)
-	return tt.Nanosecond() == 0 && tt.Location() == time.Local && tt.Year() >= 1582 && tt.Year() <= 9999
+	return tt.Nanosecond() == 0 && tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
 // String returns the ASN.1 notation of d.

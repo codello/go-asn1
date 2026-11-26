@@ -1414,7 +1414,7 @@ func parseTime(s string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	var tod time.Duration
-	loc := time.Local
+	loc := asn1.LocalTime
 	if hasTime {
 		var rest string
 		if tod, rest, ok = parseHMS(timePart, ":"); !ok {
@@ -1537,7 +1537,7 @@ func parseHMS(s, sep string) (d time.Duration, rest string, ok bool) {
 func parseTimeZone(s, sep string) (*time.Location, bool) {
 	switch {
 	case s == "":
-		return time.Local, true
+		return asn1.LocalTime, true
 	case s == "Z":
 		return time.UTC, true
 	case s[0] != '+' && s[0] != '-':
@@ -1904,7 +1904,7 @@ func parseDate(s string) (time.Time, bool) {
 	if !ok1 || !ok2 || !ok3 || year < 1582 {
 		return time.Time{}, false
 	}
-	return makeTime(year, time.Month(month), day, 0, time.Local)
+	return makeTime(year, time.Month(month), day, 0, asn1.LocalTime)
 }
 
 //endregion
@@ -1922,7 +1922,7 @@ func parseTimeOfDay(s string) (time.Time, bool) {
 	if !ok || rest != "" || t == 24*time.Hour {
 		return time.Time{}, false
 	}
-	return makeTime(1, 1, 1, t, time.Local)
+	return makeTime(1, 1, 1, t, asn1.LocalTime)
 }
 
 //endregion
@@ -1944,7 +1944,7 @@ func parseDateTime(s string) (time.Time, bool) {
 	if !ok || rest != "" {
 		return time.Time{}, false
 	}
-	return makeTime(date.Year(), date.Month(), date.Day(), t, time.Local)
+	return makeTime(date.Year(), date.Month(), date.Day(), t, asn1.LocalTime)
 }
 
 //endregion
