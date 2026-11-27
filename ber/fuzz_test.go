@@ -22,10 +22,17 @@ type fuzzStruct struct {
 	_ asn1.Extensible
 	D asn1.ObjectIdentifier `asn1:"optional,omitzero"`
 	E time.Time
+	I *fuzzGroup `asn1:"group"`
 	_ asn1.Extensible
 	F *bool          `asn1:"tag:2,explicit,nullable"`
 	G asn1.BitString `asn1:"optional,omitzero"`
 	H []int          `asn1:"optional,omitzero"`
+}
+
+// fuzzGroup is an extension addition group.
+type fuzzGroup struct {
+	X bool
+	Y int `asn1:"optional,omitzero"`
 }
 
 // fuzzRoundTrip decodes data into a T. If this succeeds, the value is encoded,

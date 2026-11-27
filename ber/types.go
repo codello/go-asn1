@@ -1696,7 +1696,7 @@ func makeStructCodec(t reflect.Type) *codec {
 	codecs := sync.OnceValue(func() []*codec {
 		cs := make([]*codec, len(fields))
 		for i, f := range fields {
-			if f.Type != internal.ExtensibleType {
+			if f.Type != internal.ExtensibleType && !f.Params.Group {
 				cs[i] = codecFor(f.Type)
 			}
 		}
@@ -1707,13 +1707,20 @@ func makeStructCodec(t reflect.Type) *codec {
 			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))
 			defer p.endConstructed()
 			cs := codecs()
-			for i, f := range fields {
+			for i := 0; i < len(fields); i++ {
+				f := fields[i]
 				if f.Type == internal.ExtensibleType {
 					continue
 				}
 				fv, err := v.FieldByIndexErr(f.Index)
 				if err != nil {
-					return &EncodeError{v, errors.New("nil embedded struct pointer")}
+					return &EncodeError{v, errors.New("nil embedded or inline struct pointer")}
+				}
+				if f.Params.Group {
+					if fv.IsNil() {
+						i += f.GroupLen
+					}
+					continue
 				}
 				if err = cs[i].planValue(p, fv, f.Params); err != nil {
 					return err
@@ -1733,7 +1740,8 @@ func makeStructCodec(t reflect.Type) *codec {
 			// marker and before the second one.
 			extension := false
 			cs := codecs()
-			for i, f := range fields {
+			for i := 0; i < len(fields); i++ {
+				f := fields[i]
 				if f.Type == internal.ExtensibleType {
 					if extension {
 						if err = skipExtensions(d, v, fields[i+1:], cs[i+1:]); err != nil {
@@ -1741,6 +1749,13 @@ func makeStructCodec(t reflect.Type) *codec {
 						}
 					}
 					extension = !extension
+					continue
+				}
+				if f.Params.Group {
+					if err = decodeExtensionAdditionGroup(d, v, f, fields[i+1:i+1+f.GroupLen], cs[i+1:i+1+f.GroupLen]); err != nil {
+						return err
+					}
+					i += f.GroupLen
 					continue
 				}
 				fv, err := ensureFieldByIndex(v, f.Index)
@@ -1784,6 +1799,56 @@ func makeStructCodec(t reflect.Type) *codec {
 		},
 		match: matchTag(asn1.TagSequence),
 	}
+}
+
+// decodeExtensionAdditionGroup decodes the extension addition group g of the
+// struct v. fields are the fields of the group and cs are their codecs. If a
+// field of the group is present, all fields that are not optional must be
+// present (Rec. ITU-T X.680, 25.13). If no field is present, the group is left
+// unmodified.
+func decodeExtensionAdditionGroup(d *tlv.Decoder, v reflect.Value, g internal.Field, fields []internal.Field, cs []*codec) error {
+	gp, err := ensureFieldByIndex(v, g.Index)
+	if err != nil {
+		return err
+	}
+	// A new group is set only if a field is present.
+	gv := gp
+	if gp.IsNil() {
+		gv = reflect.New(g.Type.Elem())
+	}
+	present, missing := false, false
+	for i, f := range fields {
+		fv, err := ensureFieldByIndex(gv.Elem(), f.Index[len(g.Index):])
+		if err != nil {
+			return err
+		}
+		h, err := d.PeekHeader()
+		if err != nil {
+			return err
+		}
+		if h.Tag == tlv.TagEndOfContents {
+			missing = missing || !f.Params.Optional
+			continue
+		}
+		offset := d.InputOffset()
+		err = cs[i].decodeValue(d, fv, f.Params)
+		if errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
+			missing = missing || !f.Params.Optional
+			continue
+		} else if err != nil {
+			return err
+		}
+		present = true
+	}
+	switch {
+	case !present:
+		return nil
+	case missing:
+		return &StructuralError{Type: g.Type, Err: errors.New("incomplete extension addition group")}
+	case gp.IsNil():
+		gp.Set(gv)
+	}
+	return nil
 }
 
 // skipExtensions skips the unknown extension additions at the extension

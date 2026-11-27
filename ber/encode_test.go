@@ -83,6 +83,47 @@ func TestMarshal_ExtensionMarkerPair(t *testing.T) {
 	}
 }
 
+func TestMarshal_Group(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		value groupStruct
+		want  []byte
+	}{
+		"Absent":  {groupStruct{A: 1, D: "x"}, []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'}},
+		"Present": {groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x00, 0x0C, 0x01, 'x'}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Marshal(tt.value)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v, want nil", err)
+			}
+			if !bytes.Equal(got, tt.want) {
+				t.Errorf("Marshal() = % X, want % X", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMarshal_Inline(t *testing.T) {
+	t.Parallel()
+	type inline struct {
+		A int
+		B *struct{ C int } `asn1:"inline"`
+	}
+	got, err := Marshal(inline{A: 1, B: &struct{ C int }{C: 2}})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	if want := []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+	if _, err = Marshal(inline{A: 1}); err == nil {
+		t.Errorf("Marshal() with nil inline pointer error = nil, want error")
+	}
+}
+
 func TestMarshalWrite(t *testing.T) {
 	t.Parallel()
 	// The writer intentionally does not implement io.ByteWriter.

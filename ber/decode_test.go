@@ -141,6 +141,21 @@ type extensionPair struct {
 	C string
 }
 
+// extensionGroup is an extension addition group.
+type extensionGroup struct {
+	B bool
+	C int `asn1:"optional"`
+}
+
+// groupStruct is a SEQUENCE with an extension addition group.
+type groupStruct struct {
+	A int
+	_ asn1.Extensible
+	G *extensionGroup `asn1:"group"`
+	_ asn1.Extensible
+	D string
+}
+
 func TestUnmarshal_Struct(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
@@ -193,6 +208,30 @@ func TestUnmarshal_Struct(t *testing.T) {
 				_ asn1.Extensible
 				B int
 			}{B: 2}, nil},
+		"Group": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'},
+			groupStruct{A: 1, G: &extensionGroup{B: true, C: 7}, D: "x"}, nil},
+		"GroupWithoutOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'},
+			groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
+		"GroupAbsent": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'},
+			groupStruct{A: 1, D: "x"}, nil},
+		"GroupIncomplete": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'},
+			groupStruct{}, &StructuralError{}},
+		"GroupAtEnd": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07},
+			struct {
+				A int
+				asn1.Extensible
+				G *extensionGroup `asn1:"group"`
+			}{A: 1}, &StructuralError{}},
+		"UnknownExtensionAfterGroup": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'},
+			groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
+		"Inline": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct {
+			A int
+			B struct{ C int } `asn1:"inline"`
+		}{A: 1, B: struct{ C int }{C: 2}}, nil},
+		"InlinePointer": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct {
+			A int
+			B *struct{ C int } `asn1:"inline"`
+		}{A: 1, B: &struct{ C int }{C: 2}}, nil},
 		"Nullable": {[]byte{0x30, 0x05, 0x05, 0x00, 0x02, 0x01, 0x05}, struct {
 			A *string `asn1:"nullable"`
 			B int

@@ -25,6 +25,8 @@ type FieldParameters struct {
 	Explicit bool     // true iff an EXPLICIT tag is in use.
 	OmitZero bool     // true iff this should be omitted if zero when marshaling.
 	Nullable bool     // true iff this can encode to and decode from null.
+	Group    bool     // true iff the field is an extension addition group
+	Inline   bool     // true iff the fields of the field belong to the containing struct
 }
 
 // ParseFieldParameters parses the asn1 struct tag str of a struct field. The
@@ -47,6 +49,8 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 		optOptional
 		optOmitZero
 		optNullable
+		optGroup
+		optInline
 	)
 	class := asn1.ClassContextSpecific
 	var number uint64
@@ -68,6 +72,10 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 			ret.OmitZero, opt = true, optOmitZero
 		case "nullable":
 			ret.Nullable, opt = true, optNullable
+		case "group":
+			ret.Group, opt = true, optGroup
+		case "inline":
+			ret.Inline, opt = true, optInline
 		case "-":
 			return FieldParameters{}, errors.New(`option "-" must be the only option`)
 		default:
@@ -100,8 +108,8 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 	return ret, ret.Validate()
 }
 
-// Validate returns an error if the fields of p conflict: an EXPLICIT tag needs
-// a tag number, and a nullable value cannot have an IMPLICIT tag.
+// Validate returns an error if the fields of p indicate a configuration that is
+// not allowed by the asn1 package documentation.
 func (p *FieldParameters) Validate() error {
 	switch {
 	case p.Explicit && p.Tag == 0:
@@ -110,6 +118,10 @@ func (p *FieldParameters) Validate() error {
 		// A nullable value is like a CHOICE, which cannot have an IMPLICIT tag
 		// (Rec. ITU-T X.680, 31.2.9).
 		return errors.New("nullable with implicit tag")
+	case p.Group && *p != (FieldParameters{Group: true}):
+		return errors.New("group with other options")
+	case p.Inline && *p != (FieldParameters{Inline: true}):
+		return errors.New("inline with other options")
 	}
 	return nil
 }
@@ -117,11 +129,13 @@ func (p *FieldParameters) Validate() error {
 // ExtensibleType is the type of asn1.Extensible.
 var ExtensibleType = reflect.TypeFor[asn1.Extensible]()
 
-// Field is a struct field that holds an ASN.1 data value.
+// Field is a struct field that holds an ASN.1 data value, an extension marker,
+// or an extension addition group. The fields of a group follow the group.
 type Field struct {
-	Index  []int        // index sequence for [reflect.Value.FieldByIndex]
-	Type   reflect.Type // type of the field
-	Params FieldParameters
+	Index    []int        // index sequence for [reflect.Value.FieldByIndex]
+	Type     reflect.Type // type of the field
+	Params   FieldParameters
+	GroupLen int // number of fields of a group
 }
 
 // fieldCache maps struct types to their []Field, or to an error if a struct tag
@@ -183,29 +197,47 @@ func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.T
 		case ft == ExtensibleType && field.Type != ExtensibleType:
 			return nil, fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
 		case field.Type == ExtensibleType && len(outer) > 1:
-			// An embedded struct is like COMPONENTS OF, which does not include
-			// extension markers (Rec. ITU-T X.680, 25.5).
-			return nil, fmt.Errorf("embedded struct %s has an extension marker", t)
+			// An embedded or inline struct is like COMPONENTS OF, which does
+			// not include extension markers (Rec. ITU-T X.680, 25.5).
+			return nil, fmt.Errorf("embedded or inline struct %s has an extension marker", t)
 		case extensionMarkers > 2:
 			// Rec. ITU-T X.680, 25.1 allows one extension marker or a pair.
 			return nil, fmt.Errorf("struct field %s is a third extension marker", field.Name)
-		case params == FieldParameters{}:
+		case params.Group && (field.Type.Kind() != reflect.Pointer || ft.Kind() != reflect.Struct):
+			return nil, fmt.Errorf("group struct field %s must be a pointer to a struct", field.Name)
+		case params.Group && extensionMarkers != 1:
+			// Rec. ITU-T X.680, 25.1 allows groups only as extension additions.
+			return nil, fmt.Errorf("group struct field %s is not an extension addition", field.Name)
+		case params.Inline && (ft.Kind() != reflect.Struct || ft == ExtensibleType):
+			return nil, fmt.Errorf("inline struct field %s must be a struct or a pointer to a struct", field.Name)
+		case params == FieldParameters{}, params.Group, params.Inline:
 		case embedded:
 			return nil, fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)
 		case field.Type == ExtensibleType:
 			return nil, fmt.Errorf("struct field %s of type asn1.Extensible cannot have options", field.Name)
 		}
 		fi := append(slices.Clip(index), i)
-		if embedded {
-			if slices.Contains(outer, ft) {
-				return nil, fmt.Errorf("embedded struct field %s makes a cycle", field.Name)
-			}
-			if fields, err = appendFields(fields, ft, fi, outer); err != nil {
-				return nil, err
-			}
+		switch {
+		case params.Group:
+			fields = append(fields, Field{Index: fi, Type: field.Type, Params: params})
+		case !embedded && !params.Inline:
+			fields = append(fields, Field{Index: fi, Type: field.Type, Params: params})
 			continue
 		}
-		fields = append(fields, Field{fi, field.Type, params})
+		// The fields of an embedded or inline struct or of a group follow.
+		if slices.Contains(outer, ft) {
+			return nil, fmt.Errorf("struct field %s makes a cycle", field.Name)
+		}
+		n := len(fields)
+		if fields, err = appendFields(fields, ft, fi, outer); err != nil {
+			return nil, err
+		}
+		if params.Group {
+			fields[n-1].GroupLen = len(fields) - n
+		}
+		if params.Group && len(fields) == n {
+			return nil, fmt.Errorf("group struct field %s has no fields", field.Name)
+		}
 	}
 	return fields, nil
 }

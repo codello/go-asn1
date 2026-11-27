@@ -6,6 +6,7 @@ package internal
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,6 +58,40 @@ func TestStructFields(t *testing.T) {
 				_ asn1.Extensible
 				C int
 			}{}, 5,
+		},
+		"Group": {
+			struct {
+				A int
+				_ asn1.Extensible
+				G *Embedded `asn1:"group"`
+				_ asn1.Extensible
+				C int
+			}{}, 7,
+		},
+		"EmbeddedGroup": {
+			struct {
+				A int
+				asn1.Extensible
+				*Embedded `asn1:"group"`
+			}{}, 5,
+		},
+		"Inline": {
+			struct {
+				X string
+				E Embedded `asn1:"inline"`
+			}{}, 3,
+		},
+		"InlinePointer": {
+			struct {
+				X string
+				E *Embedded `asn1:"inline"`
+			}{}, 3,
+		},
+		"EmbeddedInline": {
+			struct {
+				X        string
+				Embedded `asn1:"inline"`
+			}{}, 3,
 		},
 		"IgnoredExtensionMarker": {
 			struct {
@@ -225,6 +260,125 @@ func TestStructFields_ExtensionMarkers(t *testing.T) {
 		"NamedPointer": struct {
 			A int
 			E *asn1.Extensible
+		}{},
+	}
+	for name, v := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
+				t.Errorf("StructFields() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestStructFields_Group(t *testing.T) {
+	t.Parallel()
+	type G struct{ A, B int }
+	type Empty struct{}
+	type Nested struct {
+		A int
+		G *G `asn1:"group"`
+	}
+	type Embedded struct {
+		G *G `asn1:"group"`
+	}
+	tests := map[string]any{
+		"NotPointer": struct {
+			asn1.Extensible
+			G G `asn1:"group"`
+		}{},
+		"PointerToNonStruct": struct {
+			asn1.Extensible
+			G *int `asn1:"group"`
+		}{},
+		"Root": struct {
+			G *G `asn1:"group"`
+			asn1.Extensible
+		}{},
+		"AfterSecondMarker": struct {
+			_ asn1.Extensible
+			_ asn1.Extensible
+			G *G `asn1:"group"`
+		}{},
+		"Nested": struct {
+			asn1.Extensible
+			G *Nested `asn1:"group"`
+		}{},
+		"InEmbeddedStruct": struct {
+			asn1.Extensible
+			Embedded
+		}{},
+		"Empty": struct {
+			asn1.Extensible
+			G *Empty `asn1:"group"`
+		}{},
+		"OtherOption": struct {
+			asn1.Extensible
+			G *G `asn1:"group,optional"`
+		}{},
+	}
+	for name, v := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
+				t.Errorf("StructFields() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestStructFields_GroupLen(t *testing.T) {
+	t.Parallel()
+	type G struct{ A, B int }
+	fields, err := StructFields(reflect.TypeFor[struct {
+		_ asn1.Extensible
+		G *G `asn1:"group"`
+		C int
+	}]())
+	if err != nil {
+		t.Fatalf("StructFields() error = %v", err)
+	}
+	if g := fields[1]; !g.Params.Group || g.GroupLen != 2 {
+		t.Errorf("StructFields()[1] = %+v, want group with Len 2", g)
+	}
+	if got, want := fields[3].Index, []int{1, 1}; !slices.Equal(got, want) {
+		t.Errorf("StructFields()[3].Index = %v, want %v", got, want)
+	}
+}
+
+func TestStructFields_Inline(t *testing.T) {
+	t.Parallel()
+	type Ext struct {
+		A int
+		asn1.Extensible
+	}
+	type G struct{ A int }
+	type WithGroup struct {
+		G *G `asn1:"group"`
+	}
+	tests := map[string]any{
+		"NotStruct": struct {
+			A int `asn1:"inline"`
+		}{},
+		"PointerToPointer": struct {
+			A **struct{ B int } `asn1:"inline"`
+		}{},
+		"Extensible": struct {
+			A asn1.Extensible `asn1:"inline"`
+		}{},
+		"OtherOption": struct {
+			A struct{ B int } `asn1:"inline,optional"`
+		}{},
+		"Tag": struct {
+			A struct{ B int } `asn1:"inline,tag:1"`
+		}{},
+		"ExtensionMarker": struct {
+			A Ext `asn1:"inline"`
+		}{},
+		"Group": struct {
+			asn1.Extensible
+			A WithGroup `asn1:"inline"`
 		}{},
 	}
 	for name, v := range tests {

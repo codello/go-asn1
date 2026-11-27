@@ -338,7 +338,7 @@ func addressable(v reflect.Value) reflect.Value {
 }
 
 // ensureFieldByIndex returns the nested field of the struct v with the index sequence
-// index. It sets nil embedded struct pointers to new values.
+// index. It sets nil embedded or inline struct pointers to new values.
 func ensureFieldByIndex(v reflect.Value, index []int) (reflect.Value, error) {
 	for i, x := range index {
 		if i > 0 && v.Kind() == reflect.Pointer {

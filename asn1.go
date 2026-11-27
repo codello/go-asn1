@@ -68,11 +68,12 @@
 // which the struct fields are defined, corresponds to the order of data values
 // within the SEQUENCE. Struct members must use exported (upper case) names.
 // Unexported members are ignored. Fields of embedded structs without a tag
-// number are treated as if they were fields of the surrounding struct. During
-// encoding, an embedded pointer must not be nil. Decoding sets a nil embedded
-// pointer to a new value. Exported members can be explicitly ignored by using a
-// `asn1:"-"` struct tag. Additional configuration is possible via struct tags.
-// The following struct tags are supported:
+// number are treated as if they were fields of the surrounding struct. The
+// `asn1:"inline"` struct tag does the same for a field that is not embedded.
+// During encoding, an embedded or inline pointer must not be nil. Decoding sets
+// a nil embedded or inline pointer to a new value. Exported members can be
+// explicitly ignored by using a `asn1:"-"` struct tag. Additional configuration
+// is possible via struct tags. The following struct tags are supported:
 //
 //	tag:x       specifies the ASN.1 tag number; implies ASN.1 CONTEXT SPECIFIC
 //	application specifies that an APPLICATION tag is used
@@ -82,6 +83,8 @@
 //	optional    marks the field as ASN.1 OPTIONAL
 //	omitzero    omit this field if it is a zero value
 //	nullable    allows ASN.1 NULL for this data value
+//	group       marks the field as an extension addition group
+//	inline      treats the fields of the field as fields of the surrounding struct
 //
 // Using the struct tag `asn1:"tag:x"` (where x is a non-negative integer)
 // overrides the intrinsic type of the member type. This corresponds to IMPLICIT
@@ -109,6 +112,13 @@
 // "nullable" field, the field is set to its zero value. During encoding NULL is
 // written if the field contains the zero value for its type. Usually "nullable"
 // is used with pointer types.
+//
+// The `asn1:"group"` struct tag marks an ASN.1 extension addition group. The
+// field must be a pointer to a struct. It cannot have other options. The fields
+// of the struct are encoded as if they were fields of the surrounding struct.
+// If the pointer is nil, the group is absent. Decoding sets the pointer if a
+// field of the group is present. Then all fields of the group that are not
+// optional must be present.
 //
 // Structs can make use of the [Extensible] type to be marked as extensible.
 // This corresponds to the ASN.1 extension marker. See the documentation on
