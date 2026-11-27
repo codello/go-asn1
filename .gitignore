@@ -23,3 +23,6 @@ go.work.sum
 
 # env file
 .env
+
+# Inputs found by fuzzing. Failures get an explicit test.
+testdata/fuzz/

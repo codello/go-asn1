@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"testing"
 	"testing/iotest"
 
@@ -885,6 +886,140 @@ func TestRawReader_AppendTo(t *testing.T) {
 			}
 			if cap(got) > max(2*len(got), 512) {
 				t.Errorf("AppendTo() allocated %d bytes for %d bytes", cap(got), len(got))
+			}
+		})
+	}
+}
+
+// chunkReader returns at most n bytes per Read. It does not implement
+// io.ByteReader, so the Decoder uses its own buffer.
+type chunkReader struct {
+	r io.Reader
+	n int
+}
+
+func (r *chunkReader) Read(p []byte) (int, error) {
+	return r.r.Read(p[:min(len(p), r.n)])
+}
+
+func TestDecoder_NoReadAhead(t *testing.T) {
+	t.Parallel()
+	// A definite-length SEQUENCE with a nested SEQUENCE, followed by other data.
+	value := []byte{0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00, 0x05, 0x00}
+	r := bytes.NewReader(slices.Concat(value, []byte{0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}))
+	d := NewDecoder(&chunkReader{r, 6})
+	for {
+		if _, _, err := d.ReadHeader(); err != nil {
+			t.Fatalf("d.ReadHeader() returned an unexpected error: %s", err)
+		}
+		if d.StackDepth() == 0 {
+			break
+		}
+	}
+	if read := int(r.Size()) - r.Len(); read != len(value) {
+		t.Errorf("d read %d bytes from r, want %d", read, len(value))
+	}
+}
+
+func TestDecoder_SkipRawValue(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		data []byte // the raw value
+		read int    // number of bytes read before Skip
+	}{
+		"Primitive":            {[]byte{0x04, 0x02, 0xAA, 0xBB}, 0},
+		"PrimitivePartial":     {[]byte{0x04, 0x02, 0xAA, 0xBB}, 3},
+		"Constructed":          {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 0},
+		"ConstructedPartial":   {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 5},
+		"IndefinitePartial":    {[]byte{0x30, 0x80, 0x04, 0x01, 0xAA, 0x00, 0x00}, 4},
+		"ConstructedCompleted": {[]byte{0x30, 0x02, 0x05, 0x00}, 4},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := NewDecoder(bytes.NewReader(slices.Concat(tt.data, []byte{0x05, 0x00})))
+			_, r, err := d.ReadRawValue()
+			if err != nil {
+				t.Fatalf("d.ReadRawValue() returned an unexpected error: %s", err)
+			}
+			if _, err = io.ReadFull(r, make([]byte, tt.read)); err != nil {
+				t.Fatalf("io.ReadFull(r) returned an unexpected error: %s", err)
+			}
+			if err = d.Skip(); err != nil {
+				t.Fatalf("d.Skip() returned an unexpected error: %s", err)
+			}
+			if _, err = r.ReadByte(); err != io.EOF {
+				t.Errorf("r.ReadByte() after d.Skip() = %v, want %v", err, io.EOF)
+			}
+			if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
+				t.Errorf("d.ReadHeader() = %s, %v, want %s", h, err, asn1.TagNull)
+			}
+		})
+	}
+}
+
+func TestDecoder_SkipInvalidatesReaders(t *testing.T) {
+	t.Parallel()
+	d := NewDecoder(bytes.NewReader([]byte{0x04, 0x02, 0xAA, 0xBB, 0x05, 0x00}))
+	_, val, err := d.ReadHeader()
+	if err != nil {
+		t.Fatalf("d.ReadHeader() returned an unexpected error: %s", err)
+	}
+	if err = d.Skip(); err != nil {
+		t.Fatalf("d.Skip() returned an unexpected error: %s", err)
+	}
+	if _, err = val.ReadByte(); err != io.EOF {
+		t.Errorf("val.ReadByte() after d.Skip() = %v, want %v", err, io.EOF)
+	}
+	if val.Len() != 0 {
+		t.Errorf("val.Len() after d.Skip() = %d, want 0", val.Len())
+	}
+}
+
+func TestDecoder_SkipRetry(t *testing.T) {
+	t.Parallel()
+	errTransient := errors.New("transient error")
+	tests := map[string]struct {
+		input []any
+		raw   bool // use ReadRawValue instead of ReadHeader
+		read  int  // number of bytes read before Skip
+	}{
+		// The error occurs in the nested SEQUENCE.
+		"RawValue":   {[]any{0x30, 0x06, 0x30, 0x02, errTransient, 0x05, 0x00, 0x05, 0x00}, true, 0},
+		"RawPartial": {[]any{0x30, 0x06, 0x30, 0x02, 0x05, errTransient, 0x00, 0x05, 0x00}, true, 3},
+		"Primitive":  {[]any{0x04, 0x03, 0xAA, errTransient, 0xBB, 0xCC}, false, 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := NewDecoder(&testDataReader{append(tt.input, 0x05, 0x00)})
+			var err error
+			var r *RawReader
+			if tt.raw {
+				if _, r, err = d.ReadRawValue(); err == nil {
+					_, err = io.ReadFull(r, make([]byte, tt.read))
+				}
+			} else {
+				_, _, err = d.ReadHeader()
+			}
+			if err != nil {
+				t.Fatalf("reading the data value returned an unexpected error: %s", err)
+			}
+			if err = d.Skip(); !errors.Is(err, errTransient) {
+				t.Fatalf("d.Skip() = %v, want %v", err, errTransient)
+			}
+			// The RawReader describes the unread bytes of the raw value (8 bytes).
+			if r != nil && d.InputOffset()+int64(r.Len()) != 8 {
+				t.Errorf("after the error: d.InputOffset() = %d, r.Len() = %d, want a sum of 8", d.InputOffset(), r.Len())
+			}
+			if err = d.Skip(); err != nil {
+				t.Fatalf("d.Skip() after the error returned an unexpected error: %s", err)
+			}
+			if d.StackDepth() != 0 {
+				t.Errorf("d.StackDepth() after d.Skip() = %d, want 0", d.StackDepth())
+			}
+			if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
+				t.Errorf("d.ReadHeader() = %s, %v, want %s", h, err, asn1.TagNull)
 			}
 		})
 	}

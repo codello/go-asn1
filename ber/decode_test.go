@@ -78,7 +78,7 @@ func TestUnmarshal_Any(t *testing.T) {
 		"BitString":       {[]byte{0x03, 0x81, 0x04, 0x06, 0x6e, 0x5d, 0xc0}, asn1.BitString{Bytes: []byte{0b01101110, 0b01011101, 0b11000000}, BitLength: 18}},
 		"OID":             {[]byte{0x06, 0x05, 0x28, 0xC2, 0x7B, 0x02, 0x01}, asn1.ObjectIdentifier{1, 0, 8571, 2, 1}},
 		"TagOctetString":  {[]byte{0x04, 0x08, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}, []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef}},
-		"Null":            {[]byte{0x05, 0x81, 0x00}, nil},
+		"Null":            {[]byte{0x05, 0x81, 0x00}, asn1.Null{}},
 		"RawValue":        {[]byte{0x48, 0x04, 0x01, 0x02, 0x03, 0x04}, RawValue{0x48, 0x04, 0x01, 0x02, 0x03, 0x04}},
 	}
 	for name, tc := range tests {
@@ -324,6 +324,31 @@ func TestUnmarshal_Options(t *testing.T) {
 	})
 }
 
+func TestUnmarshal_InvalidOptions(t *testing.T) {
+	t.Parallel()
+	ctx0 := asn1.ClassContextSpecific | 0
+	tests := map[string][]Option{
+		"ImplicitReserved": {Implicit(asn1.TagReserved)},
+		"ExplicitReserved": {Explicit(asn1.TagReserved)},
+		"NullableImplicit": {Nullable(), Implicit(ctx0)},
+		"ImplicitNullable": {Implicit(ctx0), Nullable()},
+		"Overridden":       {Implicit(asn1.TagReserved), Explicit(ctx0)},
+	}
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var i int
+			if err := Unmarshal([]byte{0xA0, 0x03, 0x02, 0x01, 0x15}, &i, opts...); err == nil {
+				t.Error("Unmarshal() error = nil, want error")
+			}
+			d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x00}))
+			if err := UnmarshalDecodeAll(d, new([]int), opts...); err == nil {
+				t.Error("UnmarshalDecodeAll() error = nil, want error")
+			}
+		})
+	}
+}
+
 func TestUnmarshalDecode(t *testing.T) {
 	t.Parallel()
 	d := tlv.NewDecoder(bytes.NewReader([]byte{0x02, 0x01, 0x01, 0x02, 0x01, 0x02}))
@@ -385,6 +410,19 @@ func TestUnmarshal_ErrorOffset(t *testing.T) {
 	}
 	if se.Tag != asn1.TagInteger || se.ByteOffset != 5 {
 		t.Errorf("Unmarshal() error at %s, offset %d, want %s, offset 5", se.Tag, se.ByteOffset, asn1.TagInteger)
+	}
+}
+
+func TestUnmarshal_TagMismatchOffset(t *testing.T) {
+	t.Parallel()
+	// the second element is a BOOLEAN, not an INTEGER
+	err := Unmarshal([]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF}, new([]int))
+	ste, ok := errors.AsType[*StructuralError](err)
+	if !ok {
+		t.Fatalf("Unmarshal() error = %v, want StructuralError", err)
+	}
+	if ste.Tag != asn1.TagBoolean || ste.ByteOffset != 5 {
+		t.Errorf("Unmarshal() error at %s, offset %d, want %s, offset 5", ste.Tag, ste.ByteOffset, asn1.TagBoolean)
 	}
 }
 
@@ -580,6 +618,50 @@ func TestUnmarshal_EmbeddedUnexported(t *testing.T) {
 	}
 }
 
+func TestUnmarshal_EmbeddedPointer(t *testing.T) {
+	t.Parallel()
+	type Base struct{ A int }
+	type outer struct {
+		*Base
+		B bool
+	}
+	data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
+	got, err := Marshal(outer{&Base{5}, true})
+	if err != nil || !bytes.Equal(got, data) {
+		t.Errorf("Marshal() = (% X, %v), want (% X, nil)", got, err, data)
+	}
+	if _, err = Marshal(outer{nil, true}); !errors.As(err, new(*EncodeError)) {
+		t.Errorf("Marshal() with nil pointer error = %v, want EncodeError", err)
+	}
+	var v outer
+	if err = Unmarshal(data, &v); err != nil {
+		t.Fatalf("Unmarshal() returned an unexpected error: %q", err)
+	}
+	if v.Base == nil || v.A != 5 || !v.B {
+		t.Errorf("Unmarshal() = %+v, want {A: 5, B: true}", v)
+	}
+}
+
+func TestUnmarshal_EmbeddedPointerUnexported(t *testing.T) {
+	t.Parallel()
+	type base struct{ A int }
+	type outer struct {
+		*base
+		B bool
+	}
+	data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
+	if err := Unmarshal(data, new(outer)); !errors.As(err, new(*InvalidDecodeError)) {
+		t.Errorf("Unmarshal() into nil pointer error = %v, want InvalidDecodeError", err)
+	}
+	v := outer{base: &base{}}
+	if err := Unmarshal(data, &v); err != nil {
+		t.Fatalf("Unmarshal() returned an unexpected error: %q", err)
+	}
+	if v.A != 5 || !v.B {
+		t.Errorf("Unmarshal() = %+v, want {A: 5, B: true}", v)
+	}
+}
+
 func TestUnmarshalRead_AfterError(t *testing.T) {
 	t.Parallel()
 	// The reader returns the last bytes together with io.EOF. The first call
@@ -612,6 +694,8 @@ func TestUnmarshal_WrongLength(t *testing.T) { //nolint:paralleltest // Other te
 		"Time":      {header(0x0E), new(asn1.Time)},
 		"Date":      {header(0x1F, 0x1F), new(asn1.Date)},
 		"RawValue":  {header(0x04), new(RawValue)},
+		"OID":       {header(0x06), new(asn1.ObjectIdentifier)},
+		"RelOID":    {header(0x0D), new(asn1.RelativeOID)},
 	}
 	for name, tt := range tests { //nolint:paralleltest // The subtests measure runtime.MemStats.TotalAlloc.
 		t.Run(name, func(t *testing.T) {

@@ -6,7 +6,11 @@
 // that the asn1 packages share. It is not part of the public API.
 package internal
 
-import "codello.dev/asn1"
+import (
+	"errors"
+
+	"codello.dev/asn1"
+)
 
 // Option is the common type of the options of the encoding packages. An Option
 // is a value type, so that passing options does not allocate. The zero Option
@@ -35,15 +39,19 @@ func ExplicitOption(tag asn1.Tag) Option { return Option{explicitOption, tag} }
 func NullableOption() Option { return Option{kind: nullableOption} }
 
 // Apply applies opts to p in order. A later option overrides an earlier one.
-func (p *FieldParameters) Apply(opts ...Option) {
+// Apply returns an error if the resulting parameter set is invalid. See
+// [FieldParameters.Validate].
+func (p *FieldParameters) Apply(opts ...Option) error {
 	for _, o := range opts {
 		switch o.kind {
-		case implicitOption:
-			p.Tag, p.Explicit = o.tag, false
-		case explicitOption:
-			p.Tag, p.Explicit = o.tag, true
+		case implicitOption, explicitOption:
+			if o.tag == 0 {
+				return errors.New("tag [UNIVERSAL 0] is reserved")
+			}
+			p.Tag, p.Explicit = o.tag, o.kind == explicitOption
 		case nullableOption:
 			p.Nullable = true
 		}
 	}
+	return p.Validate()
 }

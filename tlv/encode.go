@@ -128,6 +128,10 @@ type Encoder struct {
 	peekAt     int8
 	peekLen    int8
 
+	// flushPending indicates that the flush at the end of a top-level data
+	// value failed.
+	flushPending bool
+
 	// After a failed WriteRawValue call, rawAt of rawLen bytes have been
 	// written.
 	rawLen int
@@ -168,6 +172,7 @@ func (e *Encoder) Reset(w io.Writer) {
 	e.peekAt = 0
 	e.rawLen = 0
 	e.rawAt = 0
+	e.flushPending = false
 }
 
 // WriteHeader writes the next TLV header to the output. At the end of
@@ -187,6 +192,13 @@ func (e *Encoder) Reset(w io.Writer) {
 // consistent state after an error, you can retry the WriteHeader operation
 // (using the same value for h) to resume the previous write operation.
 func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
+	if e.flushPending {
+		if h != e.peekHeader {
+			return nil, errPendingWrite
+		}
+		// retry: h is already written, only the flush failed
+		goto flush
+	}
 	if err := e.finishPrimitive(); err != nil {
 		return nil, err
 	}
@@ -196,12 +208,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	if e.expect != (Header{}) && h != e.expect {
 		return nil, errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
 	}
-	err := e.writeHeader(h)
-	if err == nil && e.StackDepth() == 0 && !h.Constructed && h.Length == 0 {
-		// An empty top-level value ends with its header.
-		err = e.Flush()
-	}
-	if err != nil {
+	if err := e.writeHeader(h); err != nil {
 		if _, ok := errors.AsType[*ioError](err); !ok {
 			// We haven't actually written any data, which means h was invalid, or we got
 			// truncated. Reset peek buffer so that it can be filled on the next call
@@ -210,6 +217,18 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 			err = &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: err}
 		}
 		return nil, err
+	}
+	// A top-level data value ends with its end-of-contents, or with its header
+	// if it is primitive and empty. Then h is complete only after the flush.
+	e.peekHeader = h
+	e.flushPending = h.Tag == TagEndOfContents && e.StackDepth() == 1 || e.root() && !h.Constructed && h.Length == 0
+
+flush:
+	if e.flushPending {
+		if err := e.Flush(); err != nil {
+			return nil, err
+		}
+		e.flushPending = false
 	}
 
 	if h.Tag == TagEndOfContents {
@@ -235,7 +254,7 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 // writeHeader encodes a TLV header into e. If encoding fails or h is not a
 // valid next TLV, an error is returned.
 func (e *Encoder) writeHeader(h Header) error {
-	if h.Tag == TagEndOfContents { //nolint:nestif // This block validates and writes end-of-contents completely.
+	if h.Tag == TagEndOfContents {
 		switch {
 		case h != Header{}:
 			return errInvalidEOC
@@ -245,15 +264,7 @@ func (e *Encoder) writeHeader(h Header) error {
 			return errUnexpectedEOC
 		}
 		if e.curr.header.Length == LengthIndefinite {
-			if err := e.encodeHeader(h); err != nil {
-				return err
-			}
-		}
-		if e.StackDepth() == 1 {
-			// We have ended a top level data value
-			if err := e.buf.Flush(); err != nil {
-				return &ioError{"write", err}
-			}
+			return e.encodeHeader(h)
 		}
 		return nil
 	}

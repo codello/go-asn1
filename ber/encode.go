@@ -138,13 +138,17 @@ type Sequence struct {
 type sequenceElement struct {
 	v      reflect.Value
 	params internal.FieldParameters
+	err    error // invalid options
 }
 
 // Append adds v to the end of s. The options apply to v. Append does not encode
-// v. If v cannot be encoded, [Sequence.MarshalBER] returns the error.
+// v. If v cannot be encoded or the options are invalid, [Sequence.MarshalBER]
+// returns the error.
 func (s *Sequence) Append(v any, opts ...Option) {
 	e := sequenceElement{v: reflect.ValueOf(v)}
-	e.params.Apply(opts...)
+	if err := e.params.Apply(opts...); err != nil {
+		e.err = errors.New("ber: invalid options: " + err.Error())
+	}
 	if s.elements == nil {
 		// Most sequences have a few elements, so this saves allocations.
 		s.elements = make([]sequenceElement, 0, 4)
@@ -159,6 +163,9 @@ func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 	p := &encodePlan{values: make([]planEntry, 0, len(s.elements))}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
+		if e.err != nil {
+			return tlv.Header{}, nil, e.err
+		}
 		if !e.v.IsValid() {
 			return tlv.Header{}, nil, &UnsupportedTypeError{}
 		}
@@ -425,7 +432,9 @@ func Marshal(v any, opts ...Option) ([]byte, error) {
 	s := newEncodeState()
 	defer s.release()
 	var params internal.FieldParameters
-	params.Apply(opts...)
+	if err := params.Apply(opts...); err != nil {
+		return nil, errors.New("ber: invalid options: " + err.Error())
+	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return nil, &UnsupportedTypeError{}
@@ -452,7 +461,9 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 	s := newEncodeState()
 	defer s.release()
 	var params internal.FieldParameters
-	params.Apply(opts...)
+	if err := params.Apply(opts...); err != nil {
+		return errors.New("ber: invalid options: " + err.Error())
+	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return &UnsupportedTypeError{}
@@ -469,7 +480,9 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 // value. See [Marshal] for details.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...Option) error {
 	var params internal.FieldParameters
-	params.Apply(opts...)
+	if err := params.Apply(opts...); err != nil {
+		return errors.New("ber: invalid options: " + err.Error())
+	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return &UnsupportedTypeError{}

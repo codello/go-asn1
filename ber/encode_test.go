@@ -465,6 +465,40 @@ type list struct {
 	Next *list `asn1:"optional"`
 }
 
+func TestMarshal_InvalidOptions(t *testing.T) {
+	t.Parallel()
+	ctx0 := asn1.ClassContextSpecific | 0
+	tests := map[string][]Option{
+		"ImplicitReserved": {Implicit(asn1.TagReserved)},
+		"ExplicitReserved": {Explicit(asn1.TagReserved)},
+		"NullableImplicit": {Nullable(), Implicit(ctx0)},
+		"ImplicitNullable": {Implicit(ctx0), Nullable()},
+	}
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := Marshal(5, opts...); err == nil {
+				t.Error("Marshal() error = nil, want error")
+			}
+			var buf bytes.Buffer
+			if err := MarshalWrite(&buf, 5, opts...); err == nil {
+				t.Error("MarshalWrite() error = nil, want error")
+			}
+			if err := MarshalEncode(tlv.NewEncoder(&buf), 5, opts...); err == nil {
+				t.Error("MarshalEncode() error = nil, want error")
+			}
+			if buf.Len() != 0 {
+				t.Errorf("output = % X, want nothing", buf.Bytes())
+			}
+			var s Sequence
+			s.Append(5, opts...)
+			if _, _, err := s.MarshalBER(); err == nil {
+				t.Error("Sequence.MarshalBER() error = nil, want error")
+			}
+		})
+	}
+}
+
 func TestMarshal_Cycle(t *testing.T) {
 	t.Parallel()
 	l := &list{}

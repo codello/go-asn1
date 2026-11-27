@@ -601,7 +601,7 @@ func makeOidCodec() *codec {
 
 			// In the worst case, we get two values from the first byte (which is
 			// encoded differently) and then every varint is a single byte long.
-			s := make(asn1.ObjectIdentifier, r.Len()+2)
+			s := make(asn1.ObjectIdentifier, 2, min(16, r.Len()+2))
 			if n < 80 {
 				s[0] = n / 40
 				s[1] = n % 40
@@ -609,9 +609,8 @@ func makeOidCodec() *codec {
 				s[0] = 2
 				s[1] = n - 80
 			}
-			var i int
-			i, err = decodeRelativeOID(r, s[2:])
-			*pointerTo[asn1.ObjectIdentifier](v) = s[:2+i]
+			s, err = decodeRelativeOID(r, s)
+			*pointerTo[asn1.ObjectIdentifier](v) = s
 			return err
 		},
 		match: matchTag(asn1.TagOID),
@@ -665,18 +664,15 @@ func makeFloatCodec() *codec {
 				}
 				goto done
 			case b&0x80 == 0x80:
-				ret, err = parseBinaryReal(tag, b, r)
+				ret, err = parseBinaryReal(tag, v.Type(), b, r)
 			default:
-				ret, err = parseDecimalReal(tag, b, r)
+				ret, err = parseDecimalReal(tag, v.Type(), b, r)
 			}
 			if err == io.EOF {
 				// the data value ends within the encoding of the REAL value
 				return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
 			} else if err != nil {
 				return err
-			}
-			if v.OverflowFloat(ret) {
-				return &SyntaxError{Tag: tag, Err: errors.New("float32 overflow")}
 			}
 		done:
 			v.SetFloat(ret)
@@ -737,9 +733,10 @@ func appendReal(dst []byte, f float64) []byte {
 }
 
 // parseBinaryReal parses a float from the REAL representation. b is the first
-// byte of the representation, r contains the remaining bytes.
-func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err error) {
-	s, e, err := parseRealExp(tag, b, r)
+// byte of the representation, r contains the remaining bytes. The result is
+// rounded to the nearest value of the float type t.
+func parseBinaryReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (float64, error) {
+	s, e, err := parseRealExp(tag, t, b, r)
 	if err != nil {
 		return 0, err
 	}
@@ -747,13 +744,17 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 	var m uint64
 	b, err = r.ReadByte()
 	for ; err == nil; b, err = r.ReadByte() {
-		if m&(0xFF<<56) == 0 {
+		if m>>56 == 0 {
 			m = m<<8 | uint64(b)
 			continue
 		}
-		// m is full. A zero byte multiplies the mantissa by 2^8.
-		if b != 0 || e >= math.MaxInt64-8 {
-			return 0, &SyntaxError{Tag: tag, Err: errors.New("mantissa too large")}
+		// m is full. Further bytes only affect the rounding.
+		if e >= math.MaxInt64-8 {
+			return 0, &StructuralError{Tag: tag, Type: t, Err: errors.New("exponent too large")}
+		}
+		if b != 0 {
+			// Some mantissa bits that do not fit into m are not zero, so we need to round up
+			m |= 1
 		}
 		e += 8
 	}
@@ -763,35 +764,41 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 	if m == 0 {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
 	}
-	zeros := bits.LeadingZeros64(m)
-	switch {
-	case zeros >= 11:
-		m <<= zeros - 11
-	case bits.TrailingZeros64(m) >= 11-zeros:
-		// can shift without loss in precision
-		m >>= 11 - zeros
-	default:
-		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
-	}
-	e += int64(11 - zeros)
-	// At this point m is normalized to 52 bits plus a leading 1 in the 53rd least significant bit.
-	// e contains the value that m * 2**e still calculates the value of the float.
-	// We will now transform this into the IEEE754 bit pattern.
 
-	e += 52
-	switch {
-	case e > 1023:
-		return 0, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
-	case e >= -1022:
-		e += 1023
-		return math.Float64frombits((uint64(s) << 63) | uint64(e)<<52 | m&^(1<<52)), nil
+	// The value is m × 2^e. Subnormal numbers have less precision.
+	prec, minExp, maxExp := int64(53), int64(-1074), int64(1024)
+	if t.Bits() == 32 {
+		prec, minExp, maxExp = 24, -149, 128
 	}
-	// subnormal number, the exponent bits are zero
-	shift := -1022 - e
-	if int64(bits.TrailingZeros64(m)) < shift {
-		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
+	if e > maxExp {
+		return 0, &StructuralError{Tag: tag, Type: t, Err: errors.New("value out of range")}
 	}
-	return math.Float64frombits((uint64(s) << 63) | m>>shift), nil
+	n := int64(bits.Len64(m))
+	var f float64
+	if e+n < minExp {
+		// The value is less than half of the smallest subnormal number. Rounds to 0.
+		goto done
+	}
+	prec = min(prec, e+n-minExp)
+	if drop := n - prec; drop > 0 {
+		// Round half to even.
+		half := uint64(1) << (drop - 1)
+		rest := m & (half<<1 - 1)
+		m >>= drop
+		e += drop
+		if rest > half || rest == half && m&1 != 0 {
+			m++
+		}
+	}
+	if e+int64(bits.Len64(m)) > maxExp {
+		return 0, &StructuralError{Tag: tag, Type: t, Err: errors.New("value out of range")}
+	}
+	f = math.Ldexp(float64(m), int(e))
+done:
+	if s != 0 {
+		f = -f
+	}
+	return f, nil
 }
 
 // parseRealExp parses the sign and exponent of an ASN.1 REAL value. The raw
@@ -799,7 +806,7 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 // encoding.
 //
 // See Section 8.5 of Rec. ITU-T X.690, in particular Section 8.5.7.
-func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, err error) {
+func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (s byte, e int64, err error) {
 	s = (b & 0x40) >> 6     // bit 7 of b
 	base := (b & 0x30) >> 4 // bit 6 and 5 of b
 	// we keep the binary code of the base for simpler computations later on
@@ -819,7 +826,7 @@ func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, er
 	}
 	for i := byte(0); i < es; i++ {
 		if i == 8 {
-			return s, e, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
+			return s, e, &StructuralError{Tag: tag, Type: t, Err: errors.New("exponent too large")}
 		}
 		if b, err = r.ReadByte(); err != nil {
 			return s, e, err
@@ -836,17 +843,17 @@ func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, er
 	// float64 uses base 2.
 	// Scale the exponent for other bases and apply the correction factor.
 	if e > math.MaxInt64>>2 || e < math.MinInt64>>2 {
-		return s, e, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
+		return s, e, &StructuralError{Tag: tag, Type: t, Err: errors.New("exponent too large")}
 	}
 	e = e<<base + e*int64(base&0b01)
 	e += int64(f)
 	return s, e, err
 }
 
-// parseDecimalReal parses a float64 value from the decimal representation of a
+// parseDecimalReal parses a float value from the decimal representation of a
 // REAL value. b contains the first byte of the representation, r the remaining
-// bytes.
-func parseDecimalReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (float64, error) {
+// bytes. The result is rounded to the nearest value of the float type t.
+func parseDecimalReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (float64, error) {
 	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return 0, err
@@ -864,9 +871,10 @@ func parseDecimalReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (float64, error)
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number")}
 	}
 
-	f, err := strconv.ParseFloat(s, 64)
+	f, err := strconv.ParseFloat(s, t.Bits())
 	if err != nil {
-		return 0, &SyntaxError{Tag: tag, Err: err}
+		// s is valid, so the value is out of range.
+		return 0, &StructuralError{Tag: tag, Type: t, Err: errors.New("value out of range")}
 	}
 	return f, nil
 }
@@ -879,7 +887,9 @@ func validateDecimalReal(s string, nr byte) bool {
 	if s == "" {
 		return false
 	}
-	check := uint(^s[0]&0x04) >> 2 // 1 if s[0] == '+' or '0', 0 if s[0] == '-'
+	// Zero has its own encodings (Rec. ITU-T X.690, 8.5.2 and 8.5.3), so the
+	// sum of the digits must not be zero.
+	var check uint
 	if s[0] == '+' || s[0] == '-' {
 		s = s[1:]
 	}
@@ -978,9 +988,9 @@ func makeBigFloatCodec() *codec {
 					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 				}
 			case b&0x80 == 0x80:
-				ret, err = parseBinaryBigReal(tag, b, r)
+				ret, err = parseBinaryBigReal(tag, v.Type(), b, r)
 			default:
-				ret, err = parseDecimalBigReal(tag, b, r)
+				ret, err = parseDecimalBigReal(tag, v.Type(), b, r)
 			}
 			if err == io.EOF {
 				// the data value ends within the encoding of the REAL value
@@ -1044,8 +1054,8 @@ func appendBigReal(dst []byte, x *big.Float) []byte {
 }
 
 // parseBinaryBigReal parses a REAL in binary representation into a big.Float.
-func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, error) {
-	s, e, err := parseRealExp(tag, b, r)
+func parseBinaryBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (*big.Float, error) {
+	s, e, err := parseRealExp(tag, t, b, r)
 	if err != nil {
 		return nil, err
 	}
@@ -1058,7 +1068,7 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
 	}
 	if n := int64(m.BitLen()); e < big.MinExp-n || e > big.MaxExp-n {
-		return nil, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
+		return nil, &StructuralError{Tag: tag, Type: t, Err: errors.New("exponent too large")}
 	}
 	ret := new(big.Float).SetMantExp(new(big.Float).SetInt(m), int(e))
 	if s != 0 {
@@ -1068,7 +1078,7 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 }
 
 // parseDecimalBigReal parses a REAL in decimal representation into a big.Float.
-func parseDecimalBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, error) {
+func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (*big.Float, error) {
 	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return nil, err
@@ -1088,7 +1098,8 @@ func parseDecimalBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, 
 
 	f, _, err := new(big.Float).SetPrec(128).Parse(s, 10)
 	if err != nil {
-		return nil, &SyntaxError{Tag: tag, Err: err}
+		// s is valid, so the value is out of range.
+		return nil, &StructuralError{Tag: tag, Type: t, Err: errors.New("value out of range")}
 	}
 	return f, nil
 }
@@ -1250,6 +1261,9 @@ func makeRelativeOIDCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			oid := valueOf[asn1.RelativeOID](v)
+			if !oid.IsValid() {
+				return &EncodeError{v, errors.New("invalid asn1.RelativeOID")}
+			}
 			b := p.reserveBuffer(vlqSize(oid))
 			for _, n := range oid {
 				b = vlq.Append(b, n)
@@ -1265,14 +1279,11 @@ func makeRelativeOIDCodec() *codec {
 			if h.Constructed {
 				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
 			}
-			oid := pointerTo[asn1.RelativeOID](v)
-			s := *oid
-			if s == nil || len(s) < r.Len() {
-				s = make(asn1.RelativeOID, r.Len())
+			if r.Len() == 0 {
+				return &SyntaxError{Tag: h.Tag, Err: errors.New("zero length RELATIVE-OID")}
 			}
-			var i int
-			i, err = decodeRelativeOID(r, s)
-			*oid = s[:i]
+			oid := pointerTo[asn1.RelativeOID](v)
+			*oid, err = decodeRelativeOID(r, (*oid)[:0])
 			return err
 		},
 		match: matchTag(asn1.TagRelativeOID),
@@ -1288,23 +1299,18 @@ func vlqSize(ns []uint) int {
 	return l
 }
 
-// decodeRelativeOID decodes OID components from r into buf. The buf must be
-// large enough to hold all OID components or this method panics. The number of
-// decoded OID components and any error encountered are returned.
-func decodeRelativeOID(r *tlv.ValueReader, buf []uint) (i int, err error) {
-	var v uint
+// decodeRelativeOID appends the OID components of r to dst and returns the
+// extended slice.
+func decodeRelativeOID[S ~[]uint](r *tlv.ValueReader, dst S) (S, error) {
 	for {
-		v, err = decodeSubidentifier(r)
-		if err != nil {
-			break
+		n, err := decodeSubidentifier(r)
+		if err == io.EOF {
+			return dst, nil
+		} else if err != nil {
+			return dst, err
 		}
-		buf[i] = v
-		i++
+		dst = append(dst, n)
 	}
-	if err == io.EOF {
-		err = nil
-	}
-	return i, err
 }
 
 // decodeSubidentifier decodes the next sub-identifier of an OID or
@@ -1705,7 +1711,11 @@ func makeStructCodec(t reflect.Type) *codec {
 				if f.Type == internal.ExtensibleType {
 					continue
 				}
-				if err := cs[i].planValue(p, v.FieldByIndex(f.Index), f.Params); err != nil {
+				fv, err := v.FieldByIndexErr(f.Index)
+				if err != nil {
+					return &EncodeError{v, errors.New("nil embedded struct pointer")}
+				}
+				if err = cs[i].planValue(p, fv, f.Params); err != nil {
 					return err
 				}
 			}
@@ -1726,6 +1736,10 @@ func makeStructCodec(t reflect.Type) *codec {
 					extensible = true
 					continue
 				}
+				fv, err := ensureFieldByIndex(v, f.Index)
+				if err != nil {
+					return err
+				}
 				next, err := d.PeekHeader()
 				if err != nil {
 					return err
@@ -1737,7 +1751,7 @@ func makeStructCodec(t reflect.Type) *codec {
 					continue
 				}
 				offset := d.InputOffset()
-				err = cs[i].decodeValue(d, v.FieldByIndex(f.Index), f.Params)
+				err = cs[i].decodeValue(d, fv, f.Params)
 				if f.Params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
 					continue
 				} else if err != nil {

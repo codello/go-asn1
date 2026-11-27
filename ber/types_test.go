@@ -435,24 +435,48 @@ func TestFloatCodec(t *testing.T) {
 		"DecimalNR2Invalid": {data: append([]byte{0x09, 0x08, 0x02}, []byte("+57.5e2")...), wantErr: &SyntaxError{}},
 		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: 2.5e2},
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
-		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: 0},
+		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), wantErr: &SyntaxError{}},
+		"DecimalZero":       {data: append([]byte{0x09, 0x02, 0x01}, []byte("0")...), wantErr: &SyntaxError{}},
+		"DecimalPosZero":    {data: append([]byte{0x09, 0x03, 0x01}, []byte("+0")...), wantErr: &SyntaxError{}},
+		"DecimalNegZero":    {data: append([]byte{0x09, 0x03, 0x01}, []byte("-0")...), wantErr: &SyntaxError{}},
+		"DecimalUnderflow":  {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E-400")...), val: 0},
+		"DecimalOverflow":   {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+400")...), wantErr: &StructuralError{}},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 		"LongExponentForm":  {data: []byte{0x09, 0x04, 0x83, 0x01, 0x01, 0x05}, val: 10},
 		// base 16, exponent 2^62
-		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &StructuralError{}},
 		"ExponentSizeZero": {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: &SyntaxError{}},
-		// 2^-1075 is smaller than the smallest subnormal number
-		"Underflow": {data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCD, 0x01}, wantErr: &SyntaxError{}},
-		"Overflow":  {data: []byte{0x09, 0x04, 0x81, 0x04, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		// 2^-1075 is half of the smallest subnormal number, rounds to even
+		"Underflow": {data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCD, 0x01}, val: 0},
+		// 3 × 2^-1076 rounds up to the smallest subnormal number
+		"UnderflowRoundUp": {data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCC, 0x03}, val: math.SmallestNonzeroFloat64},
+		// 3 × 2^-1075 rounds to even
+		"SubnormalRoundEven": {data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCD, 0x03}, val: 2 * math.SmallestNonzeroFloat64},
+		"Overflow":           {data: []byte{0x09, 0x04, 0x81, 0x04, 0x00, 0x01}, wantErr: &StructuralError{}},
+		// (2^53-1) × 2^971 is the largest float64, 2^53 × 2^971 overflows
+		"Max":           {data: []byte{0x09, 0x0A, 0x81, 0x03, 0xCB, 0x1F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, val: math.MaxFloat64},
+		"RoundOverflow": {data: []byte{0x09, 0x0A, 0x81, 0x03, 0xCA, 0x3F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, wantErr: &StructuralError{}},
 		// mantissa 2^64 in 9 octets
 		"LongMantissa": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, val: 0x1p64},
 		// mantissa 2^64+16 needs more than 53 bits
-		"LongMantissaPrecision": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}, wantErr: &SyntaxError{}},
+		"LongMantissaRound": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}, val: 0x1p64},
+		// mantissa 2^64+2^11 is exactly between two float64 values
+		"LongMantissaTie": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00}, val: 0x1p64},
+		// mantissa 2^64+2^11+1, the last octet makes the value larger than the tie
+		"LongMantissaSticky": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x01}, val: 0x1p64 + 0x1p12},
+		// mantissa 2^53+1 rounds to even, 2^53+3 rounds up
+		"RoundEven": {data: []byte{0x09, 0x09, 0x80, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, val: 0x1p53},
+		"RoundUp":   {data: []byte{0x09, 0x09, 0x80, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03}, val: 0x1p53 + 4},
 	})
 	testCodec(t, nil, nil, map[string]testCase[float32]{
 		// Unmarshal
-		"BinaryOverflow":  {data: []byte{0x09, 0x04, 0x81, 0x01, 0x00, 0x01}, wantErr: &SyntaxError{}},
-		"DecimalOverflow": {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+300")...), wantErr: &SyntaxError{}},
+		"BinaryOverflow":  {data: []byte{0x09, 0x04, 0x81, 0x01, 0x00, 0x01}, wantErr: &StructuralError{}},
+		"DecimalOverflow": {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+300")...), wantErr: &StructuralError{}},
+		"Underflow":       {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E-300")...), val: 0},
+		// (2^24+1) × 2^30 + 1 is larger than the tie 2^24+1. A float64 cannot
+		// hold the value, so rounding through float64 gives 2^24.
+		"BinaryRound":  {data: []byte{0x09, 0x09, 0x80, 0xE2, 0x40, 0x00, 0x00, 0x40, 0x00, 0x00, 0x01}, val: 0x1p24 + 2},
+		"DecimalRound": {data: append([]byte{0x09, 0x13, 0x02}, []byte("16777217.000000001")...), val: 0x1p24 + 2},
 	})
 }
 
@@ -478,6 +502,61 @@ func TestFloatCodec_RoundTrip(t *testing.T) {
 	}
 }
 
+func TestFloatCodec_Rounding(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 100_000 {
+		mant := make([]byte, 1+r.IntN(12))
+		for i := range mant {
+			mant[i] = byte(r.Uint32())
+		}
+		mant[0] |= 1 // the mantissa must not be zero
+		exp := r.IntN(2400) - 1250
+		neg := r.IntN(2) == 1
+
+		b := byte(0x80)
+		if neg {
+			b |= 0x40
+		}
+		data := []byte{b}
+		if exp >= -128 && exp < 128 {
+			data = append(data, byte(exp))
+		} else {
+			data[0] |= 0x01 // two exponent octets
+			data = append(data, byte(exp>>8), byte(exp))
+		}
+		data = append(data, mant...)
+		data = append([]byte{0x09, byte(len(data))}, data...)
+
+		x := new(big.Float).SetMantExp(new(big.Float).SetInt(new(big.Int).SetBytes(mant)), exp)
+		if neg {
+			x.Neg(x)
+		}
+
+		want64, _ := x.Float64()
+		var got64 float64
+		err := Unmarshal(data, &got64)
+		if math.IsInf(want64, 0) {
+			if _, ok := errors.AsType[*StructuralError](err); !ok {
+				t.Fatalf("Unmarshal(% X) into float64 error = %v, want StructuralError", data, err)
+			}
+		} else if err != nil || math.Float64bits(got64) != math.Float64bits(want64) {
+			t.Fatalf("Unmarshal(% X) into float64 = %v, %v, want %v", data, got64, err, want64)
+		}
+
+		want32, _ := x.Float32()
+		var got32 float32
+		err = Unmarshal(data, &got32)
+		if math.IsInf(float64(want32), 0) {
+			if _, ok := errors.AsType[*StructuralError](err); !ok {
+				t.Fatalf("Unmarshal(% X) into float32 error = %v, want StructuralError", data, err)
+			}
+		} else if err != nil || math.Float32bits(got32) != math.Float32bits(want32) {
+			t.Fatalf("Unmarshal(% X) into float32 = %v, %v, want %v", data, got32, err, want32)
+		}
+	}
+}
+
 func TestBigFloatCodec(t *testing.T) {
 	t.Parallel()
 	testCodec(t, map[string]testCase[*big.Float]{
@@ -498,13 +577,14 @@ func TestBigFloatCodec(t *testing.T) {
 		"DecimalNR2Invalid": {data: append([]byte{0x09, 0x08, 0x02}, []byte("+57.5e2")...), wantErr: &SyntaxError{}},
 		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: big.NewFloat(2.5e2)},
 		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: &SyntaxError{}},
-		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: big.NewFloat(0)},
+		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), wantErr: &SyntaxError{}},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 		"NaN":               {data: []byte{0x09, 0x01, 0x42}, wantErr: &StructuralError{}},
 		// exponent 2^32
-		"ExponentTooLarge": {data: []byte{0x09, 0x08, 0x83, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		"ExponentTooLarge": {data: []byte{0x09, 0x08, 0x83, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &StructuralError{}},
 		// base 16, exponent 2^62
-		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &StructuralError{}},
+		"DecimalOverflow":  {data: append([]byte{0x09, 0x0F, 0x03}, []byte("1E+99999999999")...), wantErr: &StructuralError{}},
 	})
 }
 
@@ -570,9 +650,12 @@ func TestRelativeOIDCodec(t *testing.T) {
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.RelativeOID{8571, 3, 2}, data: []byte{0x0D, 0x04, 0xC2, 0x7B, 0x03, 0x02}},
 		"Single": {val: asn1.RelativeOID{5}, data: []byte{0x0D, 0x01, 0x05}},
-		"Empty":  {val: asn1.RelativeOID{}, data: []byte{0x0D, 0x00}},
-	}, nil, map[string]testCase[asn1.RelativeOID]{
+	}, map[string]testCase[asn1.RelativeOID]{
+		// Marshal
+		"Empty": {val: asn1.RelativeOID{}, wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.RelativeOID]{
 		// Unmarshal
+		"Empty":             {data: []byte{0x0D, 0x00}, wantErr: &SyntaxError{}},
 		"IncompleteInteger": {data: []byte{0x0D, 0x02, 0x86, 0xf7}, wantErr: &SyntaxError{}},
 	})
 }
@@ -751,6 +834,8 @@ func TestUTCTimeCodec(t *testing.T) {
 	}, map[string]testCase[asn1.UTCTime]{
 		// Marshal
 		"SecondsOffset": {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", 20))), wantErr: &EncodeError{}},
+		"LocalTime":     {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, asn1.LocalTime)), wantErr: &EncodeError{}},
+		"Fraction":      {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 1, time.UTC)), wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.UTCTime]{
 		// Unmarshal
 		"NoSeconds": {data: append([]byte{0x17, 0x0B}, []byte("9604152030Z")...), val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},

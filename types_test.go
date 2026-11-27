@@ -177,7 +177,12 @@ func TestTimeTypes_IsValid(t *testing.T) {
 	}{
 		"Time":                  {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
 		"TimeSecondsOffset":     {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
+		"UTCTime":               {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
+		"UTCTimeMinuteOffset":   {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.FixedZone("", -5*3600))), true},
 		"UTCTimeSecondsOffset":  {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
+		"UTCTimeFraction":       {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.UTC)), false},
+		"UTCTimeASN1Local":      {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, LocalTime)), false},
+		"UTCTimeLocal":          {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.Local)), false},
 		"GeneralizedTimeOffset": {GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
 		"Date":                  {Date(time.Date(1582, 1, 1, 0, 0, 0, 0, time.Local)), true},
 		"DateProleptic":         {Date(time.Date(1581, 12, 31, 0, 0, 0, 0, time.Local)), false},

@@ -23,8 +23,10 @@
 //     data value must match the length of the array exactly.
 //   - When decoding a constructed encoding into an array, the number of data values
 //     in the sequence must match the length of the array exactly.
-//   - Decoding into an interface{} will decode known types as their corresponding
-//     Go values. Unrecognized types will be stored as [RawValue].
+//   - Decoding into a nil interface{} will decode known types as their
+//     corresponding Go values. Unrecognized types will be stored as [RawValue].
+//     Decoding into a non-nil interface decodes into a value of its dynamic type
+//     and stores that value in the interface.
 //
 // [Rec. ITU-T X.690]: https://www.itu.int/rec/T-REC-X.690
 // [A Layman's Guide to a Subset of ASN.1, BER, and DER]: http://luca.ntop.org/Teaching/Appunti/asn1.html

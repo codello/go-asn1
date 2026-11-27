@@ -160,16 +160,9 @@ func makePointerCodec(t reflect.Type) *codec {
 
 // makeInterfaceCodec returns the codec for the interface type t. It uses the
 // codec of the dynamic type. A nil interface cannot be encoded. Decoding into a
-// nil empty interface selects the Go type by the tag. Otherwise, the interface
-// must hold a non-nil pointer. An interface is zero if it is nil.
+// nil empty interface selects the Go type by the tag. Decoding into a non-nil
+// interface keeps the dynamic type. An interface is zero if it is nil.
 func makeInterfaceCodec(t reflect.Type) *codec {
-	// pointer returns the non-nil pointer held by v, or an invalid value.
-	pointer := func(v reflect.Value) reflect.Value {
-		if v.IsNil() || v.Elem().Kind() != reflect.Pointer || v.Elem().IsNil() {
-			return reflect.Value{}
-		}
-		return v.Elem()
-	}
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			if v.IsNil() {
@@ -178,24 +171,32 @@ func makeInterfaceCodec(t reflect.Type) *codec {
 			return codecFor(v.Elem().Type()).marshal(p, v.Elem(), tag)
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			if v.IsNil() && t.NumMethod() == 0 {
-				return unmarshalAny(d, v)
-			}
-			e := pointer(v)
-			if !e.IsValid() {
+			if v.IsNil() {
+				if t.NumMethod() == 0 {
+					return unmarshalAny(d, v)
+				}
 				return &InvalidDecodeError{Value: v}
 			}
-			return codecFor(e.Type()).unmarshal(d, e)
+			e := v.Elem()
+			if e.Kind() == reflect.Pointer && !e.IsNil() {
+				// The pointer does not change. A pointer can refer to v itself.
+				return codecFor(e.Type()).unmarshal(d, e)
+			}
+			// The value of an interface is not addressable, so decode into a
+			// copy.
+			e = addressable(e)
+			err := codecFor(e.Type()).unmarshal(d, e)
+			v.Set(e)
+			return err
 		},
 		match: func(v reflect.Value, tag asn1.Tag) bool {
-			e := pointer(v)
-			if !e.IsValid() {
+			if v.IsNil() {
 				// unmarshalAny accepts all tags. Otherwise, unmarshal reports
 				// the error.
 				return true
 			}
-			c := codecFor(e.Type())
-			return c.match == nil || c.match(e, tag)
+			c := codecFor(v.Elem().Type())
+			return c.match == nil || c.match(v.Elem(), tag)
 		},
 		isZero: func(v reflect.Value) bool { return v.IsNil() },
 	}
@@ -321,6 +322,25 @@ func addressable(v reflect.Value) reflect.Value {
 	c := reflect.New(v.Type()).Elem()
 	c.Set(v)
 	return c
+}
+
+// ensureFieldByIndex returns the nested field of the struct v with the index sequence
+// index. It sets nil embedded struct pointers to new values.
+func ensureFieldByIndex(v reflect.Value, index []int) (reflect.Value, error) {
+	for i, x := range index {
+		if i > 0 && v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				if !v.CanSet() {
+					return reflect.Value{}, &InvalidDecodeError{Value: v,
+						msg: "cannot set embedded pointer to unexported struct type " + v.Type().Elem().String()}
+				}
+				v.Set(reflect.New(v.Type().Elem()))
+			}
+			v = v.Elem()
+		}
+		v = v.Field(x)
+	}
+	return v, nil
 }
 
 //endregion

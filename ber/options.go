@@ -16,12 +16,14 @@ import (
 type Option = internal.Option
 
 // Implicit returns an Option that uses IMPLICIT tagging with tag. The tag
-// replaces the tag of the data value.
+// replaces the tag of the data value. The tag must not be [asn1.TagReserved].
 func Implicit(tag asn1.Tag) Option { return internal.ImplicitOption(tag) }
 
 // Explicit returns an Option that uses EXPLICIT tagging with tag. The data
-// value is wrapped in a constructed data value with tag.
+// value is wrapped in a constructed data value with tag. The tag must not be
+// [asn1.TagReserved].
 func Explicit(tag asn1.Tag) Option { return internal.ExplicitOption(tag) }
 
-// Nullable returns an Option that allows the data value to be NULL.
+// Nullable returns an Option that allows the data value to be NULL. A nullable
+// data value cannot have an IMPLICIT tag.
 func Nullable() Option { return internal.NullableOption() }

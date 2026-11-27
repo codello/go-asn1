@@ -621,3 +621,78 @@ func TestEncoder_LongTagAllocs(t *testing.T) { //nolint:paralleltest // testing.
 		t.Errorf("WriteHeader with a long-form tag allocates %v times, want 0", allocs)
 	}
 }
+
+// failOnceWriter fails the first Write call after fail is set. It does not
+// implement io.ByteWriter, so the Encoder uses its own buffer.
+type failOnceWriter struct {
+	buf  bytes.Buffer
+	fail bool
+}
+
+var errFailOnce = errors.New("transient write error")
+
+func (w *failOnceWriter) Write(p []byte) (int, error) {
+	if w.fail {
+		w.fail = false
+		return 0, errFailOnce
+	}
+	return w.buf.Write(p)
+}
+
+func TestEncoder_RecoverFromFlushError(t *testing.T) {
+	t.Parallel()
+	null := Header{asn1.TagNull, false, 0}
+	tests := map[string]struct {
+		before  []Header // headers written before the write error
+		failing Header   // header whose flush fails
+		flush   bool     // call Flush before WriteHeader is retried
+		depth   int      // stack depth after the error
+		want    []byte
+	}{
+		"EmptyPrimitiveFlush": {nil, null, true, 0, []byte{0x05, 0x00, 0x05, 0x00}},
+		"EmptyPrimitiveRetry": {nil, null, false, 0, []byte{0x05, 0x00, 0x05, 0x00}},
+		"EndOfContentsFlush": {[]Header{{asn1.TagSequence, true, 2}, null}, EndOfContents, true, 1,
+			[]byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
+		"EndOfContentsRetry": {[]Header{{asn1.TagSequence, true, 2}, null}, EndOfContents, false, 1,
+			[]byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := new(failOnceWriter)
+			e := NewEncoder(w)
+			for _, h := range tt.before {
+				if _, err := e.WriteHeader(h); err != nil {
+					t.Fatalf("e.WriteHeader(%s) returned an unexpected error: %s", h, err)
+				}
+			}
+			w.fail = true
+			if _, err := e.WriteHeader(tt.failing); !errors.Is(err, errFailOnce) {
+				t.Fatalf("e.WriteHeader(%s) = %v, want %v", tt.failing, err, errFailOnce)
+			}
+			// The failing header is not applied to the state yet.
+			if e.StackDepth() != tt.depth {
+				t.Errorf("e.StackDepth() after the error = %d, want %d", e.StackDepth(), tt.depth)
+			}
+			if tt.flush {
+				if err := e.Flush(); err != nil {
+					t.Fatalf("e.Flush() returned an unexpected error: %s", err)
+				}
+				// Only WriteHeader changes the state.
+				if e.StackDepth() != tt.depth {
+					t.Errorf("e.StackDepth() after e.Flush() = %d, want %d", e.StackDepth(), tt.depth)
+				}
+			}
+			if _, err := e.WriteHeader(tt.failing); err != nil {
+				t.Fatalf("retry of e.WriteHeader(%s) returned an unexpected error: %s", tt.failing, err)
+			}
+			// The next top-level data value must be written normally.
+			if _, err := e.WriteHeader(null); err != nil {
+				t.Fatalf("e.WriteHeader(%s) returned an unexpected error: %s", null, err)
+			}
+			if !bytes.Equal(w.buf.Bytes(), tt.want) {
+				t.Errorf("output = % x, want % x", w.buf.Bytes(), tt.want)
+			}
+		})
+	}
+}

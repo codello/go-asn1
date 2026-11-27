@@ -7,9 +7,12 @@ package ber
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
+
+	"codello.dev/asn1"
 )
 
 type recursiveList struct {
@@ -128,10 +131,91 @@ func TestCodec_Interface(t *testing.T) {
 	})
 	t.Run("UnmarshalNonPointer", func(t *testing.T) {
 		t.Parallel()
+		// The dynamic type is kept.
+		v := struct{ A any }{int8(5)}
+		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &v); err != nil || v.A != int8(7) {
+			t.Errorf("Unmarshal() = %v, A = %#v, want nil, int8(7)", err, v.A)
+		}
+	})
+	t.Run("UnmarshalNonPointerMismatch", func(t *testing.T) {
+		t.Parallel()
 		v := struct{ A any }{5}
+		err := Unmarshal([]byte{0x30, 0x03, 0x04, 0x01, 0x07}, &v)
+		if _, ok := errors.AsType[*StructuralError](err); !ok {
+			t.Errorf("Unmarshal() error = %v, want StructuralError", err)
+		}
+	})
+	t.Run("UnmarshalNilPointer", func(t *testing.T) {
+		t.Parallel()
+		v := struct{ A any }{(*int)(nil)}
 		err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &v)
+		if p, ok := v.A.(*int); err != nil || !ok || p == nil || *p != 7 {
+			t.Errorf("Unmarshal() = %v, A = %#v, want nil, pointer to 7", err, v.A)
+		}
+	})
+	t.Run("UnmarshalTwice", func(t *testing.T) {
+		t.Parallel()
+		var v struct{ A any }
+		for _, want := range []int{5, 7} {
+			if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, byte(want)}, &v); err != nil || v.A != want {
+				t.Errorf("Unmarshal() = %v, A = %#v, want nil, %d", err, v.A, want)
+			}
+		}
+	})
+	t.Run("UnmarshalNonEmptyInterface", func(t *testing.T) {
+		t.Parallel()
+		v := struct{ A fmt.Stringer }{asn1.ObjectIdentifier{1, 2}}
+		err := Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &v)
+		if want := (asn1.ObjectIdentifier{1, 2, 3}); err != nil || !reflect.DeepEqual(v.A, want) {
+			t.Errorf("Unmarshal() = %v, A = %v, want nil, %v", err, v.A, want)
+		}
+	})
+	t.Run("UnmarshalNilNonEmptyInterface", func(t *testing.T) {
+		t.Parallel()
+		var v struct{ A fmt.Stringer }
+		err := Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &v)
 		if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
 			t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
+		}
+	})
+}
+
+func TestCodec_InterfaceNull(t *testing.T) {
+	t.Parallel()
+	type nullable struct {
+		A any `asn1:"tag:0,explicit,nullable"`
+	}
+	tests := map[string]struct {
+		val  any
+		data []byte
+		want any // decoded value of val, if different
+	}{
+		"Null":        {struct{ A any }{asn1.Null{}}, []byte{0x30, 0x02, 0x05, 0x00}, nil},
+		"NullableNil": {nullable{}, []byte{0x30, 0x04, 0xA0, 0x02, 0x05, 0x00}, nil},
+		// Nil and NULL have the same encoding. A nullable value decodes as nil.
+		"NullableNull": {nullable{asn1.Null{}}, []byte{0x30, 0x04, 0xA0, 0x02, 0x05, 0x00}, nullable{}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Marshal(tt.val)
+			if err != nil || !bytes.Equal(got, tt.data) {
+				t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.data)
+			}
+			want := tt.val
+			if tt.want != nil {
+				want = tt.want
+			}
+			v := reflect.New(reflect.TypeOf(tt.val))
+			if err = Unmarshal(tt.data, v.Interface()); err != nil || v.Elem().Interface() != want {
+				t.Errorf("Unmarshal() = (%v, %v), want (%v, nil)", v.Elem().Interface(), err, want)
+			}
+		})
+	}
+	t.Run("NilWithoutNullable", func(t *testing.T) {
+		t.Parallel()
+		if _, err := Marshal(struct{ A any }{}); !errors.As(err, new(*EncodeError)) {
+			t.Errorf("Marshal() error = %v, want EncodeError", err)
 		}
 	})
 }

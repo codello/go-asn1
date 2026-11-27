@@ -37,6 +37,24 @@ func TestStructFields(t *testing.T) {
 				Embedded `asn1:"tag:1,optional"`
 			}{}, 2,
 		},
+		"EmbeddedPointer": {
+			struct {
+				X string
+				*Embedded
+			}{}, 3,
+		},
+		"EmbeddedPointerTag": {
+			struct {
+				X         string
+				*Embedded `asn1:"tag:1,optional"`
+			}{}, 2,
+		},
+		"EmbeddedExtensiblePointer": {
+			struct {
+				X string
+				*asn1.Extensible
+			}{}, 2,
+		},
 		"NonExported": {
 			struct {
 				a int
@@ -93,8 +111,8 @@ func TestParseFieldParameters(t *testing.T) {
 		"ClassAfter":  {"tag:5,private", FieldParameters{Tag: asn1.ClassPrivate | 5}},
 		"Universal":   {"universal,tag:16", FieldParameters{Tag: asn1.ClassUniversal | 16}},
 		"Explicit":    {"explicit,tag:0", FieldParameters{Tag: asn1.ClassContextSpecific, Explicit: true}},
-		"All": {"tag:1,optional,omitzero,nullable", FieldParameters{
-			Tag: asn1.ClassContextSpecific | 1, Optional: true, OmitZero: true, Nullable: true}},
+		"All": {"tag:1,explicit,optional,omitzero,nullable", FieldParameters{
+			Tag: asn1.ClassContextSpecific | 1, Explicit: true, Optional: true, OmitZero: true, Nullable: true}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -129,6 +147,7 @@ func TestParseFieldParameters_Errors(t *testing.T) {
 		"ClassWithoutTag":  {"application", "class without tag number"},
 		"ExplicitNoTag":    {"explicit", "explicit without tag number"},
 		"UniversalZero":    {"universal,tag:0", "reserved"},
+		"NullableImplicit": {"tag:0,nullable", "nullable with implicit tag"},
 		"IgnoreWithOthers": {"-,optional", `option "-"`},
 	}
 	for name, tt := range tests {
@@ -169,6 +188,23 @@ func TestStructFields_Error(t *testing.T) {
 			t.Parallel()
 			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
 				t.Errorf("StructFields() error = %v, want error for struct field A", err)
+			}
+		})
+	}
+}
+
+func TestStructFields_Cycle(t *testing.T) {
+	t.Parallel()
+	type A struct {
+		X int
+		*A
+	}
+	type B struct{ *A }
+	for name, v := range map[string]any{"Direct": A{}, "Indirect": B{}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "cycle") {
+				t.Errorf("StructFields() error = %v, want cycle error", err)
 			}
 		})
 	}

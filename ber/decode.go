@@ -76,17 +76,8 @@ func (e *InvalidDecodeError) Error() string {
 		return "ber: cannot decode into nil value"
 	}
 	switch {
-	case e.Value.Kind() == reflect.Interface:
-		if e.Value.IsNil() {
-			return "ber: cannot decode into nil interface of type " + e.Value.Type().String()
-		}
-		el := e.Value.Elem()
-		if el.Kind() != reflect.Pointer {
-			return "ber: cannot decode into non-addressable interface value of type " + el.Type().String()
-		}
-		if el.IsNil() {
-			return "ber: cannot decode into non-addressable nil pointer of type " + el.Type().String()
-		}
+	case e.Value.Kind() == reflect.Interface && e.Value.IsNil():
+		return "ber: cannot decode into nil interface of type " + e.Value.Type().String()
 	case e.Value.Kind() == reflect.Pointer && e.Value.IsNil():
 		return "ber: cannot decode into nil pointer of type " + e.Value.Type().String()
 	case !e.Value.CanAddr():
@@ -205,7 +196,7 @@ func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params internal.Fie
 		unmarshal = nullCodec.unmarshal
 	} else if params.Tag == 0 && c.match != nil && !c.match(v, h.Tag) {
 		// A tag from struct tags or options has already been checked.
-		return &StructuralError{Tag: h.Tag, Type: v.Type(), Err: errTagMismatch}
+		return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(), Err: errTagMismatch}
 	}
 
 	offset := d.InputOffset()
@@ -270,6 +261,7 @@ var universalTypes = map[asn1.Tag]reflect.Type{
 	asn1.TagInteger:         reflect.TypeFor[int](),
 	asn1.TagBitString:       reflect.TypeFor[asn1.BitString](),
 	asn1.TagOctetString:     reflect.TypeFor[[]byte](),
+	asn1.TagNull:            reflect.TypeFor[asn1.Null](),
 	asn1.TagOID:             reflect.TypeFor[asn1.ObjectIdentifier](),
 	asn1.TagReal:            reflect.TypeFor[float64](),
 	asn1.TagEnumerated:      reflect.TypeFor[asn1.Enumerated](),
@@ -291,14 +283,11 @@ var universalTypes = map[asn1.Tag]reflect.Type{
 }
 
 // unmarshalAny decodes the next data value of d into the interface{} v. The tag
-// of the data value selects the Go type. NULL sets v to nil.
+// of the data value selects the Go type.
 func unmarshalAny(d *tlv.Decoder, v reflect.Value) error {
 	h, err := d.PeekHeader()
 	if err != nil {
 		return err
-	}
-	if h.Tag == asn1.TagNull {
-		return nullCodec.unmarshal(d, v)
 	}
 	t, ok := universalTypes[h.Tag]
 	if !ok {
@@ -443,7 +432,9 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...Option) error {
 		return &InvalidDecodeError{Value: rv}
 	}
 	var params internal.FieldParameters
-	params.Apply(opts...)
+	if err := params.Apply(opts...); err != nil {
+		return errors.New("ber: invalid options: " + err.Error())
+	}
 	return codecFor(rv.Elem().Type()).decodeValue(d, rv.Elem(), params)
 }
 
@@ -462,7 +453,9 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...Option) error {
 		return &InvalidDecodeError{Value: rv, msg: "cannot decode all values into " + rv.Elem().Type().String()}
 	}
 	var params internal.FieldParameters
-	params.Apply(opts...)
+	if err := params.Apply(opts...); err != nil {
+		return errors.New("ber: invalid options: " + err.Error())
+	}
 	return codecFor(rv.Elem().Type().Elem()).decodeElements(d, rv.Elem(), params)
 }
 

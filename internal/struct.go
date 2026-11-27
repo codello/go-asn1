@@ -96,10 +96,22 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 		ret.Tag = class | asn1.Tag(number)
 	case seen&optClass != 0:
 		return FieldParameters{}, errors.New("class without tag number")
-	case ret.Explicit:
-		return FieldParameters{}, errors.New("explicit without tag number")
 	}
-	return ret, nil
+	return ret, ret.Validate()
+}
+
+// Validate returns an error if the fields of p conflict: an EXPLICIT tag needs
+// a tag number, and a nullable value cannot have an IMPLICIT tag.
+func (p *FieldParameters) Validate() error {
+	switch {
+	case p.Explicit && p.Tag == 0:
+		return errors.New("explicit without tag number")
+	case p.Nullable && p.Tag != 0 && !p.Explicit:
+		// A nullable value is like a CHOICE, which cannot have an IMPLICIT tag
+		// (Rec. ITU-T X.680, 31.2.9).
+		return errors.New("nullable with implicit tag")
+	}
+	return nil
 }
 
 // ExtensibleType is the type of asn1.Extensible.
@@ -118,13 +130,14 @@ var fieldCache sync.Map
 
 // StructFields returns the fields of the struct type t. Struct fields with a
 // `asn1:"-"` tag are ignored, as are non-embedded, non-exported struct fields.
-// Fields of embedded structs are returned as if they were fields of the
-// containing struct. If the struct tag of a field is invalid, StructFields
-// returns an error.
+// Fields of embedded structs and pointers to structs are returned as if they
+// were fields of the containing struct. Their index sequence goes through the
+// pointers. If the struct tag of a field is invalid or embedded pointers make a
+// cycle, StructFields returns an error.
 func StructFields(t reflect.Type) ([]Field, error) {
 	v, ok := fieldCache.Load(t)
 	if !ok {
-		if fields, err := appendFields(nil, t, nil); err != nil {
+		if fields, err := appendFields(nil, t, nil, nil); err != nil {
 			v = err
 		} else {
 			v = fields
@@ -138,8 +151,10 @@ func StructFields(t reflect.Type) ([]Field, error) {
 }
 
 // appendFields appends the fields of the struct type t to fields. index is the
-// index sequence of t in the containing struct.
-func appendFields(fields []Field, t reflect.Type, index []int) ([]Field, error) {
+// index sequence of t in the containing struct. outer contains the struct types
+// that embed t.
+func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.Type) ([]Field, error) {
+	outer = append(slices.Clip(outer), t)
 	for i := range t.NumField() {
 		field := t.Field(i)
 		rawTag, hasTag := field.Tag.Lookup("asn1")
@@ -150,7 +165,11 @@ func appendFields(fields []Field, t reflect.Type, index []int) ([]Field, error) 
 		if err != nil {
 			return nil, fmt.Errorf("struct field %s has invalid asn1 tag: %w", field.Name, err)
 		}
-		embedded := field.Anonymous && params.Tag == 0 && field.Type.Kind() == reflect.Struct && field.Type != ExtensibleType
+		ft := field.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType
 		if params.Ignore || !field.IsExported() && !embedded {
 			continue
 		}
@@ -163,7 +182,10 @@ func appendFields(fields []Field, t reflect.Type, index []int) ([]Field, error) 
 		}
 		fi := append(slices.Clip(index), i)
 		if embedded {
-			if fields, err = appendFields(fields, field.Type, fi); err != nil {
+			if slices.Contains(outer, ft) {
+				return nil, fmt.Errorf("embedded struct field %s makes a cycle", field.Name)
+			}
+			if fields, err = appendFields(fields, ft, fi, outer); err != nil {
 				return nil, err
 			}
 			continue

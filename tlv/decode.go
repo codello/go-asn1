@@ -38,6 +38,9 @@ func (v *ValueReader) isValid() bool {
 
 // Len returns the number of bytes in the unread portion of the value.
 func (v *ValueReader) Len() int {
+	if !v.isValid() {
+		return 0
+	}
 	return v.n
 }
 
@@ -166,6 +169,9 @@ type RawReader struct {
 // the data value uses the indefinite-length format, Len returns
 // [LengthIndefinite].
 func (r *RawReader) Len() int {
+	if !r.isValid() {
+		return 0
+	}
 	if r.end < 0 {
 		return LengthIndefinite
 	}
@@ -187,13 +193,16 @@ func (r *RawReader) done() bool {
 	// A constructed data value ends with its end-of-contents. The decoder
 	// advances past a primitive data value only in the next peekHeader call.
 	return depth == r.depth ||
-		depth == r.depth+1 && !r.d.curr.header.Constructed && r.d.val.Len() == 0
+		depth == r.depth+1 && !r.d.curr.header.Constructed && r.d.val.n == 0
 }
 
 // next makes sure that r has unread header bytes or that r.d.val has unread
 // content bytes. At the end of the data value, next returns io.EOF.
 func (r *RawReader) next() error {
-	for len(r.hdr) == 0 && (!r.d.val.isValid() || r.d.val.Len() == 0) {
+	if !r.isValid() {
+		return io.EOF
+	}
+	for len(r.hdr) == 0 && (!r.d.val.isValid() || r.d.val.n == 0) {
 		if r.done() {
 			return io.EOF
 		}
@@ -372,10 +381,10 @@ func (d *Decoder) Reset(r io.Reader) {
 //
 // The second return value is non-nil iff the decoded Header indicates the use
 // of the primitive encoding. The [ValueReader] reads the contents of the
-// primitive TLV. It is only valid until the next call to [Decoder.ReadHeader]
-// or [Decoder.ReadRawValue]. All bytes of the value must be read or discarded
-// before the next call to [Decoder.ReadHeader], [Decoder.ReadRawValue] or
-// [Decoder.PeekHeader].
+// primitive TLV. It is only valid until the next call to [Decoder.ReadHeader],
+// [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of the value must be
+// read or discarded before the next call to [Decoder.ReadHeader],
+// [Decoder.ReadRawValue] or [Decoder.PeekHeader].
 //
 // ReadHeader can be used in presence of transient errors. If the underlying
 // reader returns an error during the read operation, ReadHeader will return
@@ -394,9 +403,9 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 // value. If the next header is an end-of-contents marker, ReadRawValue returns
 // an error.
 //
-// The RawReader is only valid until the next call to [Decoder.ReadHeader] or
-// [Decoder.ReadRawValue]. All bytes of the data value must be read or
-// discarded before the next call to [Decoder.ReadHeader],
+// The RawReader is only valid until the next call to [Decoder.ReadHeader],
+// [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of the data value must
+// be read or discarded before the next call to [Decoder.ReadHeader],
 // [Decoder.ReadRawValue] or [Decoder.PeekHeader].
 //
 // Errors are returned in the same way as by [Decoder.ReadHeader]. If an error
@@ -428,10 +437,12 @@ func (d *Decoder) consumeHeader(h Header) *ValueReader {
 	d.peekLen = 0
 
 	// adjust buffering
-	switch d.StackDepth() {
-	case 1: // we have just read the start of a top-level data value
+	switch {
+	case h.Tag != TagEndOfContents && d.StackDepth() == 1:
+		// we have just read the start of a top-level data value
 		d.buf.SetLimit(d.curr.length)
-	case 0: // we have just read the end of a top-level data value
+	case d.StackDepth() == 0:
+		// we have just read the end of a top-level data value
 		d.buf.SetLimit(0)
 	}
 	if d.curr.header.Constructed || h.Tag == TagEndOfContents {
@@ -480,18 +491,11 @@ func (d *Decoder) peekHeader() (Header, error) {
 // does not read from the input.
 func (d *Decoder) finishPrimitive() error {
 	if d.val.isValid() {
-		switch {
-		case d.val.Len() > 0 && d.curr.header.Constructed:
-			// we have begun discarding the current value. We cannot read a TLV here
-			return errors.New("tlv: invalid state")
-		case d.val.Len() > 0:
+		if d.val.n > 0 {
 			return errors.New("tlv: value not read completely")
 		}
 		d.val.d = nil
-		// The next byte is the start of another TLV. d.peekLen might be non-zero
-		// when discarding a constructed value.
-		d.pop(d.curr.remaining() + d.peekLen)
-		d.peekLen = 0
+		d.pop(d.curr.remaining())
 	}
 	return nil
 }
@@ -616,56 +620,39 @@ func (d *Decoder) readByte() (byte, error) {
 	return b, nil
 }
 
-// discard discards the remainder of the current data value without validating
-// the TLV syntax and removes it from the stack of d.
-//
-// The number of bytes to be discarded is determined by the length indicated by
-// the preceding TLV headers. If the indefinite-length format is used, the
-// length is determined by the parent TLV. If no length can be determined, an
-// error is returned.
-//
-// When discard returns an error, d is left in an invalid state where the start
-// of the next TLV cannot be determined. In this state no further reads are
-// possible. Similarly to [Decoder.ReadHeader] it is possible to retry the
-// discard method until a nil-error is returned. A nil-error indicates a valid
-// state of d.
-func (d *Decoder) discard() (err error) {
-	if d.root() {
-		return errors.New("tlv: cannot discard root data value")
-	}
-	if d.curr.length == LengthIndefinite {
-		return errors.New("tlv: cannot discard indefinite number of bytes")
-	}
-	if !d.val.isValid() {
-		// pretend the current TLV uses primitive encoding to discard it
-		d.val = ValueReader{d: d, n: d.curr.remaining() - d.peekLen}
-	}
-
-	if _, err = d.val.Discard(d.val.Len()); err != nil {
-		return noEOF(err)
-	}
-	return d.finishPrimitive()
-}
-
 // Skip discards the remainder of the current data value. If it uses the primitive
 // encoding, only that value is discarded. If it is constructed, everything until
 // the matching end-of-contents is skipped.
 //
 // If at any point an error is encountered, the skipping will be stopped and the
 // error returned.
-func (d *Decoder) Skip() (err error) {
-	if !d.curr.header.Constructed {
-		return d.discard()
+func (d *Decoder) Skip() error {
+	depth := d.StackDepth() - 1
+	if d.raw.isValid() {
+		depth = d.raw.depth
+		d.raw.hdr = nil
+	} else if d.root() {
+		return errors.New("tlv: no data value to skip")
 	}
-	depth := d.StackDepth()
-	var val *ValueReader
-	for d.StackDepth() >= depth && err == nil {
-		_, val, err = d.ReadHeader()
-		if err == nil && val != nil {
-			_, err = val.Discard(val.Len())
+	for d.StackDepth() > depth {
+		if d.val.isValid() {
+			// the current data value is primitive
+			if _, err := d.val.Discard(d.val.Len()); err != nil {
+				return noEOF(err)
+			}
+			if err := d.finishPrimitive(); err != nil {
+				return err
+			}
+			continue
 		}
+		h, err := d.peekHeader()
+		if err != nil {
+			return noEOF(err)
+		}
+		d.consumeHeader(h)
 	}
-	return err
+	d.raw.d = nil
+	return nil
 }
 
 // DataValueOffset returns the input byte offset where the current data value
@@ -689,8 +676,7 @@ func (d *Decoder) InputOffset() int64 {
 	offset := d.offset
 	if d.val.isValid() {
 		// this never happens if d.curr.length is indefinite
-		// d.peekLen can be non-zero when discarding a constructed element
-		offset += int64(d.curr.length-d.val.Len()) + int64(d.peekLen)
+		offset += int64(d.curr.length - d.val.n)
 	}
 	if d.raw.isValid() {
 		// d has consumed header bytes that d.raw has not returned yet

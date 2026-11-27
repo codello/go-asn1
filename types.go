@@ -194,6 +194,11 @@ func (s UTF8String) IsValid() bool {
 // See also section 32 of Rec. ITU-T X.680.
 type RelativeOID []uint
 
+// IsValid reports whether oid has at least one arc.
+func (oid RelativeOID) IsValid() bool {
+	return len(oid) > 0
+}
+
 // Equal reports whether oid and other represent the same identifier.
 func (oid RelativeOID) Equal(other RelativeOID) bool {
 	return slices.Equal(oid, other)
@@ -245,8 +250,8 @@ func InLocal(t time.Time) time.Time {
 	return time.Date(year, month, day, hour, minute, second, t.Nanosecond(), time.Local)
 }
 
-// IsValid reports whether the offset of the time zone of t is a whole number
-// of minutes.
+// IsValid reports whether t is in [time.Local] or the offset of the time zone
+// of t is a whole number of minutes.
 func (t Time) IsValid() bool {
 	tt := time.Time(t)
 	_, offset := tt.Zone()
@@ -432,12 +437,14 @@ func (s IA5String) IsValid() bool {
 // See also section 47 of Rec. ITU-T X.680.
 type UTCTime time.Time
 
-// IsValid reports whether the year of t is between 1950 and 2049 and the
-// offset of the time zone of t is a whole number of minutes.
+// IsValid reports whether t is a valid ASN.1 UTC TIME according to section 47.3
+// of Rec. ITU-T X.680.
 func (t UTCTime) IsValid() bool {
 	tt := time.Time(t)
 	_, offset := tt.Zone()
-	return tt.Year() >= 1950 && tt.Year() < 2050 && offset%60 == 0
+	loc := tt.Location()
+	return tt.Year() >= 1950 && tt.Year() < 2050 && tt.Nanosecond() == 0 && offset%60 == 0 &&
+		loc != LocalTime && loc != time.Local
 }
 
 // String returns the time of t in the format YYMMDDhhmmssZ or YYMMDDhhmmss+hhmm.
@@ -455,8 +462,9 @@ func (t UTCTime) String() string {
 // See also section 46 of Rec. ITU-T X.680.
 type GeneralizedTime time.Time
 
-// IsValid reports if the year of t is between 1 and 9999 and the offset of the
-// time zone of t is a whole number of minutes.
+// IsValid reports if the year of t is between 1 and 9999 and t is in
+// [time.Local] or the offset of the time zone of t is a whole number of
+// minutes.
 func (t GeneralizedTime) IsValid() bool {
 	tt := time.Time(t)
 	_, offset := tt.Zone()
