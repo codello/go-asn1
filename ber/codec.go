@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
 )
@@ -44,6 +45,18 @@ type codec struct {
 
 	// isZero reports whether v is zero.
 	isZero func(v reflect.Value) bool
+}
+
+// matches reports whether a data value with the tag can be decoded into v with
+// params. c must be the codec for the type of v.
+func (c *codec) matches(v reflect.Value, params internal.FieldParameters, tag asn1.Tag) bool {
+	switch {
+	case params.Tag != 0:
+		return tag == params.Tag
+	case params.Nullable && tag == asn1.TagNull:
+		return true
+	}
+	return c.match == nil || c.match(v, tag)
 }
 
 type zeroer interface{ IsZero() bool }

@@ -1729,59 +1729,93 @@ func makeStructCodec(t reflect.Type) *codec {
 			if !h.Constructed {
 				return &SyntaxError{Err: errPrimitive}
 			}
-			extensible := false
+			// extension is true for the fields after the first extension
+			// marker and before the second one.
+			extension := false
 			cs := codecs()
 			for i, f := range fields {
 				if f.Type == internal.ExtensibleType {
-					extensible = true
+					if extension {
+						if err = skipExtensions(d, v, fields[i+1:], cs[i+1:]); err != nil {
+							return err
+						}
+					}
+					extension = !extension
 					continue
 				}
 				fv, err := ensureFieldByIndex(v, f.Index)
 				if err != nil {
 					return err
 				}
+				// Extension attributes are always optional
+				optional := f.Params.Optional || extension
 				next, err := d.PeekHeader()
 				if err != nil {
 					return err
 				}
 				if next.Tag == tlv.TagEndOfContents {
-					if !f.Params.Optional {
+					if !optional {
 						return &StructuralError{Type: t, Err: errors.New("not enough values")}
 					}
 					continue
 				}
 				offset := d.InputOffset()
 				err = cs[i].decodeValue(d, fv, f.Params)
-				if f.Params.Optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
+				if optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
 					continue
 				} else if err != nil {
 					return err
 				}
 			}
-
-			for {
-				next, err := d.PeekHeader()
-				if err != nil {
+			if extension {
+				if err = skipExtensions(d, v, nil, nil); err != nil {
 					return err
 				}
-				if next.Tag == tlv.TagEndOfContents {
-					break
-				}
-				if !extensible {
-					return &StructuralError{Type: t, Err: errors.New("too many values")}
-				}
-				// skip the unknown extension
-				if _, _, err = d.ReadHeader(); err != nil {
-					return err
-				}
-				if err = d.Skip(); err != nil {
-					return err
-				}
+			}
+			next, err := d.PeekHeader()
+			if err != nil {
+				return err
+			}
+			if next.Tag != tlv.TagEndOfContents {
+				return &StructuralError{Type: t, Err: errors.New("too many values")}
 			}
 			_, _, err = d.ReadHeader() // end-of-contents
 			return err
 		},
 		match: matchTag(asn1.TagSequence),
+	}
+}
+
+// skipExtensions skips the unknown extension additions at the extension
+// insertion point of the struct v. fields are the fields of v after the
+// insertion point and cs are their codecs. An unknown extension addition does
+// not match a field up to the first field that is not optional (Rec. ITU-T
+// X.680, 25.7).
+func skipExtensions(d *tlv.Decoder, v reflect.Value, fields []internal.Field, cs []*codec) error {
+	for {
+		h, err := d.PeekHeader()
+		if err != nil || h.Tag == tlv.TagEndOfContents {
+			return err
+		}
+		for i, f := range fields {
+			fv, err := ensureFieldByIndex(v, f.Index)
+			if err != nil {
+				return err
+			}
+			if cs[i].matches(fv, f.Params, h.Tag) {
+				return nil
+			}
+			if !f.Params.Optional {
+				break
+			}
+		}
+		// h didn't match anything. Skip it.
+		if _, _, err = d.ReadHeader(); err != nil {
+			return err
+		}
+		if err = d.Skip(); err != nil {
+			return err
+		}
 	}
 }
 

@@ -71,6 +71,18 @@ func TestMarshal_Extensible(t *testing.T) {
 	}
 }
 
+func TestMarshal_ExtensionMarkerPair(t *testing.T) {
+	t.Parallel()
+	got, err := Marshal(extensionPair{A: 1, C: "x"})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	// B is not optional, so it is encoded.
+	if want := []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x0C, 0x01, 'x'}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+}
+
 func TestMarshalWrite(t *testing.T) {
 	t.Parallel()
 	// The writer intentionally does not implement io.ByteWriter.

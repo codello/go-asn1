@@ -132,6 +132,15 @@ func TestUnmarshal_SliceArray(t *testing.T) {
 	}
 }
 
+// extensionPair is a SEQUENCE with a pair of extension markers.
+type extensionPair struct {
+	A int
+	_ asn1.Extensible
+	B bool
+	_ asn1.Extensible
+	C string
+}
+
 func TestUnmarshal_Struct(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
@@ -155,6 +164,35 @@ func TestUnmarshal_Struct(t *testing.T) {
 			A int
 			asn1.Extensible
 		}{A: 1}, nil},
+		"ExtensionAddition": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'},
+			extensionPair{A: 1, B: true, C: "x"}, nil},
+		"ExtensionAdditionAbsent": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'},
+			extensionPair{A: 1, C: "x"}, nil},
+		"UnknownExtension": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'},
+			extensionPair{A: 1, B: true, C: "x"}, nil},
+		"UnknownExtensionOnly": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'},
+			extensionPair{A: 1, C: "x"}, nil},
+		"UnknownExtensionConstructed": {[]byte{0x30, 0x0D, 0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x0C, 0x01, 'x'},
+			extensionPair{A: 1, C: "x"}, nil},
+		"MissingRootAfterExtensions": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF},
+			extensionPair{}, &StructuralError{}},
+		"TooManyAfterExtensions": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x', 0x02, 0x01, 0x02},
+			extensionPair{}, &StructuralError{}},
+		"UnknownExtensionBeforeOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02},
+			struct {
+				A int
+				_ asn1.Extensible
+				_ asn1.Extensible
+				B string `asn1:"optional"`
+				C int
+			}{A: 1, C: 2}, nil},
+		"LeadingExtensionMarker": {[]byte{0x30, 0x06, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02},
+			struct {
+				_ asn1.Extensible
+				A bool
+				_ asn1.Extensible
+				B int
+			}{B: 2}, nil},
 		"Nullable": {[]byte{0x30, 0x05, 0x05, 0x00, 0x02, 0x01, 0x05}, struct {
 			A *string `asn1:"nullable"`
 			B int

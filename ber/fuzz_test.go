@@ -16,15 +16,16 @@ import (
 
 // fuzzStruct is a SEQUENCE with different kinds of components.
 type fuzzStruct struct {
-	A int                   `asn1:"optional,omitzero"`
-	B string                `asn1:"tag:0,optional,omitzero"`
-	C []byte                `asn1:"tag:1,explicit,optional,omitzero"`
+	A int    `asn1:"optional,omitzero"`
+	B string `asn1:"tag:0,optional,omitzero"`
+	C []byte `asn1:"tag:1,explicit,optional,omitzero"`
+	_ asn1.Extensible
 	D asn1.ObjectIdentifier `asn1:"optional,omitzero"`
-	E time.Time             `asn1:"optional,omitzero"`
-	F *bool                 `asn1:"tag:2,explicit,nullable"`
-	G asn1.BitString        `asn1:"optional,omitzero"`
-	H []int                 `asn1:"optional,omitzero"`
-	asn1.Extensible
+	E time.Time
+	_ asn1.Extensible
+	F *bool          `asn1:"tag:2,explicit,nullable"`
+	G asn1.BitString `asn1:"optional,omitzero"`
+	H []int          `asn1:"optional,omitzero"`
 }
 
 // fuzzRoundTrip decodes data into a T. If this succeeds, the value is encoded,

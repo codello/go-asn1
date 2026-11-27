@@ -132,8 +132,10 @@ var fieldCache sync.Map
 // `asn1:"-"` tag are ignored, as are non-embedded, non-exported struct fields.
 // Fields of embedded structs and pointers to structs are returned as if they
 // were fields of the containing struct. Their index sequence goes through the
-// pointers. If the struct tag of a field is invalid or embedded pointers make a
-// cycle, StructFields returns an error.
+// pointers. If the struct is not a valid type declaration per the asn1 package
+// rules, StructFields returns an error.
+//
+// Extension markers (asn1.Extensible) are always included, embedded or not.
 func StructFields(t reflect.Type) ([]Field, error) {
 	v, ok := fieldCache.Load(t)
 	if !ok {
@@ -155,6 +157,7 @@ func StructFields(t reflect.Type) ([]Field, error) {
 // that embed t.
 func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.Type) ([]Field, error) {
 	outer = append(slices.Clip(outer), t)
+	extensionMarkers := 0
 	for i := range t.NumField() {
 		field := t.Field(i)
 		rawTag, hasTag := field.Tag.Lookup("asn1")
@@ -170,10 +173,22 @@ func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.T
 			ft = ft.Elem()
 		}
 		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType
-		if params.Ignore || !field.IsExported() && !embedded {
+		if params.Ignore || !field.IsExported() && !embedded && field.Type != ExtensibleType {
 			continue
 		}
+		if field.Type == ExtensibleType {
+			extensionMarkers++
+		}
 		switch {
+		case ft == ExtensibleType && field.Type != ExtensibleType:
+			return nil, fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
+		case field.Type == ExtensibleType && len(outer) > 1:
+			// An embedded struct is like COMPONENTS OF, which does not include
+			// extension markers (Rec. ITU-T X.680, 25.5).
+			return nil, fmt.Errorf("embedded struct %s has an extension marker", t)
+		case extensionMarkers > 2:
+			// Rec. ITU-T X.680, 25.1 allows one extension marker or a pair.
+			return nil, fmt.Errorf("struct field %s is a third extension marker", field.Name)
 		case params == FieldParameters{}:
 		case embedded:
 			return nil, fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)

@@ -49,11 +49,20 @@ func TestStructFields(t *testing.T) {
 				*Embedded `asn1:"tag:1,optional"`
 			}{}, 2,
 		},
-		"EmbeddedExtensiblePointer": {
+		"ExtensionMarkerPair": {
 			struct {
-				X string
-				*asn1.Extensible
-			}{}, 2,
+				A int
+				_ asn1.Extensible
+				B int
+				_ asn1.Extensible
+				C int
+			}{}, 5,
+		},
+		"IgnoredExtensionMarker": {
+			struct {
+				A int
+				_ asn1.Extensible `asn1:"-"`
+			}{}, 1,
 		},
 		"NonExported": {
 			struct {
@@ -188,6 +197,41 @@ func TestStructFields_Error(t *testing.T) {
 			t.Parallel()
 			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
 				t.Errorf("StructFields() error = %v, want error for struct field A", err)
+			}
+		})
+	}
+}
+
+func TestStructFields_ExtensionMarkers(t *testing.T) {
+	t.Parallel()
+	type Ext struct {
+		A int
+		asn1.Extensible
+	}
+	tests := map[string]any{
+		"Three": struct {
+			_ asn1.Extensible
+			A int
+			_ asn1.Extensible
+			B int
+			_ asn1.Extensible
+		}{},
+		"Embedded":        struct{ Ext }{},
+		"EmbeddedPointer": struct{ *Ext }{},
+		"Pointer": struct {
+			A int
+			*asn1.Extensible
+		}{},
+		"NamedPointer": struct {
+			A int
+			E *asn1.Extensible
+		}{},
+	}
+	for name, v := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
+				t.Errorf("StructFields() error = nil, want error")
 			}
 		})
 	}

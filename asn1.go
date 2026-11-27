@@ -130,13 +130,13 @@ import (
 	"strconv"
 )
 
-// Extensible marks a struct as extensible. It corresponds to the ASN.1
-// extension marker. The Extensible type is intended to be embedded in a struct
-// as an anonymous field. An extensible struct can be decoded from a
-// representation that contains additional fields. For details see section 52 of
-// Rec. ITU-T X.680. If a struct embeds the Extensible type, it must be the last
-// non-ignored ASN.1 field i.e., the following members must be either unexported
-// or use the `asn1:"-"` struct tag.
+// Extensible corresponds to the ASN.1 extension marker. A struct field of type
+// Extensible is an extension marker at the position of the field. The field can
+// be embedded or have the name "_". For details see clauses 25 and 52 of Rec.
+// ITU-T X.680.
+//
+// During decoding, an extension addition can be absent, also if it is not
+// marked as optional. An embedded struct must not have an extension marker.
 type Extensible struct{}
 
 // Tag constitutes an ASN.1 tag, consisting of its class and number. The class

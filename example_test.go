@@ -28,20 +28,20 @@ func ExampleEnumerated() {
 
 func ExampleExtensible() {
 	type MyType struct {
-		Str string
-		asn1.Extensible
-
-		private int    // ok, unexported field
-		Ignored string `asn1:"-"` // ok, ignored
-		// Public int // not ok, cannot appear after Extensible
+		Str  string
+		_    asn1.Extensible
+		Num  int // extension addition
+		_    asn1.Extensible
+		Flag bool
 	}
-	// A SEQUENCE with a UTF8String and an INTEGER that MyType does not know.
-	b := []byte{0x30, 0x08, 0x0C, 0x03, 'a', 'b', 'c', 0x02, 0x01, 0x05}
+	// A SEQUENCE with a UTF8String, an INTEGER, an OCTET STRING that MyType
+	// does not know, and a BOOLEAN.
+	b := []byte{0x30, 0x0E, 0x0C, 0x03, 'a', 'b', 'c', 0x02, 0x01, 0x05, 0x04, 0x01, 0xAA, 0x01, 0x01, 0xFF}
 	var v MyType
 	if err := ber.Unmarshal(b, &v); err != nil {
 		panic(err)
 	}
-	fmt.Println(v.Str)
+	fmt.Println(v.Str, v.Num, v.Flag)
 	// Output:
-	// abc
+	// abc 5 true
 }
