@@ -32,10 +32,10 @@ type BitString struct {
 	BitLength int    // length in bits.
 }
 
-// IsValid reports whether there are enough bytes in s for the indicated
-// BitLength.
+// IsValid reports whether BitLength is not negative and there are enough bytes
+// in s for the indicated BitLength.
 func (s BitString) IsValid() bool {
-	return len(s.Bytes) >= (s.BitLength+8-1)/8
+	return s.BitLength >= 0 && len(s.Bytes) >= (s.BitLength+8-1)/8
 }
 
 // Len returns the number of bits in s.
@@ -115,6 +115,13 @@ func (Null) String() string { return "NULL" }
 //
 // [Rec. ITU-T X.660]: https://www.itu.int/rec/T-REC-X.660
 type ObjectIdentifier []uint
+
+// IsValid reports whether oid is a valid OBJECT IDENTIFIER. A valid value has
+// at least two arcs, the first arc is 0, 1 or 2, and the second arc is at most
+// 39 if the first arc is 0 or 1. See [Rec. ITU-T X.660].
+func (oid ObjectIdentifier) IsValid() bool {
+	return len(oid) >= 2 && oid[0] <= 2 && (oid[0] == 2 || oid[1] < 40)
+}
 
 // Equal reports whether oid and other represent the same identifier.
 func (oid ObjectIdentifier) Equal(other ObjectIdentifier) bool {
@@ -397,7 +404,7 @@ func isPrintable(b byte, asterisk, ampersand bool) bool {
 
 //region [UNIVERSAL 22] IA5String
 
-// IA5String represents the ASN.1 type IA5String. An IA5String must consist on
+// IA5String represents the ASN.1 type IA5String. An IA5String must consist of
 // ASCII characters only. Note that it is possible to create IA5String values in
 // Go that violate this constraint. Use the IsValid method to check whether a
 // string's contents are ASCII only.
@@ -513,7 +520,7 @@ func (s VisibleString) IsValid() bool {
 // See also section 41 of Rec. ITU-T X.680.
 type UniversalString string
 
-// IsValid reports whether consists of a valid UTF-8 encoding. Note that this
+// IsValid reports whether s consists of a valid UTF-8 encoding. Note that this
 // does not validate the encoding of a UniversalString but its Go
 // representation.
 func (s UniversalString) IsValid() bool {
@@ -545,7 +552,7 @@ func (s BMPString) IsValid() bool {
 		return false
 	}
 	for _, r := range s {
-		if r > 0xFFFF {
+		if r >= 0xFFFE {
 			return false
 		}
 	}
@@ -570,6 +577,7 @@ func (d Date) IsValid() bool {
 		tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
+// String returns the ASN.1 notation of d.
 func (d Date) String() string {
 	return time.Time(d).Format(time.DateOnly)
 }
@@ -613,7 +621,7 @@ func (t DateTime) IsValid() bool {
 	return tt.Nanosecond() == 0 && tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
-// String returns the ASN.1 notation of d.
+// String returns the ASN.1 notation of t.
 func (t DateTime) String() string {
 	return time.Time(t).Format("2006-01-02T15:04:05")
 }

@@ -292,7 +292,7 @@ func receiver(v reflect.Value, needAddr bool) any {
 }
 
 // valueOf returns the value of v as a T. The underlying type of v must be the
-// underlying type of T. This is effectively equal t o v.Interface().(T), but it
+// underlying type of T. This is effectively equal to v.Interface().(T), but it
 // avoids an allocation if v is addressable.
 func valueOf[T any](v reflect.Value) T {
 	if v.CanAddr() {

@@ -194,8 +194,17 @@ func TestIntCodec(t *testing.T) {
 	testCodec(t, nil, nil, map[string]testCase[uint16]{
 		// Unmarshal
 		"TooLargeUint16": {data: []byte{0x02, 0x03, 0x02, 0x15, 0x51}, wantErr: &StructuralError{}},
+		"NonMinimalUint": {data: []byte{0x02, 0x03, 0x00, 0x00, 0x80}, wantErr: &SyntaxError{}},
 		"SignedUint":     {data: []byte{0x02, 0x02, 0xFF, 0x51}, wantErr: &StructuralError{}},
 	})
+	testCodec(t, map[string]testCase[uint8]{
+		// Marshal & Unmarshal
+		"Uint8Max": {val: math.MaxUint8, data: []byte{0x02, 0x02, 0x00, 0xFF}},
+	}, nil, nil)
+	testCodec(t, map[string]testCase[uint16]{
+		// Marshal & Unmarshal
+		"Uint16Max": {val: math.MaxUint16, data: []byte{0x02, 0x03, 0x00, 0xFF, 0xFF}},
+	}, nil, nil)
 }
 
 func TestBigIntCodec(t *testing.T) {
@@ -228,10 +237,11 @@ func TestBitStringCodec(t *testing.T) {
 		"FullByte": {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}, data: []byte{0x03, 0x02, 0x00, 0xF1}},
 	}, map[string]testCase[asn1.BitString]{
 		// Marshal
-		"HalfByte":    {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 4}, data: []byte{0x03, 0x02, 0x04, 0xF0}},
-		"PartialByte": {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
-		"ExtraBytes":  {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
-		"Empty":       {val: asn1.BitString{}, data: []byte{0x03, 0x01, 0x00}},
+		"HalfByte":       {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 4}, data: []byte{0x03, 0x02, 0x04, 0xF0}},
+		"PartialByte":    {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
+		"ExtraBytes":     {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
+		"Empty":          {val: asn1.BitString{}, data: []byte{0x03, 0x01, 0x00}},
+		"NegativeLength": {val: asn1.BitString{BitLength: -1}, wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.BitString]{
 		// Unmarshal
 		"SingleByte":  {data: []byte{0x03, 0x02, 0x00, 0xF1}, val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}},
@@ -306,6 +316,26 @@ func TestBytesCodec(t *testing.T) {
 	})
 }
 
+func TestBytesCodec_NonNilSlice(t *testing.T) {
+	t.Parallel()
+	tests := map[string][]byte{
+		"Longer":  []byte("XXXXX"),
+		"Shorter": []byte("X"),
+		"Empty":   {},
+	}
+	for name, b := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := Unmarshal([]byte{0x04, 0x02, 'a', 'b'}, &b); err != nil {
+				t.Fatalf("Unmarshal() returned an unexpected error: %s", err)
+			}
+			if string(b) != "ab" {
+				t.Errorf("Unmarshal() = %q, want %q", b, "ab")
+			}
+		})
+	}
+}
+
 //endregion
 
 //region [UNIVERSAL 5] NULL
@@ -350,6 +380,7 @@ func TestObjectIdentifierCodec(t *testing.T) {
 		"TooLarge1": {val: asn1.ObjectIdentifier{3, 2}, wantErr: &EncodeError{}},
 		"TooLarge2": {val: asn1.ObjectIdentifier{1, 42}, wantErr: &EncodeError{}},
 		"TooLarge3": {val: asn1.ObjectIdentifier{1, 40}, wantErr: &EncodeError{}},
+		"TooLarge4": {val: asn1.ObjectIdentifier{2, math.MaxUint - 10}, wantErr: &EncodeError{}},
 	}, map[string]testCase[asn1.ObjectIdentifier]{
 		// Unmarshal
 		"TooShort":          {data: []byte{0x06, 0x00}, wantErr: &SyntaxError{}},
@@ -403,7 +434,14 @@ func TestFloatCodec(t *testing.T) {
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: 0},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 		"LongExponentForm":  {data: []byte{0x09, 0x04, 0x83, 0x01, 0x01, 0x05}, val: 10},
-		"ExponentSizeZero":  {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: &SyntaxError{}},
+		// base 16, exponent 2^62
+		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		"ExponentSizeZero": {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: &SyntaxError{}},
+	})
+	testCodec(t, nil, nil, map[string]testCase[float32]{
+		// Unmarshal
+		"BinaryOverflow":  {data: []byte{0x09, 0x04, 0x81, 0x01, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		"DecimalOverflow": {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+300")...), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -430,6 +468,10 @@ func TestBigFloatCodec(t *testing.T) {
 		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), val: big.NewFloat(0)},
 		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: &SyntaxError{}},
 		"NaN":               {data: []byte{0x09, 0x01, 0x42}, wantErr: &StructuralError{}},
+		// exponent 2^32
+		"ExponentTooLarge": {data: []byte{0x09, 0x08, 0x83, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		// base 16, exponent 2^62
+		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -589,6 +631,10 @@ func TestSetCodec(t *testing.T) {
 			0x02, 0x01, 0x02,
 			0x02, 0x01, 0x04}},
 	})
+	testCodec(t, nil, nil, map[string]testCase[asn1.Set[any]]{
+		// Unmarshal
+		"NotComparable": {data: []byte{0x31, 0x03, 0x04, 0x01, 0x41}, wantErr: &StructuralError{}},
+	})
 }
 
 //endregion
@@ -716,6 +762,7 @@ func TestGeneralizedTimeCodec(t *testing.T) {
 		"EndOfDay":      {data: timeData("19851106240000Z", 0x18), wantErr: &SyntaxError{}},
 		"OddDigits":     {data: timeData("1985110621062Z", 0x18), wantErr: &SyntaxError{}},
 		"InvalidOffset": {data: timeData("19851106210627-05:30", 0x18), wantErr: &SyntaxError{}},
+		"YearZero":      {data: timeData("00000101000000Z", 0x18), wantErr: &SyntaxError{}},
 	})
 }
 
@@ -768,7 +815,10 @@ func TestBMPStringCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.BMPString]{
 		// Marshal & Unmarshal
 		"SingleRune": {val: "\u0391", data: []byte{0x1E, 0x02, 0x03, 0x91}},
-	}, nil, map[string]testCase[asn1.BMPString]{
+	}, map[string]testCase[asn1.BMPString]{
+		// Marshal
+		"NonCharacter": {val: "\uFFFE", wantErr: &EncodeError{}},
+	}, map[string]testCase[asn1.BMPString]{
 		// Unmarshal
 		"Constructed": {data: []byte{0x3E, 0x08,
 			0x04, 0x02, 0x03, 0x91,
@@ -776,6 +826,8 @@ func TestBMPStringCodec(t *testing.T) {
 		"ConstructedSplitCharacter": {data: []byte{0x3E, 0x06,
 			0x04, 0x01, 0x03,
 			0x04, 0x01, 0x91}, val: asn1.BMPString(rune(0x0391))},
+		"Surrogate":    {data: []byte{0x1E, 0x02, 0xD8, 0x00}, wantErr: &SyntaxError{}},
+		"NonCharacter": {data: []byte{0x1E, 0x02, 0xFF, 0xFE}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -865,6 +917,7 @@ func TestDurationCodec(t *testing.T) {
 		"Second":         {val: asn1.Duration(time.Second), data: timeData("T1S", 0x1F, 0x22)},
 		"Mixed":          {val: asn1.Duration(2*time.Hour + 12*time.Minute + 5*time.Second), data: timeData("T2H12M5S", 0x1F, 0x22)},
 		"PartialSeconds": {val: asn1.Duration(2*time.Hour + 15*time.Second + 15*time.Millisecond), data: timeData("T2H15.015S", 0x1F, 0x22)},
+		"MaxDuration":    {val: asn1.Duration(math.MaxInt64), data: timeData("T2562047H47M16.854775807S", 0x1F, 0x22)},
 	}, map[string]testCase[asn1.Duration]{
 		// Marshal
 		"Negative": {val: asn1.Duration(-time.Hour), wantErr: &EncodeError{}},

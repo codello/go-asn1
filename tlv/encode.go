@@ -258,6 +258,9 @@ func (e *Encoder) writeHeader(h Header) error {
 		return nil
 	}
 
+	if h.Length < LengthIndefinite {
+		return errors.New("negative length")
+	}
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
 	}

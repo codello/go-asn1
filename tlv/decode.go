@@ -550,6 +550,9 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 		if err != nil {
 			return h, noEOF(err)
 		}
+		if n < 0x1f {
+			return h, errors.New("tag number not minimally-encoded")
+		}
 
 		h.Tag = h.Tag.Class() | (n &^ (0b11 << 14))
 		if n > asn1.MaxTag {
@@ -566,6 +569,8 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 		h.Length = int(b & 0x7f)
 	case b == 0x80:
 		h.Length = LengthIndefinite
+	case b == 0xff:
+		return h, errors.New("invalid length")
 	default:
 		// Bottom 7 bits give the number of length bytes to follow.
 		for numBytes := int(b & 0x7f); numBytes > 0; numBytes-- {

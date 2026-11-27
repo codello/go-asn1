@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 
@@ -221,7 +222,18 @@ func makeIntCodec(t reflect.Type, enum bool) *codec {
 			if neg && !signed {
 				return &StructuralError{Tag: tag, Type: t, Err: errors.New("integer is signed")}
 			}
-			size := size
+			if b == 0 && !signed && r.Len() > 0 {
+				// In two's complement, a leading 0x00 byte makes the value
+				// positive. It does not count toward the size of an unsigned
+				// type.
+				if b, err = r.ReadByte(); err != nil {
+					return err
+				}
+				if b&0x80 == 0 {
+					return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
+				}
+				val = uint64(b)
+			}
 			read := 1
 			for r.Len() > 0 && read < size {
 				b, err = r.ReadByte()
@@ -232,12 +244,8 @@ func makeIntCodec(t reflect.Type, enum bool) *codec {
 				val <<= 8
 				val |= uint64(b)
 
-				if read == 2 && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
+				if read == 2 && signed && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
 					return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
-				} else if read == 2 && (val&0xff80 == 0x0080) && !signed {
-					// Pretend our integer is larger than it is because
-					// we do not need to store the leading 0x00 byte.
-					size++
 				}
 			}
 			if r.Len() > 0 {
@@ -506,8 +514,7 @@ func makeBytesCodec() *codec {
 			case v.Kind() == reflect.Slice && v.IsNil():
 				v.SetBytes(bs)
 			case v.Kind() == reflect.Slice:
-				// pre-allocated slice
-				copy(v.Bytes(), bs)
+				v.SetBytes(append(v.Bytes()[:0], bs...))
 			case len(bs) > v.Len():
 				return &StructuralError{Tag: tag, Type: v.Type(), Err: errors.New("too many bytes")}
 			case len(bs) < v.Len():
@@ -556,8 +563,12 @@ func makeOidCodec() *codec {
 	return &codec{
 		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
 			oid := valueOf[asn1.ObjectIdentifier](v)
-			if len(oid) < 2 || oid[0] > 2 || (oid[0] < 2 && oid[1] > 39) {
+			if !oid.IsValid() {
 				return &EncodeError{v, errors.New("invalid asn1.ObjectIdentifier")}
+			}
+			// The first two arcs are encoded as one number (X.690, 8.19.4).
+			if oid[1] > math.MaxUint-80 {
+				return &EncodeError{v, errors.New("second arc too large")}
 			}
 			b := vlq.Append(p.reserveBuffer(vlq.Size(oid[0]*40+oid[1])+vlqSize(oid[2:])), oid[0]*40+oid[1])
 			for _, n := range oid[2:] {
@@ -655,9 +666,6 @@ func makeFloatCodec() *codec {
 				goto done
 			case b&0x80 == 0x80:
 				ret, err = parseBinaryReal(tag, b, r)
-				if err == nil && v.OverflowFloat(ret) {
-					return &SyntaxError{Tag: tag, Err: errors.New("float32 overflow")}
-				}
 			default:
 				ret, err = parseDecimalReal(tag, b, r)
 			}
@@ -666,6 +674,9 @@ func makeFloatCodec() *codec {
 				return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
 			} else if err != nil {
 				return err
+			}
+			if v.OverflowFloat(ret) {
+				return &SyntaxError{Tag: tag, Err: errors.New("float32 overflow")}
 			}
 		done:
 			v.SetFloat(ret)
@@ -809,6 +820,9 @@ func parseRealExp(tag asn1.Tag, b byte, r *tlv.ValueReader) (s byte, e int64, er
 
 	// float64 uses base 2.
 	// Scale the exponent for other bases and apply the correction factor.
+	if e > math.MaxInt64>>2 || e < math.MinInt64>>2 {
+		return s, e, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
+	}
 	e = e<<base + e*int64(base&0b01)
 	e += int64(f)
 	return s, e, err
@@ -959,7 +973,7 @@ func makeBigFloatCodec() *codec {
 			} else if err != nil {
 				return err
 			}
-			*pointerTo[big.Float](v) = *ret
+			pointerTo[big.Float](v).Copy(ret)
 			return nil
 		},
 		match: matchTag(asn1.TagReal),
@@ -1020,10 +1034,6 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 	if err != nil {
 		return nil, err
 	}
-	if int64(int(e)) != e {
-		return nil, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
-	}
-
 	mbs, err := r.AppendTo(nil)
 	if err != nil {
 		return nil, err
@@ -1031,6 +1041,9 @@ func parseBinaryBigReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (*big.Float, e
 	m := new(big.Int).SetBytes(mbs)
 	if m.Sign() == 0 {
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
+	}
+	if n := int64(m.BitLen()); e < big.MinExp-n || e > big.MaxExp-n {
+		return nil, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
 	}
 	ret := new(big.Float).SetMantExp(new(big.Float).SetInt(m), int(e))
 	if s != 0 {
@@ -1191,9 +1204,17 @@ func decodeString(d *tlv.Decoder, st asn1.Tag) (string, error) {
 		var sb strings.Builder
 		sb.Grow(len(buf) / 2)
 		for i := 0; i < len(buf); i += 2 {
-			sb.WriteRune(rune(binary.BigEndian.Uint16(buf[i:])))
+			x := rune(binary.BigEndian.Uint16(buf[i:]))
+			// A string cannot contain surrogates, so IsValid cannot find them.
+			if utf16.IsSurrogate(x) {
+				return "", &SyntaxError{Tag: h.Tag, Err: errors.New("BMPString contains invalid characters")}
+			}
+			sb.WriteRune(x)
 		}
-		return sb.String(), nil
+		if s := sb.String(); asn1.BMPString(s).IsValid() {
+			return s, nil
+		}
+		return "", &SyntaxError{Tag: h.Tag, Err: errors.New("BMPString contains invalid characters")}
 	}
 	s, err := sr.ReadString()
 	if err != nil {
@@ -1819,6 +1840,9 @@ func makeSetCodec(t reflect.Type) *codec {
 				if err = c.decodeValue(d, k, internal.FieldParameters{}); err != nil {
 					return err
 				}
+				if !k.Comparable() {
+					return &StructuralError{Tag: next.Tag, Type: k.Elem().Type(), Err: errors.New("element is not comparable")}
+				}
 				v.SetMapIndex(k, empty)
 			}
 			_, _, err = d.ReadHeader() // end-of-contents
@@ -1882,7 +1906,7 @@ func parseGeneralizedTime(s string) (time.Time, bool) {
 	day, ok3 := atoi(s[6:8])
 	t, rest, ok4 := parseHMS(s[8:], "")
 	// Midnight at the end of a day is not allowed.
-	if !ok1 || !ok2 || !ok3 || !ok4 || t == 24*time.Hour {
+	if !ok1 || !ok2 || !ok3 || !ok4 || year == 0 || t == 24*time.Hour {
 		return time.Time{}, false
 	}
 	loc, ok := parseTimeZone(rest, "")
@@ -2046,7 +2070,7 @@ func parseDuration(s string) (time.Duration, bool) {
 		for _, c := range []byte(frac) {
 			// Digits below one nanosecond are discarded.
 			unit /= 10
-			if d > math.MaxInt64-9*unit {
+			if d > math.MaxInt64-time.Duration(c-'0')*unit {
 				return 0, false
 			}
 			d += time.Duration(c-'0') * unit
@@ -2057,7 +2081,7 @@ func parseDuration(s string) (time.Duration, bool) {
 
 //endregion
 
-// region type Flag
+//region type Flag
 
 // makeFlagCodec returns the codec for the [Flag] type. Encoding a [Flag]
 // reports an error, because a Flag cannot be encoded.
@@ -2076,9 +2100,9 @@ func makeFlagCodec() *codec {
 	}
 }
 
-// endregion
+//endregion
 
-// region type RawValue
+//region type RawValue
 
 // makeRawValueCodec returns the codec for the [RawValue] type.
 func makeRawValueCodec() *codec {
@@ -2113,4 +2137,4 @@ func makeRawValueCodec() *codec {
 	}
 }
 
-// endregion
+//endregion

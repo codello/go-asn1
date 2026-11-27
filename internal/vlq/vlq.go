@@ -89,18 +89,17 @@ func Size[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](n T) int {
 // Write encodes i as a VLQ into w. Any error returned by w is returned by this
 // function.
 func Write[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](w io.ByteWriter, i T) (n int, err error) {
-	l := Size(i)
-
-	j := l - 1
-	for ; j >= 0 && err == nil; j-- {
+	for j := Size(i) - 1; j >= 0; j-- {
 		b := byte(i>>(j*7)) & 0x7f
 		if j > 0 {
 			b |= 0x80
 		}
-		err = w.WriteByte(b)
+		if err = w.WriteByte(b); err != nil {
+			return n, err
+		}
+		n++
 	}
-
-	return l - 1 - j, err
+	return n, nil
 }
 
 // Append appends the VLQ encoding of i to dst and returns the extended buffer.

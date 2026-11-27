@@ -269,11 +269,13 @@ func TestBMPString_IsValid(t *testing.T) {
 		s    BMPString
 		want bool
 	}{
-		"ASCII":         {"abc", true},
-		"CJK":           {"退一", true},
-		"LastBMP":       {"�", true},
-		"Supplementary": {"\U0001F600", false},
-		"InvalidUTF8":   {"\xFF", false},
+		"ASCII":            {"abc", true},
+		"CJK":              {"退一", true},
+		"LastBMP":          {"�", true},
+		"NonCharacterFFFE": {"\uFFFE", false},
+		"NonCharacterFFFF": {"\uFFFF", false},
+		"Supplementary":    {"\U0001F600", false},
+		"InvalidUTF8":      {"\xFF", false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

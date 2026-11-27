@@ -175,8 +175,8 @@ func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 
 // An encodePlan is the result of the first step of encoding. It consists of a
 // list of data values (including end-of-contents markers) in the order in which
-// they are written, so that the lengths of all data values can be computed
-// known before the first byte is written.
+// they are written, so that the lengths of all data values can be
+// computed before the first byte is written.
 type encodePlan struct {
 	values []planEntry
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations

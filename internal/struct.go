@@ -90,6 +90,8 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 		seen |= opt
 	}
 	switch {
+	case seen&optTag != 0 && class == asn1.ClassUniversal && number == 0:
+		return FieldParameters{}, errors.New("tag [UNIVERSAL 0] is reserved")
 	case seen&optTag != 0:
 		ret.Tag = class | asn1.Tag(number)
 	case seen&optClass != 0:

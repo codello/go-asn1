@@ -128,6 +128,25 @@ func TestBufferedWriter(t *testing.T) {
 	}
 }
 
+// shortWriter writes one byte less than requested and returns no error.
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) {
+	return max(len(p)-1, 0), nil
+}
+
+func TestBufferedWriter_ShortWrite(t *testing.T) {
+	t.Parallel()
+	w := new(bufferedWriter)
+	w.Reset(shortWriter{})
+	if _, err := w.Write([]byte("abc")); err != nil {
+		t.Fatalf("w.Write() returned an unexpected error: %s", err)
+	}
+	if err := w.Flush(); err != io.ErrShortWrite {
+		t.Errorf("w.Flush() = %v, want %v", err, io.ErrShortWrite)
+	}
+}
+
 func TestBufferedWriter_Flushable(t *testing.T) {
 	t.Parallel()
 	input := strings.Repeat("abc", 1024)

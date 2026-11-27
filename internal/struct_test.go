@@ -128,6 +128,7 @@ func TestParseFieldParameters_Errors(t *testing.T) {
 		"TwoClasses":       {"application,private,tag:1", "more than one class"},
 		"ClassWithoutTag":  {"application", "class without tag number"},
 		"ExplicitNoTag":    {"explicit", "explicit without tag number"},
+		"UniversalZero":    {"universal,tag:0", "reserved"},
 		"IgnoreWithOthers": {"-,optional", `option "-"`},
 	}
 	for name, tt := range tests {

@@ -91,6 +91,8 @@ func TestEncoder_WriteHeader(t *testing.T) {
 
 		"UnexpectedEOC": {[]any{Header{asn1.TagSequence, true, 15}, EndOfContents}, false,
 			[]byte{0x30, 0x0F}, errUnexpectedEOC},
+		"NegativeLength": {[]any{Header{asn1.TagOctetString, false, -5}}, false,
+			nil, anyError},
 
 		// transient errors
 		"TransientBeforeHeader": {[]any{transientError(0), Header{asn1.TagSequence, true, 3}, transientError(0), Header{asn1.TagOctetString, false, 1}, []byte{0x15}, EndOfContents}, true,

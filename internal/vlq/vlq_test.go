@@ -158,4 +158,27 @@ func TestWrite8(t *testing.T) {
 	}
 }
 
+// limitedByteWriter accepts n bytes and then fails.
+type limitedByteWriter struct{ n int }
+
+var errWriteLimit = errors.New("write limit reached")
+
+func (w *limitedByteWriter) WriteByte(byte) error {
+	if w.n == 0 {
+		return errWriteLimit
+	}
+	w.n--
+	return nil
+}
+
+func TestWrite_Error(t *testing.T) {
+	t.Parallel()
+	for accepted := range 2 {
+		n, err := Write(&limitedByteWriter{accepted}, uint(300))
+		if err != errWriteLimit || n != accepted {
+			t.Errorf("Write() with %d accepted bytes = %d, %v, want %d, %v", accepted, n, err, accepted, errWriteLimit)
+		}
+	}
+}
+
 //endregion

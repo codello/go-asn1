@@ -331,7 +331,7 @@ func (b *bufferedWriter) flush() error {
 		b.n -= n
 		b.cp = max(b.cp-n, 0)
 	}
-	if n < b.cp && err == nil {
+	if n < write && err == nil {
 		err = io.ErrShortWrite
 	}
 	return err
