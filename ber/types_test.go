@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"math/rand/v2"
 	"reflect"
 	"testing"
 	"time"
@@ -412,12 +413,15 @@ func TestFloatCodec(t *testing.T) {
 	t.Parallel()
 	testCodec(t, map[string]testCase[float64]{
 		// Marshal & Unmarshal
-		"Regular":    {val: 10, data: []byte{0x09, 0x03, 0x80, 0x01, 0x05}},
-		"Fractional": {val: 0.15625, data: []byte{0x09, 0x03, 0x80, 0xFB, 0x05}},
-		"PosZero":    {val: 0, data: []byte{0x09, 0x00}},
-		"PosInf":     {val: math.Inf(1), data: []byte{0x09, 0x01, 0x40}},
-		"NegInf":     {val: math.Inf(-1), data: []byte{0x09, 0x01, 0x41}},
-		"NegZero":    {val: math.Copysign(0, -1), data: []byte{0x09, 0x01, 0x43}},
+		"Regular":           {val: 10, data: []byte{0x09, 0x03, 0x80, 0x01, 0x05}},
+		"Fractional":        {val: 0.15625, data: []byte{0x09, 0x03, 0x80, 0xFB, 0x05}},
+		"PosZero":           {val: 0, data: []byte{0x09, 0x00}},
+		"PosInf":            {val: math.Inf(1), data: []byte{0x09, 0x01, 0x40}},
+		"NegInf":            {val: math.Inf(-1), data: []byte{0x09, 0x01, 0x41}},
+		"NegZero":           {val: math.Copysign(0, -1), data: []byte{0x09, 0x01, 0x43}},
+		"SmallestSubnormal": {val: math.SmallestNonzeroFloat64, data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCE, 0x01}},
+		"LargestSubnormal": {val: math.Float64frombits(1<<52 - 1),
+			data: []byte{0x09, 0x0A, 0x81, 0xFB, 0xCE, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
 	}, map[string]testCase[float64]{
 		// Marshal
 		"NaN": {data: []byte{0x09, 0x01, 0x42}, val: math.NaN()},
@@ -437,12 +441,41 @@ func TestFloatCodec(t *testing.T) {
 		// base 16, exponent 2^62
 		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: &SyntaxError{}},
 		"ExponentSizeZero": {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: &SyntaxError{}},
+		// 2^-1075 is smaller than the smallest subnormal number
+		"Underflow": {data: []byte{0x09, 0x04, 0x81, 0xFB, 0xCD, 0x01}, wantErr: &SyntaxError{}},
+		"Overflow":  {data: []byte{0x09, 0x04, 0x81, 0x04, 0x00, 0x01}, wantErr: &SyntaxError{}},
+		// mantissa 2^64 in 9 octets
+		"LongMantissa": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, val: 0x1p64},
+		// mantissa 2^64+16 needs more than 53 bits
+		"LongMantissaPrecision": {data: []byte{0x09, 0x0B, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10}, wantErr: &SyntaxError{}},
 	})
 	testCodec(t, nil, nil, map[string]testCase[float32]{
 		// Unmarshal
 		"BinaryOverflow":  {data: []byte{0x09, 0x04, 0x81, 0x01, 0x00, 0x01}, wantErr: &SyntaxError{}},
 		"DecimalOverflow": {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+300")...), wantErr: &SyntaxError{}},
 	})
+}
+
+func TestFloatCodec_RoundTrip(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 100_000 {
+		want := math.Float64frombits(r.Uint64())
+		if math.IsNaN(want) {
+			continue
+		}
+		data, err := Marshal(want)
+		if err != nil {
+			t.Fatalf("Marshal(%v) returned an unexpected error: %s", want, err)
+		}
+		var got float64
+		if err = Unmarshal(data, &got); err != nil {
+			t.Fatalf("Unmarshal(% x) returned an unexpected error: %s", data, err)
+		}
+		if math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("Unmarshal(Marshal(%v)) = %v", want, got)
+		}
+	}
 }
 
 func TestBigFloatCodec(t *testing.T) {

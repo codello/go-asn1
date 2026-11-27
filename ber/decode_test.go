@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"reflect"
 	"runtime"
+	"slices"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -623,6 +624,35 @@ func TestUnmarshal_WrongLength(t *testing.T) { //nolint:paralleltest // Other te
 			}
 			if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
 				t.Errorf("Unmarshal() allocated %d bytes", n)
+			}
+		})
+	}
+}
+
+// tree is a recursive type with no limit on its depth.
+type tree struct {
+	Kids []tree
+}
+
+func TestUnmarshal_MaxDepth(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		depth   int
+		wantErr bool
+	}{
+		"AtLimit":   {maxDepth, false},
+		"OverLimit": {maxDepth + 1, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The innermost value is an empty SEQUENCE OF tree.
+			data := slices.Concat(bytes.Repeat([]byte{0x30, 0x80}, tt.depth-1), []byte{0x30, 0x00},
+				bytes.Repeat([]byte{0x00, 0x00}, tt.depth-1))
+			var v tree
+			err := Unmarshal(data, &v)
+			if _, ok := errors.AsType[*SyntaxError](err); ok != tt.wantErr {
+				t.Errorf("Unmarshal() error = %v, want SyntaxError: %v", err, tt.wantErr)
 			}
 		})
 	}

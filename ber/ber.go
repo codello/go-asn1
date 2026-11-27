@@ -42,6 +42,10 @@ import (
 // encoded into BER. In most cases, a Flag should be used on an optional type.
 type Flag bool
 
+// maxDepth is the maximum nesting depth of data values. It prevents a stack
+// overflow from recursive Go types and from cyclic values.
+const maxDepth = 10000
+
 // A RawValue is the encoding of one complete data value: its header, its
 // contents and, if it uses the indefinite-length format, its end-of-contents
 // marker. During decoding, a RawValue receives the exact bytes of the input and

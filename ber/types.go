@@ -704,8 +704,15 @@ func appendReal(dst []byte, f float64) []byte {
 
 	// compute mantissa and exponent such that the mantissa is odd
 	bts := math.Float64bits(f)
-	m := (1 << 52) | (bts & ^uint64(0xFFF<<52)) // mantissa
-	e := -52 + int((bts>>52)&0x7FF) - 1023      // exponent
+	m := bts & (1<<52 - 1)        // mantissa
+	e := int((bts >> 52) & 0x7FF) // biased exponent
+	if e == 0 {
+		// subnormal number, no implicit leading 1 bit
+		e = 1
+	} else {
+		m |= 1 << 52
+	}
+	e -= 1023 + 52
 	shift := bits.TrailingZeros64(m)
 	m >>= shift
 	e += shift
@@ -740,15 +747,15 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 	var m uint64
 	b, err = r.ReadByte()
 	for ; err == nil; b, err = r.ReadByte() {
-		if m&(0xFF<<56) != 0 {
-			if m&0xFF == 0 && e < math.MaxInt64-8 {
-				m >>= 8
-				e += 8
-			} else {
-				return 0, &SyntaxError{Tag: tag, Err: errors.New("mantissa too large")}
-			}
+		if m&(0xFF<<56) == 0 {
+			m = m<<8 | uint64(b)
+			continue
 		}
-		m = m<<8 | uint64(b)
+		// m is full. A zero byte multiplies the mantissa by 2^8.
+		if b != 0 || e >= math.MaxInt64-8 {
+			return 0, &SyntaxError{Tag: tag, Err: errors.New("mantissa too large")}
+		}
+		e += 8
 	}
 	if err != io.EOF {
 		return 0, err
@@ -772,11 +779,19 @@ func parseBinaryReal(tag asn1.Tag, b byte, r *tlv.ValueReader) (ret float64, err
 	// We will now transform this into the IEEE754 bit pattern.
 
 	e += 52
-	if e < -1022 || e > 1023 {
+	switch {
+	case e > 1023:
+		return 0, &SyntaxError{Tag: tag, Err: errors.New("exponent too large")}
+	case e >= -1022:
+		e += 1023
+		return math.Float64frombits((uint64(s) << 63) | uint64(e)<<52 | m&^(1<<52)), nil
+	}
+	// subnormal number, the exponent bits are zero
+	shift := -1022 - e
+	if int64(bits.TrailingZeros64(m)) < shift {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("not enough precision")}
 	}
-	e += 1023
-	return math.Float64frombits((uint64(s) << 63) | uint64(e)<<52 | m&^(1<<52)), nil
+	return math.Float64frombits((uint64(s) << 63) | m>>shift), nil
 }
 
 // parseRealExp parses the sign and exponent of an ASN.1 REAL value. The raw

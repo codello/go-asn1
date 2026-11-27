@@ -183,6 +183,9 @@ func (e *StructuralError) Unwrap() error {
 // A zero Tag or ByteOffset of a SyntaxError or StructuralError is set to the
 // tag or offset of the data value.
 func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
+	if d.StackDepth() >= maxDepth {
+		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
+	}
 	h, err := d.PeekHeader()
 	if err != nil {
 		return err

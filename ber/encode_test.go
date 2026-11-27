@@ -459,3 +459,18 @@ func TestStructTagError(t *testing.T) {
 		})
 	}
 }
+
+// list is a recursive type that can form a cycle.
+type list struct {
+	Next *list `asn1:"optional"`
+}
+
+func TestMarshal_Cycle(t *testing.T) {
+	t.Parallel()
+	l := &list{}
+	l.Next = l
+	_, err := Marshal(l)
+	if _, ok := errors.AsType[*EncodeError](err); !ok {
+		t.Errorf("Marshal() error = %v, want EncodeError", err)
+	}
+}

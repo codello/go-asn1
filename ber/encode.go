@@ -7,6 +7,7 @@ package ber
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"reflect"
@@ -179,12 +180,16 @@ func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 // computed before the first byte is written.
 type encodePlan struct {
 	values []planEntry
+	depth  int    // number of constructed data values that are not ended yet
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
 }
 
 // planValue adds the data value for v to p. c must be the codec for the type of
 // v. If v is omitted, planValue adds nothing to p.
 func (c *codec) planValue(p *encodePlan, v reflect.Value, params internal.FieldParameters) error {
+	if p.depth >= maxDepth {
+		return &EncodeError{v, errors.New("data value nested too deeply")}
+	}
 	marshal := c.marshal
 	if (params.OmitZero || params.Nullable) && c.isZero(v) {
 		if params.OmitZero {
@@ -237,12 +242,14 @@ func (p *encodePlan) addPrimitive(tag asn1.Tag, data []byte) {
 // beginConstructed adds a constructed data value. The following data values are
 // its elements until endConstructed is called.
 func (p *encodePlan) beginConstructed(tag asn1.Tag) {
+	p.depth++
 	p.values = append(p.values, planEntry{h: tlv.Header{Tag: tag, Constructed: true}})
 }
 
 // endConstructed ends the innermost constructed data value that is not ended
 // yet. It adds the end-of-contents.
 func (p *encodePlan) endConstructed() {
+	p.depth--
 	p.values = append(p.values, planEntry{})
 }
 
@@ -394,6 +401,7 @@ func (s *encodeState) release() {
 	} else {
 		s.buf = s.buf[:0]
 	}
+	s.depth = 0
 	s.enc.Reset(nil)
 	encodeStatePool.Put(s)
 }
