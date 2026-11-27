@@ -1,0 +1,22 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+  ],
+  customManagers: [
+    {
+      description: "Update the golangci-lint version of golangci-lint-action.",
+      customType: "jsonata",
+      fileFormat: "yaml",
+      managerFilePatterns: ["/(^|/)\\.github/workflows/.+\\.ya?ml$/"],
+      matchStrings: [
+        'jobs.*.steps[$contains(uses, /^golangci\\/golangci-lint-action@/)].{ \
+          "currentValue": with.version \
+        }',
+      ],
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "golangci/golangci-lint",
+    },
+  ],
+}

@@ -1,0 +1,4 @@
+rules:
+  # actionlint does not support the "$/" syntax yet.
+  self-repository:
+    disable: true
