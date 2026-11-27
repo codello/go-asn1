@@ -150,3 +150,23 @@ func FuzzDecoder_ReadRawValue(f *testing.F) {
 		}
 	})
 }
+
+func FuzzCopy(f *testing.F) {
+	for _, seed := range fuzzSeeds {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		var buf bytes.Buffer
+		err := Copy(NewEncoder(&buf), NewDecoder(bytes.NewReader(data)))
+		if _, decodeErr := decodeEvents(data); decodeErr != nil {
+			if err == nil {
+				t.Fatalf("Copy(% X) error = nil, want error like %v", data, decodeErr)
+			}
+			return
+		}
+		// Copy writes valid data unchanged.
+		if err != nil || !bytes.Equal(buf.Bytes(), data) {
+			t.Fatalf("Copy(% X) = % X, %v", data, buf.Bytes(), err)
+		}
+	})
+}

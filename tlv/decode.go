@@ -335,6 +335,7 @@ type Decoder struct {
 	peekBuf [133]byte
 	peekAt  int
 	peekLen int
+	peeked  Header // last successful peek, or zero value if none
 }
 
 // NewDecoder creates a new Decoder reading from r. If r does not implement
@@ -371,6 +372,7 @@ func (d *Decoder) Reset(r io.Reader) {
 
 	d.peekAt = 0
 	d.peekLen = 0
+	d.peeked = Header{}
 }
 
 // ReadHeader reads the next TLV header from the input. At the end of
@@ -435,6 +437,7 @@ func (d *Decoder) consumeHeader(h Header) *ValueReader {
 		d.push(h, d.peekLen)
 	}
 	d.peekLen = 0
+	d.peeked = Header{}
 
 	// adjust buffering
 	switch {
@@ -472,6 +475,9 @@ func (d *Decoder) PeekHeader() (Header, error) {
 
 // peekHeader implements [Decoder.PeekHeader] without the checks for d.raw.
 func (d *Decoder) peekHeader() (Header, error) {
+	if d.peeked != (Header{}) {
+		return d.peeked, nil
+	}
 	if err := d.finishPrimitive(); err != nil {
 		return Header{}, err
 	}
@@ -483,6 +489,7 @@ func (d *Decoder) peekHeader() (Header, error) {
 		}
 		return h, &SyntaxError{ByteOffset: d.offset, Header: d.curr.header, Err: err}
 	}
+	d.peeked = h
 	return h, nil
 }
 

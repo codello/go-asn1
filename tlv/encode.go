@@ -117,16 +117,18 @@ type Encoder struct {
 	// peekHeader) will attempt to write the peekBuf bytes (instead of re-encoding
 	// the full peekHeader).
 	//
-	// The maximum number of bytes for a valid header is 12:
+	// WriteHeader encodes at most 12 bytes:
 	//   - 1 identifier byte
 	//   - 2 bytes for the long-form tag
 	//   - 1 byte for the number of length bytes
 	//   - up to 8 length bytes (64 bit int)
+	// Headers written by Copy keep their encoding. They can have as many bytes
+	// as the Decoder accepts.
 
 	peekHeader Header
-	peekBuf    [12]byte
-	peekAt     int8
-	peekLen    int8
+	peekBuf    [133]byte
+	peekAt     int
+	peekLen    int
 
 	// flushPending indicates that the flush at the end of a top-level data
 	// value failed.
@@ -232,9 +234,9 @@ flush:
 	}
 
 	if h.Tag == TagEndOfContents {
-		e.pop(int(e.peekAt))
+		e.pop(e.peekAt)
 	} else {
-		e.push(h, int(e.peekAt))
+		e.push(h, e.peekAt)
 	}
 	// successfully written, invalidate peek
 	e.peekLen = 0
@@ -275,7 +277,12 @@ func (e *Encoder) writeHeader(h Header) error {
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
 	}
-	if h.Length != LengthIndefinite && uint(HeaderSize(h)+h.Length) > uint(e.curr.remaining()) {
+	size := HeaderSize(h)
+	if e.peekLen > 0 {
+		// The header is already encoded, possibly with a longer encoding.
+		size = e.peekLen
+	}
+	if h.Length != LengthIndefinite && uint(size+h.Length) > uint(e.curr.remaining()) {
 		return errors.New("data value exceeds parent")
 	}
 
@@ -334,7 +341,7 @@ func (e *Encoder) encodeHeader(h Header) (err error) {
 
 // writeByte writes byte b into the internal retry buffer e.peekBuf.
 func (e *Encoder) writeByte(b byte) error {
-	if int(e.peekLen) == e.curr.remaining() {
+	if e.peekLen == e.curr.remaining() {
 		return errTruncated
 	}
 	e.peekBuf[e.peekLen] = b
@@ -350,7 +357,7 @@ func (e *Encoder) writeHeaderBytes() error {
 		return nil // avoid empty writes
 	}
 	n, err := e.wr.Write(e.peekBuf[e.peekAt:e.peekLen])
-	e.peekAt += int8(n)
+	e.peekAt += n
 	if err != nil {
 		err = &ioError{"write", err}
 	}
