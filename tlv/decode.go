@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -319,6 +320,7 @@ type Decoder struct {
 	buf bufferedReader // internal buffering
 	val ValueReader    // reused, saves allocations
 	raw RawReader      // reused, saves allocations
+	opt asn1.Options
 
 	// peekBuf stores the bytes read during the last ReadHeader operation so we can
 	// recover from transient I/O errors. These bytes are relative to state.offset.
@@ -343,18 +345,20 @@ type Decoder struct {
 // of Decoder attempts to buffer at most the number of bytes that belong to the
 // current top-level TLV. However, if a top-level TLV uses the indefinite length
 // format, the Decoder may buffer past the end of the value.
-func NewDecoder(r io.Reader) *Decoder {
+func NewDecoder(r io.Reader, opts ...asn1.Option) *Decoder {
 	d := new(Decoder)
-	d.Reset(r)
+	d.Reset(r, opts...)
 	return d
 }
 
-// Reset resets the state of d to read from r. See [NewDecoder] for details.
+// Reset resets the state of d to read from r with the options opts. See
+// [NewDecoder] for details.
 //
 // Reset reuses the internal buffer of d which may save some allocations
 // compared to [NewDecoder].
-func (d *Decoder) Reset(r io.Reader) {
+func (d *Decoder) Reset(r io.Reader, opts ...asn1.Option) {
 	d.reset()
+	d.opt = options.New(opts...)
 
 	if br, ok := r.(interface {
 		io.Reader
@@ -374,6 +378,9 @@ func (d *Decoder) Reset(r io.Reader) {
 	d.peekLen = 0
 	d.peeked = Header{}
 }
+
+// Options returns the options of d.
+func (d *Decoder) Options() asn1.Options { return d.opt }
 
 // ReadHeader reads the next TLV header from the input. At the end of
 // constructed TLVs a Header with [TagEndOfContents] will be returned (for both
@@ -536,6 +543,12 @@ func (d *Decoder) readHeader() (Header, error) {
 	case h.Length != LengthIndefinite && uint(d.peekLen+h.Length) > uint(d.curr.remaining()):
 		// uint conversion takes care of indefinite length
 		err = errors.New("data value exceeds parent")
+	case options.Test(d.opt, options.FlagTLVMinimalLength) && d.peekLen != HeaderSize(h):
+		err = errors.New("length not minimally-encoded")
+	case options.Test(d.opt, options.FlagTLVDefiniteLength) && h.Length == LengthIndefinite:
+		err = errors.New("indefinite-length data value")
+	case options.Test(d.opt, options.FlagTLVIndefiniteLength) && h.Constructed && h.Length != LengthIndefinite:
+		err = errors.New("definite-length constructed data value")
 	}
 	return h, err
 }

@@ -7,14 +7,18 @@ package tlv
 import (
 	"errors"
 	"io"
+
+	"codello.dev/asn1/internal/options"
 )
 
 // Copy copies data values from src to dst until src reaches the end of the
 // current constructed data value, or the end of its input at the top level.
 // Copy reads the end-of-contents of the constructed data value from src, but
-// it does not write it to dst. The data values are copied byte for byte,
-// including the encoding of their headers. Copy does not keep a complete data
-// value in memory.
+// it does not write it to dst.
+//
+// dst must encode headers in the same number of bytes as src, otherwise
+// Copy may fail for nested constructed values. Copy does not keep a complete
+// data value in memory.
 //
 // If an error occurs, src and dst can be left in the middle of a data value.
 func Copy(dst *Encoder, src *Decoder) error {
@@ -109,6 +113,15 @@ func copyValue(dst *Encoder, src *Decoder, buf *[]byte) error {
 // as [Encoder.WriteHeader], but the encoding of the length in b does not need
 // to be minimal.
 func (e *Encoder) writeEncodedHeader(h Header, b []byte) (*ValueWriter, error) {
+	notMinimal := options.Test(e.opt, options.FlagTLVMinimalLength) && len(b) != HeaderSize(h)
+	switch {
+	case notMinimal && e.curr.length != LengthIndefinite:
+		// A shorter header changes the length of the definite-length data
+		// values that contain it.
+		return nil, &SyntaxError{ByteOffset: e.offset, Header: e.curr.header, Err: errors.New("length not minimally-encoded")}
+	case notMinimal || e.convertHeader(h) != h:
+		return e.WriteHeader(h)
+	}
 	if e.flushPending || e.peekLen > 0 || e.rawLen > 0 {
 		return nil, errPendingWrite
 	}

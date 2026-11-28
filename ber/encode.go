@@ -18,6 +18,7 @@ import (
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
 )
@@ -122,7 +123,7 @@ func (e *EncodeError) Unwrap() error {
 //	func (v *myType) MarshalBER() (tlv.Header, ber.DataValue, error) {
 //		s := ber.Sequence{Tag: asn1.ClassApplication | 15}
 //		s.Append(v.Name)
-//		s.Append(v.ID, ber.Implicit(asn1.ClassContextSpecific|0))
+//		s.Append(v.ID, asn1.Implicit(asn1.ClassContextSpecific|0))
 //		return s.MarshalBER()
 //	}
 //
@@ -144,9 +145,9 @@ type sequenceElement struct {
 // Append adds v to the end of s. The options apply to v. Append does not encode
 // v. If v cannot be encoded or the options are invalid, [Sequence.MarshalBER]
 // returns the error.
-func (s *Sequence) Append(v any, opts ...Option) {
+func (s *Sequence) Append(v any, opts ...asn1.ValueOption) {
 	e := sequenceElement{v: reflect.ValueOf(v)}
-	if err := e.params.Apply(opts...); err != nil {
+	if err := e.params.Apply(options.New(opts...)); err != nil {
 		e.err = errors.New("ber: invalid options: " + err.Error())
 	}
 	if s.elements == nil {
@@ -428,11 +429,11 @@ func (s *encodeState) release() {
 // planned (to compute the length of constructed elements). In the second phase
 // the planned values are written to the underlying writer. If an error occurs
 // during planning, nothing is written.
-func Marshal(v any, opts ...Option) ([]byte, error) {
+func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 	s := newEncodeState()
 	defer s.release()
 	var params internal.FieldParameters
-	if err := params.Apply(opts...); err != nil {
+	if err := params.Apply(options.New(opts...)); err != nil {
 		return nil, errors.New("ber: invalid options: " + err.Error())
 	}
 	rv := reflect.ValueOf(v)
@@ -457,11 +458,11 @@ func Marshal(v any, opts ...Option) ([]byte, error) {
 }
 
 // MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.
-func MarshalWrite(w io.Writer, v any, opts ...Option) error {
+func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 	s := newEncodeState()
 	defer s.release()
 	var params internal.FieldParameters
-	if err := params.Apply(opts...); err != nil {
+	if err := params.Apply(options.New(opts...)); err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
 	rv := reflect.ValueOf(v)
@@ -478,9 +479,9 @@ func MarshalWrite(w io.Writer, v any, opts ...Option) error {
 
 // MarshalEncode writes the BER encoding of v to e. The options apply to the data
 // value. See [Marshal] for details.
-func MarshalEncode(e *tlv.Encoder, v any, opts ...Option) error {
+func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
 	var params internal.FieldParameters
-	if err := params.Apply(opts...); err != nil {
+	if err := params.Apply(options.New(opts...)); err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
 	rv := reflect.ValueOf(v)

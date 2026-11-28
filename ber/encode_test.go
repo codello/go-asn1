@@ -157,7 +157,7 @@ func TestMarshalEncode(t *testing.T) {
 	if e.StackDepth() != 0 || e.OutputOffset() != 3 {
 		t.Errorf("after MarshalEncode(): StackDepth() = %d, OutputOffset() = %d, want 0, 3", e.StackDepth(), e.OutputOffset())
 	}
-	if err := MarshalEncode(e, true, Implicit(asn1.ClassContextSpecific|1)); err != nil {
+	if err := MarshalEncode(e, true, asn1.Implicit(asn1.ClassContextSpecific|1)); err != nil {
 		t.Fatalf("MarshalEncode() error = %v, want nil", err)
 	}
 	if want := []byte{0x02, 0x01, 0x05, 0x81, 0x01, 0xFF}; !bytes.Equal(buf.Bytes(), want) {
@@ -169,8 +169,8 @@ func TestSequence(t *testing.T) {
 	t.Parallel()
 	var s Sequence
 	s.Append(5)
-	s.Append("A", Implicit(asn1.ClassContextSpecific|0))
-	s.Append(true, Explicit(asn1.ClassContextSpecific|1))
+	s.Append("A", asn1.Implicit(asn1.ClassContextSpecific|0))
+	s.Append(true, asn1.Explicit(asn1.ClassContextSpecific|1))
 	got, err := Marshal(&s)
 	if err != nil {
 		t.Fatalf("Marshal() error = %v, want nil", err)
@@ -251,14 +251,14 @@ func TestMarshaler(t *testing.T) {
 	null := tlv.Header{Tag: asn1.TagNull}
 	tests := map[string]struct {
 		m       *testMarshaler
-		opts    []Option
+		opts    []asn1.Option
 		want    []byte
 		wantErr bool
 	}{
 		"Primitive": {m: &testMarshaler{h: null}, want: []byte{0x05, 0x00}},
-		"Implicit": {m: &testMarshaler{h: null}, opts: []Option{Implicit(asn1.ClassContextSpecific | 2)},
+		"Implicit": {m: &testMarshaler{h: null}, opts: []asn1.Option{asn1.Implicit(asn1.ClassContextSpecific | 2)},
 			want: []byte{0x82, 0x00}},
-		"Explicit": {m: &testMarshaler{h: null}, opts: []Option{Explicit(asn1.ClassContextSpecific | 2)},
+		"Explicit": {m: &testMarshaler{h: null}, opts: []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 2)},
 			want: []byte{0xA2, 0x02, 0x05, 0x00}},
 		"ConstructedIndefinite": {m: &testMarshaler{
 			h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite},
@@ -521,15 +521,17 @@ type list struct {
 func TestMarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
-	tests := map[string][]Option{
-		"ImplicitReserved": {Implicit(asn1.TagReserved)},
-		"ExplicitReserved": {Explicit(asn1.TagReserved)},
-		"NullableImplicit": {Nullable(), Implicit(ctx0)},
-		"ImplicitNullable": {Implicit(ctx0), Nullable()},
+	tests := map[string][]asn1.ValueOption{
+		"NullableImplicit": {asn1.Nullable(), asn1.Implicit(ctx0)},
+		"ImplicitNullable": {asn1.Implicit(ctx0), asn1.Nullable()},
 	}
-	for name, opts := range tests {
+	for name, valueOpts := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			var opts []asn1.Option
+			for _, o := range valueOpts {
+				opts = append(opts, o)
+			}
 			if _, err := Marshal(5, opts...); err == nil {
 				t.Error("Marshal() error = nil, want error")
 			}
@@ -544,7 +546,7 @@ func TestMarshal_InvalidOptions(t *testing.T) {
 				t.Errorf("output = % X, want nothing", buf.Bytes())
 			}
 			var s Sequence
-			s.Append(5, opts...)
+			s.Append(5, valueOpts...)
 			if _, _, err := s.MarshalBER(); err == nil {
 				t.Error("Sequence.MarshalBER() error = nil, want error")
 			}

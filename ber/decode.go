@@ -18,6 +18,7 @@ import (
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
 )
@@ -386,7 +387,7 @@ func (s *decodeState) release() {
 // Unmarshal uses the reflect package. The struct types being written to must
 // use exported (upper case) field names. If v is nil or not a pointer,
 // Unmarshal returns an [InvalidDecodeError].
-func Unmarshal(b []byte, v any, opts ...Option) error {
+func Unmarshal(b []byte, v any, opts ...asn1.Option) error {
 	s := newDecodeState()
 	defer s.release()
 	s.r.Reset(b)
@@ -397,7 +398,7 @@ func Unmarshal(b []byte, v any, opts ...Option) error {
 // UnmarshalRead decodes the BER-encoded data value from r into the value
 // pointed to by v. UnmarshalRead reads r until io.EOF. If r contains more data
 // after the data value, an error is returned. See [Unmarshal] for details.
-func UnmarshalRead(r io.Reader, v any, opts ...Option) error {
+func UnmarshalRead(r io.Reader, v any, opts ...asn1.Option) error {
 	s := newDecodeState()
 	defer s.release()
 	s.dec.Reset(r)
@@ -405,7 +406,7 @@ func UnmarshalRead(r io.Reader, v any, opts ...Option) error {
 }
 
 // unmarshalRead implements [UnmarshalRead] with the decoder d.
-func unmarshalRead(d *tlv.Decoder, v any, opts ...Option) error {
+func unmarshalRead(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	err := UnmarshalDecode(d, v, opts...)
 	if err == io.EOF {
 		return io.ErrUnexpectedEOF
@@ -426,13 +427,13 @@ func unmarshalRead(d *tlv.Decoder, v any, opts ...Option) error {
 // UnmarshalDecode decodes the next data value from d into the value pointed to
 // by v. The options apply to the data value. If d is at the end of its input,
 // UnmarshalDecode returns io.EOF. See [Unmarshal] for details.
-func UnmarshalDecode(d *tlv.Decoder, v any, opts ...Option) error {
+func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return &InvalidDecodeError{Value: rv}
 	}
 	var params internal.FieldParameters
-	if err := params.Apply(opts...); err != nil {
+	if err := params.Apply(options.New(opts...)); err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
 	return codecFor(rv.Elem().Type()).decodeValue(d, rv.Elem(), params)
@@ -444,7 +445,7 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...Option) error {
 // value. At the top level, UnmarshalDecodeAll reads until the end of the input.
 // When d is not at the top level, UnmarshalDecodeAll also reads the
 // end-of-contents of the current constructed data value.
-func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...Option) error {
+func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return &InvalidDecodeError{Value: rv}
@@ -453,7 +454,7 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...Option) error {
 		return &InvalidDecodeError{Value: rv, msg: "cannot decode all values into " + rv.Elem().Type().String()}
 	}
 	var params internal.FieldParameters
-	if err := params.Apply(opts...); err != nil {
+	if err := params.Apply(options.New(opts...)); err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
 	return codecFor(rv.Elem().Type().Elem()).decodeElements(d, rv.Elem(), params)

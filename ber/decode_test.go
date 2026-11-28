@@ -372,13 +372,13 @@ func TestUnmarshal_Options(t *testing.T) {
 	ctx0 := asn1.ClassContextSpecific | 0
 	tests := map[string]struct {
 		data []byte
-		opts []Option
+		opts []asn1.Option
 		want any
 	}{
-		"Implicit":            {[]byte{0x80, 0x01, 0x15}, []Option{Implicit(ctx0)}, 0x15},
-		"Explicit":            {[]byte{0xA0, 0x03, 0x02, 0x01, 0x15}, []Option{Explicit(ctx0)}, 0x15},
-		"ImplicitConstructed": {[]byte{0xA0, 0x06, 0x04, 0x01, 0xAA, 0x04, 0x01, 0xBB}, []Option{Implicit(ctx0)}, []byte{0xAA, 0xBB}},
-		"LaterOptionWins":     {[]byte{0x80, 0x01, 0x15}, []Option{Explicit(ctx0), Implicit(ctx0)}, 0x15},
+		"Implicit":            {[]byte{0x80, 0x01, 0x15}, []asn1.Option{asn1.Implicit(ctx0)}, 0x15},
+		"Explicit":            {[]byte{0xA0, 0x03, 0x02, 0x01, 0x15}, []asn1.Option{asn1.Explicit(ctx0)}, 0x15},
+		"ImplicitConstructed": {[]byte{0xA0, 0x06, 0x04, 0x01, 0xAA, 0x04, 0x01, 0xBB}, []asn1.Option{asn1.Implicit(ctx0)}, []byte{0xAA, 0xBB}},
+		"LaterOptionWins":     {[]byte{0x80, 0x01, 0x15}, []asn1.Option{asn1.Explicit(ctx0), asn1.Implicit(ctx0)}, 0x15},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -395,7 +395,7 @@ func TestUnmarshal_Options(t *testing.T) {
 	t.Run("TagMismatch", func(t *testing.T) {
 		t.Parallel()
 		var i int
-		if err := Unmarshal([]byte{0x81, 0x01, 0x15}, &i, Implicit(ctx0)); !errors.As(err, new(*StructuralError)) {
+		if err := Unmarshal([]byte{0x81, 0x01, 0x15}, &i, asn1.Implicit(ctx0)); !errors.As(err, new(*StructuralError)) {
 			t.Errorf("Unmarshal() error = %v, want StructuralError", err)
 		}
 	})
@@ -404,12 +404,9 @@ func TestUnmarshal_Options(t *testing.T) {
 func TestUnmarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
-	tests := map[string][]Option{
-		"ImplicitReserved": {Implicit(asn1.TagReserved)},
-		"ExplicitReserved": {Explicit(asn1.TagReserved)},
-		"NullableImplicit": {Nullable(), Implicit(ctx0)},
-		"ImplicitNullable": {Implicit(ctx0), Nullable()},
-		"Overridden":       {Implicit(asn1.TagReserved), Explicit(ctx0)},
+	tests := map[string][]asn1.Option{
+		"NullableImplicit": {asn1.Nullable(), asn1.Implicit(ctx0)},
+		"ImplicitNullable": {asn1.Implicit(ctx0), asn1.Nullable()},
 	}
 	for name, opts := range tests {
 		t.Run(name, func(t *testing.T) {

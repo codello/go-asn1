@@ -9,6 +9,8 @@ import (
 	"io"
 	"math/bits"
 
+	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/vlq"
 )
 
@@ -105,6 +107,7 @@ type Encoder struct {
 	}
 	buf bufferedWriter // internal buffering
 	val ValueWriter    // reused, saves allocations
+	opt asn1.Options
 
 	// expect is the required header of the next data value, if not zero (see
 	// tlvinternal.ExpectHeader).
@@ -143,9 +146,9 @@ type Encoder struct {
 // NewEncoder creates a new [Encoder] writing to w. If w does not implement
 // [io.ByteWriter], Encoder will do its own buffering. The buffer is
 // automatically flushed at the end of each top-level data value.
-func NewEncoder(w io.Writer) *Encoder {
+func NewEncoder(w io.Writer, opts ...asn1.Option) *Encoder {
 	e := new(Encoder)
-	e.Reset(w)
+	e.Reset(w, opts...)
 	return e
 }
 
@@ -153,8 +156,9 @@ func NewEncoder(w io.Writer) *Encoder {
 //
 // Reset reuses the internal buffer of e which may save some allocations
 // compared to [NewEncoder].
-func (e *Encoder) Reset(w io.Writer) {
+func (e *Encoder) Reset(w io.Writer, opts ...asn1.Option) {
 	e.reset()
+	e.opt = options.New(opts...)
 
 	if bw, ok := w.(interface {
 		io.Writer
@@ -177,6 +181,9 @@ func (e *Encoder) Reset(w io.Writer) {
 	e.flushPending = false
 }
 
+// Options returns the options of e.
+func (e *Encoder) Options() asn1.Options { return e.opt }
+
 // WriteHeader writes the next TLV header to the output. At the end of
 // constructed TLVs, a Header with [TagEndOfContents] must be written (for both
 // definite and indefinite-length encodings). Encoder validates that the written
@@ -194,6 +201,7 @@ func (e *Encoder) Reset(w io.Writer) {
 // consistent state after an error, you can retry the WriteHeader operation
 // (using the same value for h) to resume the previous write operation.
 func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
+	h = e.convertHeader(h)
 	if e.flushPending {
 		if h != e.peekHeader {
 			return nil, errPendingWrite
@@ -253,6 +261,14 @@ flush:
 	return &e.val, nil
 }
 
+// convertHeader returns h, converted to satisfy the options of e.
+func (e *Encoder) convertHeader(h Header) Header {
+	if options.Test(e.opt, options.FlagTLVIndefiniteLength) && h.Constructed {
+		h.Length = LengthIndefinite
+	}
+	return h
+}
+
 // writeHeader encodes a TLV header into e. If encoding fails or h is not a
 // valid next TLV, an error is returned.
 func (e *Encoder) writeHeader(h Header) error {
@@ -276,6 +292,9 @@ func (e *Encoder) writeHeader(h Header) error {
 	}
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
+	}
+	if options.Test(e.opt, options.FlagTLVDefiniteLength) && h.Length == LengthIndefinite {
+		return errors.New("indefinite-length data value")
 	}
 	size := HeaderSize(h)
 	if e.peekLen > 0 {
@@ -377,7 +396,7 @@ func (e *Encoder) WriteRawValue(b []byte) error {
 	if err := e.finishPrimitive(); err != nil {
 		return err
 	}
-	h, err := validateRawValue(b)
+	h, err := validateRawValue(b, e.opt)
 	if se, ok := errors.AsType[*SyntaxError](err); ok {
 		// The error is in b. Report it relative to the output.
 		se.ByteOffset += e.offset

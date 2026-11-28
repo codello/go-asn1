@@ -77,19 +77,19 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 }
 
 // paramsOptions returns the options that correspond to the struct tag params.
-func paramsOptions(params string) []Option {
+func paramsOptions(params string) []asn1.Option {
 	p, err := internal.ParseFieldParameters(params)
 	if err != nil {
 		panic(err)
 	}
-	var opts []Option
+	var opts []asn1.Option
 	if p.Tag != 0 && p.Explicit {
-		opts = append(opts, Explicit(p.Tag))
+		opts = append(opts, asn1.Explicit(p.Tag))
 	} else if p.Tag != 0 {
-		opts = append(opts, Implicit(p.Tag))
+		opts = append(opts, asn1.Implicit(p.Tag))
 	}
 	if p.Nullable {
-		opts = append(opts, Nullable())
+		opts = append(opts, asn1.Nullable())
 	}
 	return opts
 }

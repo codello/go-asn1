@@ -65,7 +65,7 @@ func (r *benchRecord) MarshalBER() (tlv.Header, DataValue, error) {
 	var s Sequence
 	s.Append(r.ID)
 	s.Append(r.Name)
-	s.Append(r.OK, Implicit(asn1.ClassContextSpecific|0))
+	s.Append(r.OK, asn1.Implicit(asn1.ClassContextSpecific|0))
 	return s.MarshalBER()
 }
 

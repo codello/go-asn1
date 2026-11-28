@@ -136,7 +136,8 @@ linters:
         - G115
 
     # Generic functions return their type parameter. DataValue is the result
-    # type of the Marshaler interface.
+    # type of the Marshaler interface. Option is a sealed interface, like the
+    # options of encoding/json/v2.
     ireturn:
       allow:
         - anon
@@ -145,6 +146,10 @@ linters:
         - stdlib
         - generic
         - codello.dev/asn1/ber.DataValue
+        - codello.dev/asn1/internal/options.Option
+        - codello.dev/asn1.Option
+        - codello.dev/asn1.ValueOption
+        - codello.dev/asn1/internal/options.ValueOption
 
     # Each nolint directive must name the linter and give a reason. nolintlint
     # reports unused directives.

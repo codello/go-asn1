@@ -37,7 +37,7 @@ func (r *benchRecord) UnmarshalBER(d *tlv.Decoder) error {
 	if err := UnmarshalDecode(d, &r.Name); err != nil {
 		return err
 	}
-	if err := UnmarshalDecode(d, &r.OK, Implicit(asn1.ClassContextSpecific|0)); err != nil {
+	if err := UnmarshalDecode(d, &r.OK, asn1.Implicit(asn1.ClassContextSpecific|0)); err != nil {
 		return err
 	}
 	_, _, err := d.ReadHeader() // end-of-contents
