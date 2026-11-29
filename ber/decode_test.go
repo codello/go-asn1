@@ -32,6 +32,7 @@ func TestUnmarshal_InvalidDecodePlain(t *testing.T) {
 		"NilInterface": {new(Unmarshaler)},
 		"Channel":      {new(chan int)},
 		"Map":          {new(map[string]string)},
+		"MapSet":       {new(map[int]struct{})},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

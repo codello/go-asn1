@@ -734,22 +734,23 @@ func TestMakeTime_DaylightSavingTime(t *testing.T) {
 
 func TestSetCodec(t *testing.T) {
 	t.Parallel()
-	testCodec(t, map[string]testCase[asn1.Set[int]]{
+	testCodec(t, map[string]testCase[asn1.SetOf[int]]{
 		// Marshal & Unmarshal
-		"Empty": {val: asn1.NewSet[int](), data: []byte{0x31, 0x00}},
-		"Single": {val: asn1.NewSet(2), data: []byte{0x31, 0x03,
+		"Empty": {val: asn1.SetOf[int]{}, data: []byte{0x31, 0x00}},
+		"Single": {val: asn1.SetOf[int]{2}, data: []byte{0x31, 0x03,
 			0x02, 0x01, 0x02}},
-	}, map[string]testCase[asn1.Set[int]]{
+		"Order": {val: asn1.SetOf[int]{4, 2}, data: []byte{0x31, 0x06,
+			0x02, 0x01, 0x04,
+			0x02, 0x01, 0x02}},
+		"Duplicates": {val: asn1.SetOf[int]{2, 2}, data: []byte{0x31, 0x06,
+			0x02, 0x01, 0x02,
+			0x02, 0x01, 0x02}},
+	}, map[string]testCase[asn1.SetOf[int]]{
 		// Marshal
 		"Nil": {val: nil, data: []byte{0x31, 0x00}},
-	}, map[string]testCase[asn1.Set[int]]{
-		"Multi": {val: asn1.NewSet(2, 4), data: []byte{0x31, 0x06,
-			0x02, 0x01, 0x02,
-			0x02, 0x01, 0x04}},
-	})
-	testCodec(t, nil, nil, map[string]testCase[asn1.Set[any]]{
+	}, map[string]testCase[asn1.SetOf[int]]{
 		// Unmarshal
-		"NotComparable": {data: []byte{0x31, 0x03, 0x04, 0x01, 0x41}, wantErr: &StructuralError{}},
+		"SequenceTag": {data: []byte{0x30, 0x03, 0x02, 0x01, 0x02}, wantErr: &StructuralError{}},
 	})
 }
 
@@ -1209,3 +1210,25 @@ func TestRawValue_IsValid(t *testing.T) {
 }
 
 //endregion
+
+func TestMarshal_Map(t *testing.T) {
+	t.Parallel()
+	if _, err := Marshal(map[int]struct{}{1: {}}); !errors.As(err, new(*UnsupportedTypeError)) {
+		t.Errorf("Marshal() error = %v, want UnsupportedTypeError", err)
+	}
+}
+
+// setOf is a defined type with the underlying type of an asn1.SetOf.
+type setOf asn1.SetOf[int]
+
+func TestMarshal_DefinedSetOf(t *testing.T) {
+	t.Parallel()
+	// Only asn1.SetOf is a SET OF. A defined type is a SEQUENCE OF.
+	got, err := Marshal(setOf{1})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v, want nil", err)
+	}
+	if want := []byte{0x30, 0x03, 0x02, 0x01, 0x01}; !bytes.Equal(got, want) {
+		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+}

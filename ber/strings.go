@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/tlv"
 )
 
@@ -18,6 +19,8 @@ import (
 // types can use the primitive or the constructed encoding. In the constructed
 // encoding, the contents are split into segments that can be arbitrarily
 // nested. StringReader reads the contents of all segments as one byte stream.
+// StringReader returns an error if the form of the string does not satisfy the
+// options of the decoder, for example [RequirePrimitiveStrings].
 //
 // A StringReader reads exactly one data value from its [tlv.Decoder]. At the
 // end of the data value, StringReader returns [io.EOF].
@@ -34,6 +37,8 @@ type StringReader struct {
 	h     tlv.Header       // header of the string
 	depth int              // stack depth of d before the string
 	val   *tlv.ValueReader // current primitive segment
+
+	segmentSize int // required segment size, or 0
 }
 
 // NewStringReader creates a new [StringReader] that reads the next data value
@@ -65,7 +70,24 @@ func (r *StringReader) reset(d *tlv.Decoder) error {
 	if err != nil {
 		return err
 	}
+	r.segmentSize = options.SegmentSize(r.d.Options())
+	switch {
+	case r.h.Constructed && r.segmentSize == options.SegmentSizePrimitive:
+		return &SyntaxError{Tag: r.h.Tag, ByteOffset: r.d.DataValueOffset(), Err: errors.New("constructed string")}
+	case !r.h.Constructed && r.segmentSize > 0 && r.h.Length > r.segmentSize:
+		return &SyntaxError{Tag: r.h.Tag, ByteOffset: r.d.DataValueOffset(), Err: errors.New("primitive string longer than the segment size")}
+	}
 	return nil
+}
+
+// Header returns the header of the string.
+func (r *StringReader) Header() tlv.Header {
+	return r.h
+}
+
+// Constructed reports whether the string uses the constructed encoding.
+func (r *StringReader) Constructed() bool {
+	return r.h.Constructed
 }
 
 // next makes sure that r.val has unread bytes, advancing r to the next
@@ -90,16 +112,38 @@ func (r *StringReader) nextSegment() (val *tlv.ValueReader, err error) {
 	var h tlv.Header
 	for r.d.StackDepth() > r.depth {
 		offset := r.d.InputOffset()
+		_, segs := r.d.StackIndex(r.depth + 1)
+		// r.val is the previous segment
+		wasShort := r.val != nil && r.val.Header().Length < r.segmentSize
 		h, r.val, err = r.d.ReadHeader()
 		if err != nil {
 			return nil, err
 		}
 		if h.Tag == tlv.TagEndOfContents {
+			if r.segmentSize > 0 && segs < 2 {
+				return nil, &SyntaxError{Tag: r.h.Tag, ByteOffset: offset, Err: errors.New("constructed string not longer than the segment size")}
+			}
 			continue
 		}
 		if r.Tag != 0 && h.Tag != r.Tag {
 			return nil, &SyntaxError{Tag: r.h.Tag, ByteOffset: offset,
 				Err: errors.New("segment " + h.Tag.String() + " in constructed " + r.Tag.String())}
+		}
+		if r.segmentSize > 0 {
+			var msg string
+			switch {
+			case h.Constructed:
+				msg = "constructed string segment"
+			case wasShort:
+				msg = "string segment after the final segment"
+			case h.Length == 0:
+				msg = "empty string segment"
+			case h.Length > r.segmentSize:
+				msg = "string segment too long"
+			}
+			if msg != "" {
+				return nil, &SyntaxError{Tag: r.h.Tag, ByteOffset: offset, Err: errors.New(msg)}
+			}
 		}
 		if r.val != nil {
 			return r.val, nil
@@ -107,16 +151,6 @@ func (r *StringReader) nextSegment() (val *tlv.ValueReader, err error) {
 	}
 	r.val = nil
 	return nil, io.EOF
-}
-
-// Header returns the header of the string.
-func (r *StringReader) Header() tlv.Header {
-	return r.h
-}
-
-// Constructed reports whether the string uses the constructed encoding.
-func (r *StringReader) Constructed() bool {
-	return r.h.Constructed
 }
 
 // Segments returns an iterator over the primitive segments of r. A string that

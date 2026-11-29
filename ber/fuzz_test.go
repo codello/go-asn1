@@ -6,7 +6,6 @@ package ber
 
 import (
 	"bytes"
-	"maps"
 	"math/big"
 	"testing"
 	"time"
@@ -90,18 +89,6 @@ func FuzzUnmarshal(f *testing.F) {
 		fuzzRoundTrip[time.Time](t, data)
 		fuzzRoundTrip[asn1.BitString](t, data)
 
-		// The order of the elements of a SET OF is not defined, so the sets are
-		// compared.
-		var set asn1.Set[int]
-		if err := Unmarshal(data, &set); err == nil {
-			b, err := Marshal(set)
-			if err != nil {
-				t.Fatalf("Marshal(%v) error = %v (decoded from % X)", set, err, data)
-			}
-			var set2 asn1.Set[int]
-			if err = Unmarshal(b, &set2); err != nil || !maps.Equal(set, set2) {
-				t.Fatalf("Unmarshal(% X) = %v, %v, want %v", b, set2, err, set)
-			}
-		}
+		fuzzRoundTrip[asn1.SetOf[int]](t, data)
 	})
 }

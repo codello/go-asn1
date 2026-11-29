@@ -12,7 +12,7 @@ import "codello.dev/asn1/internal/options"
 // options that do not apply to it.
 type Option = options.Option
 
-// A ValueOption is an [Option] that applies only to the top-level data value of
+// A ValueOption is an [Option] that applies only to top-level data values of
 // a call, not to nested data values. A ValueOption has the same effect as the
 // corresponding struct tag.
 type ValueOption = options.ValueOption

@@ -381,8 +381,7 @@ func (s *decodeState) release() {
 //region decoding functions
 
 // Unmarshal decodes the BER-encoded data value in b into the value pointed to
-// by v. The options apply to the data value. If b contains more data after the
-// data value, an error is returned.
+// by v. If b contains more data after the data value, an error is returned.
 //
 // Unmarshal uses the reflect package. The struct types being written to must
 // use exported (upper case) field names. If v is nil or not a pointer,
@@ -425,26 +424,32 @@ func unmarshalRead(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 }
 
 // UnmarshalDecode decodes the next data value from d into the value pointed to
-// by v. The options apply to the data value. If d is at the end of its input,
-// UnmarshalDecode returns io.EOF. See [Unmarshal] for details.
+// by v. See [Unmarshal] for details. If d is at the end of its input,
+// [UnmarshalDecode] returns io.EOF. opts are merged with existing options on d,
+// with opts taking precedence.
 func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return &InvalidDecodeError{Value: rv}
 	}
-	var params internal.FieldParameters
-	if err := params.Apply(options.New(opts...)); err != nil {
+	params, err := internal.NewFieldParameters(opts...)
+	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
+	}
+	if o := options.New(opts...); o != (asn1.Options{}) {
+		prev := tlvinternal.SetOptions(d, options.New(d.Options(), o))
+		defer tlvinternal.SetOptions(d, prev)
 	}
 	return codecFor(rv.Elem().Type()).decodeValue(d, rv.Elem(), params)
 }
 
 // UnmarshalDecodeAll decodes the remaining data values of the current
 // constructed data value of d into the slice or array pointed to by v, in the
-// same way as the elements of a SEQUENCE OF. The options apply to each data
-// value. At the top level, UnmarshalDecodeAll reads until the end of the input.
-// When d is not at the top level, UnmarshalDecodeAll also reads the
-// end-of-contents of the current constructed data value.
+// same way as the elements of a SEQUENCE OF. opts are merged with existing
+// options on d, with opts taking precedence. Options apply to each data value.
+// At the top level, UnmarshalDecodeAll reads until the end of the input. When d
+// is not at the top level, UnmarshalDecodeAll also reads the end-of-contents of
+// the current constructed data value.
 func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
@@ -453,9 +458,13 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	if k := rv.Elem().Kind(); k != reflect.Slice && k != reflect.Array {
 		return &InvalidDecodeError{Value: rv, msg: "cannot decode all values into " + rv.Elem().Type().String()}
 	}
-	var params internal.FieldParameters
-	if err := params.Apply(options.New(opts...)); err != nil {
+	params, err := internal.NewFieldParameters(opts...)
+	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
+	}
+	if o := options.New(opts...); o != (asn1.Options{}) {
+		prev := tlvinternal.SetOptions(d, options.New(d.Options(), o))
+		defer tlvinternal.SetOptions(d, prev)
 	}
 	return codecFor(rv.Elem().Type().Elem()).decodeElements(d, rv.Elem(), params)
 }

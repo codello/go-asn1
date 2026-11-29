@@ -60,6 +60,17 @@ func init() {
 		}
 		panic("tlvinternal.FinishPrimitive: invalid type")
 	}
+	tlvinternal.SetOptions = func(c any, o asn1.Options) asn1.Options {
+		switch c := c.(type) {
+		case *Decoder:
+			c.opt, o = o, c.opt
+		case *Encoder:
+			c.opt, o = o, c.opt
+		default:
+			panic("tlvinternal.SetOptions: invalid type")
+		}
+		return o
+	}
 	tlvinternal.ExpectHeader = func(e any, tag asn1.Tag, constructed bool, length int) {
 		enc := e.(*Encoder)
 		enc.expect = enc.convertHeader(Header{tag, constructed, length})

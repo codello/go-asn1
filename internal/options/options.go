@@ -12,13 +12,8 @@ package options
 // An Option changes one or more values of an [Options] set. Only this package
 // can implement Option.
 type Option interface {
+	// apply returns o with this option applied.
 	apply(o Options) Options
-}
-
-// A ValueOption is an [Option] that applies to a single data value.
-type ValueOption interface {
-	Option
-	valueOption()
 }
 
 // If possible, a single option is a constant. A conversion of a constant to
@@ -31,8 +26,9 @@ type Options struct {
 	present Flag // the flags of the options in the set
 	values  Flag // the values of the bool options in the set
 
-	// asn1.go
-	asn1Tag uint16
+	// ber.go
+	berTrueByte    byte
+	berSegmentSize int
 }
 
 // New returns the set that opts give. If options conflict, later options
@@ -48,8 +44,11 @@ func New[O Option](opts ...O) Options {
 func (o Options) apply(dst Options) Options {
 	dst.present |= o.present
 	dst.values = dst.values&^o.present | o.values
-	if o.asn1Tag != 0 {
-		dst.asn1Tag = o.asn1Tag
+	if o.berTrueByte != 0 {
+		dst.berTrueByte = o.berTrueByte
+	}
+	if o.berSegmentSize != 0 {
+		dst.berSegmentSize = o.berSegmentSize
 	}
 	return dst
 }

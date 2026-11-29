@@ -266,6 +266,10 @@ func (t Time) String() string {
 		layout = "2006-01-02T15:04:05.999999999"
 	}
 	s := tt.Format(layout)
+	if _, offset := tt.Zone(); offset%3600 == 0 && offset != 0 && layout == time.RFC3339Nano {
+		// Rec. ITU-T X.690, 11.9.1 b) removes the minutes of whole hours.
+		s = strings.TrimSuffix(s, ":00")
+	}
 	if tt.Year() > 9999 {
 		// A year with more than four digits has a sign.
 		s = "+" + s
@@ -281,37 +285,11 @@ func (t Time) String() string {
 
 //region [UNIVERSAL 17] SET OF
 
-// Set represents the ASN.1 SET OF type. This is only a very basic
-// implementation of a set in Go. If you have specific requirements working with
-// sets you might be better off to define your own set type.
+// SetOf represents the ASN.1 SET OF type. In ASN.1, the order of the elements
+// of a SET OF has no meaning. Duplicate elements are allowed.
 //
 // See also section 27 and 28 of Rec. ITU-T X.680.
-type Set[T comparable] map[T]struct{}
-
-// NewSet creates a new set with the specified values.
-func NewSet[T comparable](ts ...T) Set[T] {
-	s := make(Set[T], len(ts))
-	for _, v := range ts {
-		s[v] = struct{}{}
-	}
-	return s
-}
-
-// Add adds value to the set.
-func (s Set[T]) Add(value T) {
-	s[value] = struct{}{}
-}
-
-// Remove removes value from the set, if it was present.
-func (s Set[T]) Remove(value T) {
-	delete(s, value)
-}
-
-// Contains indicates whether value is contained within the set.
-func (s Set[T]) Contains(value T) bool {
-	_, ok := s[value]
-	return ok
-}
+type SetOf[T any] []T
 
 //endregion
 

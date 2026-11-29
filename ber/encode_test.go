@@ -200,7 +200,7 @@ func TestSequence(t *testing.T) {
 		t.Parallel()
 		var s Sequence
 		s.Append(make(chan int))
-		if _, _, err := s.MarshalBER(); !errors.As(err, new(*UnsupportedTypeError)) {
+		if _, _, err := s.MarshalBER(asn1.Options{}); !errors.As(err, new(*UnsupportedTypeError)) {
 			t.Errorf("s.MarshalBER() error = %v, want UnsupportedTypeError", err)
 		}
 	})
@@ -209,7 +209,7 @@ func TestSequence(t *testing.T) {
 		t.Parallel()
 		var s Sequence
 		s.Append(&testMarshaler{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}})
-		h, _, err := s.MarshalBER()
+		h, _, err := s.MarshalBER(asn1.Options{})
 		if err != nil {
 			t.Fatalf("s.MarshalBER() error = %v, want nil", err)
 		}
@@ -227,7 +227,7 @@ type testMarshaler struct {
 	write func(e *tlv.Encoder, h tlv.Header) error
 }
 
-func (m *testMarshaler) MarshalBER() (tlv.Header, DataValue, error) {
+func (m *testMarshaler) MarshalBER(asn1.Options) (tlv.Header, DataValue, error) {
 	if m.write == nil {
 		return m.h, DataValueFunc(writeEmpty), m.err
 	}
@@ -547,7 +547,7 @@ func TestMarshal_InvalidOptions(t *testing.T) {
 			}
 			var s Sequence
 			s.Append(5, valueOpts...)
-			if _, _, err := s.MarshalBER(); err == nil {
+			if _, _, err := s.MarshalBER(asn1.Options{}); err == nil {
 				t.Error("Sequence.MarshalBER() error = nil, want error")
 			}
 		})
@@ -559,6 +559,40 @@ func TestMarshal_Cycle(t *testing.T) {
 	l := &list{}
 	l.Next = l
 	_, err := Marshal(l)
+	if _, ok := errors.AsType[*EncodeError](err); !ok {
+		t.Errorf("Marshal() error = %v, want EncodeError", err)
+	}
+}
+
+// setNode is a value that can contain itself through a SET OF.
+type setNode struct {
+	Children asn1.SetOf[*setNode]
+}
+
+func TestMarshal_CycleSortedSetOf(t *testing.T) {
+	t.Parallel()
+	// Each element of a sorted SET OF is encoded separately. The depth limit
+	// must still stop the cycle.
+	n := &setNode{}
+	n.Children = asn1.SetOf[*setNode]{n}
+	_, err := Marshal(n, RequireSortedSetOf(true))
+	if _, ok := errors.AsType[*EncodeError](err); !ok {
+		t.Errorf("Marshal() error = %v, want EncodeError", err)
+	}
+}
+
+// seqNode is a value that can contain itself through an iter.Seq.
+type seqNode struct {
+	Children iter.Seq[*seqNode]
+}
+
+func TestMarshal_CycleSeq(t *testing.T) {
+	t.Parallel()
+	// The elements of an iter.Seq are encoded separately. The depth limit must
+	// still stop the cycle.
+	n := &seqNode{}
+	n.Children = func(yield func(*seqNode) bool) { yield(n) }
+	_, err := Marshal(n)
 	if _, ok := errors.AsType[*EncodeError](err); !ok {
 		t.Errorf("Marshal() error = %v, want EncodeError", err)
 	}

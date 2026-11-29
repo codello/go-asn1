@@ -17,13 +17,14 @@ func TestTime_String(t *testing.T) {
 		t    time.Time
 		want string
 	}{
-		"Example":      {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
-		"Nanos":        {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
-		"LocalTime":    {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
-		"ASN1Local":    {time.Date(1985, 11, 06, 21, 06, 21, 500000000, LocalTime), "1985-11-06T21:06:21.5"},
-		"FixedTime":    {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05:00"},
-		"NegativeYear": {time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC), "-0005-01-02T03:04:05Z"},
-		"LargeYear":    {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "+12345-01-02T03:04:05Z"},
+		"Example":       {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
+		"Nanos":         {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
+		"LocalTime":     {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
+		"ASN1Local":     {time.Date(1985, 11, 06, 21, 06, 21, 500000000, LocalTime), "1985-11-06T21:06:21.5"},
+		"FixedTime":     {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05"},
+		"MinutesOffset": {time.Date(2582, 11, 06, 21, 06, 21, 0, time.FixedZone("", -(5*3600+30*60))), "2582-11-06T21:06:21-05:30"},
+		"NegativeYear":  {time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC), "-0005-01-02T03:04:05Z"},
+		"LargeYear":     {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "+12345-01-02T03:04:05Z"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

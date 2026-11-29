@@ -61,12 +61,12 @@ type benchRecord struct {
 	OK   bool
 }
 
-func (r *benchRecord) MarshalBER() (tlv.Header, DataValue, error) {
+func (r *benchRecord) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
 	var s Sequence
 	s.Append(r.ID)
 	s.Append(r.Name)
 	s.Append(r.OK, asn1.Implicit(asn1.ClassContextSpecific|0))
-	return s.MarshalBER()
+	return s.MarshalBER(opts)
 }
 
 func BenchmarkMarshal_Sequence(b *testing.B) {

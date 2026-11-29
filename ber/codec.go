@@ -223,7 +223,7 @@ func makeMethodCodec(t reflect.Type, c *codec) *codec {
 	}
 	if needAddr, ok := implements(t, marshalerType); ok {
 		c.marshal = func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER()
+			h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER(p.opts)
 			if err != nil {
 				if _, ok := errors.AsType[*EncodeError](err); !ok {
 					err = &EncodeError{v, err}

@@ -1,0 +1,75 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package options
+
+// The flags of the ber package. The functions in [codello.dev/asn1/ber] set
+// them.
+const (
+	FlagBERSortedSetOf    Flag = tlvFlagsEnd << iota // SET OF elements are sorted by their encodings
+	FlagBERCanonicalTimes                            // time types use the canonical form
+)
+
+// TrueByte returns the byte of the WithTrueByte option. If o does not contain
+// the option, TrueByte returns 0.
+func TrueByte(o Options) byte { return o.berTrueByte }
+
+// WithTrueByte returns an Option that sets the byte for the BOOLEAN value TRUE.
+// See [codello.dev/asn1/ber.WithTrueByte].
+func WithTrueByte(b byte) Option { return trueByte(b) }
+
+type trueByte byte
+
+func (b trueByte) apply(o Options) Options {
+	o.berTrueByte = byte(b)
+	return o
+}
+
+func (trueByte) get(o Options) (any, bool) { return o.berTrueByte, o.berTrueByte != 0 }
+
+// SegmentSizePrimitive is the segment size that requires the primitive form.
+const SegmentSizePrimitive = -1
+
+// SegmentSize returns the segment size of strings. If o does not contain the
+// option, SegmentSize returns 0.
+func SegmentSize(o Options) int { return o.berSegmentSize }
+
+// WithSegmentSize returns an Option that sets the segment size of strings. n
+// can be [SegmentSizePrimitive]. See [codello.dev/asn1/ber.WithSegmentSize].
+func WithSegmentSize(n int) Option { return segmentSize(n) }
+
+type segmentSize int
+
+func (n segmentSize) apply(o Options) Options {
+	o.berSegmentSize = int(n)
+	return o
+}
+
+func (segmentSize) get(o Options) (any, bool) {
+	if o.berSegmentSize == SegmentSizePrimitive {
+		return 0, false
+	}
+	return o.berSegmentSize, o.berSegmentSize != 0
+}
+
+// PrimitiveStrings returns an Option that requires the primitive form for
+// strings, or removes this requirement. See
+// [codello.dev/asn1/ber.RequirePrimitiveStrings].
+func PrimitiveStrings(v bool) Option { return primitiveStrings(v) }
+
+type primitiveStrings bool
+
+func (v primitiveStrings) apply(o Options) Options {
+	switch {
+	case bool(v):
+		o.berSegmentSize = SegmentSizePrimitive
+	case o.berSegmentSize == SegmentSizePrimitive:
+		o.berSegmentSize = 0
+	}
+	return o
+}
+
+func (primitiveStrings) get(o Options) (any, bool) {
+	return o.berSegmentSize == SegmentSizePrimitive, o.berSegmentSize != 0
+}

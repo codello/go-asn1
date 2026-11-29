@@ -34,7 +34,7 @@ import (
 // If only *T implements Marshaler, values of type T also use its method. If
 // such a value is not addressable, the method is called on a copy.
 type Marshaler interface {
-	MarshalBER() (tlv.Header, DataValue, error)
+	MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error)
 }
 
 // DataValue is a data value whose header was returned by
@@ -120,11 +120,11 @@ func (e *EncodeError) Unwrap() error {
 // Sequence is a [Marshaler] for a constructed data value. It helps to implement
 // [Marshaler] for types that use the constructed encoding:
 //
-//	func (v *myType) MarshalBER() (tlv.Header, ber.DataValue, error) {
+//	func (v *myType) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
 //		s := ber.Sequence{Tag: asn1.ClassApplication | 15}
 //		s.Append(v.Name)
 //		s.Append(v.ID, asn1.Implicit(asn1.ClassContextSpecific|0))
-//		return s.MarshalBER()
+//		return s.MarshalBER(opts)
 //	}
 //
 // The zero value is an empty SEQUENCE. Despite its name, a Sequence can encode
@@ -147,7 +147,8 @@ type sequenceElement struct {
 // returns the error.
 func (s *Sequence) Append(v any, opts ...asn1.ValueOption) {
 	e := sequenceElement{v: reflect.ValueOf(v)}
-	if err := e.params.Apply(options.New(opts...)); err != nil {
+	var err error
+	if e.params, err = internal.NewFieldParameters(opts...); err != nil {
 		e.err = errors.New("ber: invalid options: " + err.Error())
 	}
 	if s.elements == nil {
@@ -159,9 +160,9 @@ func (s *Sequence) Append(v any, opts ...asn1.ValueOption) {
 
 // MarshalBER implements [Marshaler]. If the length of an element is not known,
 // the length of s is [tlv.LengthIndefinite].
-func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
+func (s *Sequence) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
 	// Each element is at least one data value.
-	p := &encodePlan{values: make([]planEntry, 0, len(s.elements))}
+	p := &encodePlan{values: make([]planEntry, 0, len(s.elements)), opts: opts}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
 		if e.err != nil {
@@ -187,6 +188,8 @@ func (s *Sequence) MarshalBER() (tlv.Header, DataValue, error) {
 // they are written, so that the lengths of all data values can be
 // computed before the first byte is written.
 type encodePlan struct {
+	opts asn1.Options
+
 	values []planEntry
 	depth  int    // number of constructed data values that are not ended yet
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
@@ -390,8 +393,10 @@ var encodeStatePool = sync.Pool{New: func() any { return new(encodeState) }}
 
 // newEncodeState returns an encodeState from the pool. Call
 // [encodeState.release] when it is no longer used.
-func newEncodeState() *encodeState {
-	return encodeStatePool.Get().(*encodeState)
+func newEncodeState(opts asn1.Options) *encodeState {
+	s := encodeStatePool.Get().(*encodeState)
+	s.opts = opts
+	return s
 }
 
 // release returns s to the pool. Large slices are not kept, so that the pool
@@ -430,23 +435,31 @@ func (s *encodeState) release() {
 // the planned values are written to the underlying writer. If an error occurs
 // during planning, nothing is written.
 func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
-	s := newEncodeState()
-	defer s.release()
-	var params internal.FieldParameters
-	if err := params.Apply(options.New(opts...)); err != nil {
+	params, err := internal.NewFieldParameters(opts...)
+	if err != nil {
 		return nil, errors.New("ber: invalid options: " + err.Error())
 	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return nil, &UnsupportedTypeError{}
 	}
-	if err := codecFor(rv.Type()).planValue(&s.encodePlan, rv, params); err != nil {
+	return codecFor(rv.Type()).encodeToBytes(rv, params, options.New(opts...), 0)
+}
+
+// encodeToBytes returns the encoding of v with the options opts. c must be the
+// codec for the type of v. depth is the number of constructed data values that
+// contain v.
+func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, opts asn1.Options, depth int) ([]byte, error) {
+	s := newEncodeState(opts)
+	defer s.release()
+	s.depth = depth // for max nesting depth
+	if err := c.planValue(&s.encodePlan, v, params); err != nil {
 		return nil, err
 	}
 	if n := s.finalize(); n != tlv.LengthIndefinite {
 		s.out.Grow(n)
 	}
-	s.enc.Reset(&s.out)
+	s.enc.Reset(&s.out, &s.opts)
 	err := s.write(&s.enc)
 	b := s.out.Bytes()
 	// The caller owns b, so the buffer must not be reused.
@@ -459,10 +472,10 @@ func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 
 // MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.
 func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
-	s := newEncodeState()
+	s := newEncodeState(options.New(opts...))
 	defer s.release()
-	var params internal.FieldParameters
-	if err := params.Apply(options.New(opts...)); err != nil {
+	params, err := internal.NewFieldParameters(opts...)
+	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
 	rv := reflect.ValueOf(v)
@@ -473,29 +486,34 @@ func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 		return err
 	}
 	s.finalize()
-	s.enc.Reset(w)
+	s.enc.Reset(w, &s.opts)
 	return s.write(&s.enc)
 }
 
-// MarshalEncode writes the BER encoding of v to e. The options apply to the data
-// value. See [Marshal] for details.
+// MarshalEncode writes the BER encoding of v to e. See [Marshal] for details.
+// opts are merged with existing options on e, with opts taking precedence.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
-	var params internal.FieldParameters
-	if err := params.Apply(options.New(opts...)); err != nil {
+	params, err := internal.NewFieldParameters(opts...)
+	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
+	}
+	if o := options.New(opts...); o != (asn1.Options{}) {
+		prev := tlvinternal.SetOptions(e, options.New(e.Options(), o))
+		defer tlvinternal.SetOptions(e, prev)
 	}
 	rv := reflect.ValueOf(v)
 	if !rv.IsValid() {
 		return &UnsupportedTypeError{}
 	}
-	return codecFor(rv.Type()).encodeValue(e, rv, params)
+	return codecFor(rv.Type()).encodeTo(e, rv, params)
 }
 
-// encodeValue plans and writes the data value for v to e. c must be the codec
+// encodeTo plans and writes the data value for v to e. c must be the codec
 // for the type of v.
-func (c *codec) encodeValue(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
-	s := newEncodeState()
+func (c *codec) encodeTo(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
+	s := newEncodeState(e.Options())
 	defer s.release()
+	s.depth = e.StackDepth() // for max nesting depth
 	if err := c.planValue(&s.encodePlan, v, params); err != nil {
 		return err
 	}

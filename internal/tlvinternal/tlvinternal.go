@@ -32,3 +32,7 @@ var ValidateRawValue func(b []byte) (tag asn1.Tag, constructed bool, length int,
 // but does not validate b. b must be valid according to [ValidateRawValue] and
 // have the header given by the other arguments.
 var WriteRawValue func(e any, b []byte, tag asn1.Tag, constructed bool, length int) error
+
+// SetOptions sets the options of c, a *tlv.Decoder or *tlv.Encoder, to o and
+// returns the previous options.
+var SetOptions func(c any, o asn1.Options) asn1.Options
