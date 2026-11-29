@@ -457,9 +457,12 @@ func makeBitStringCodec() *codec {
 				BitLength: len(buf)*8 - int(padding),
 				Bytes:     buf,
 			}
-			if len(buf) > 0 {
+			if mask := byte(1<<padding - 1); len(buf) > 0 && buf[len(buf)-1]&mask != 0 {
+				if options.Test(d.Options(), options.FlagBERZeroUnusedBits) {
+					return &SyntaxError{Tag: tag, Err: errors.New("non-zero unused bits in BIT STRING")}
+				}
 				// zero out padding bits
-				bs.Bytes[len(bs.Bytes)-1] &= ^byte(1<<uint(padding) - 1)
+				buf[len(buf)-1] &^= mask
 			}
 			*pointerTo[asn1.BitString](v) = bs
 			return nil
@@ -679,6 +682,7 @@ func makeFloatCodec() *codec {
 			if h.Constructed {
 				return &SyntaxError{Tag: tag, Err: errConstructed}
 			}
+			normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
 			var b byte
 			var ret float64
 			if r.Len() == 0 {
@@ -705,9 +709,9 @@ func makeFloatCodec() *codec {
 				}
 				goto done
 			case b&0x80 == 0x80:
-				ret, err = parseBinaryReal(tag, v.Type(), b, r)
+				ret, err = parseBinaryReal(tag, v.Type(), b, r, normalized)
 			default:
-				ret, err = parseDecimalReal(tag, v.Type(), b, r)
+				ret, err = parseDecimalReal(tag, v.Type(), b, r, normalized)
 			}
 			if err == io.EOF {
 				// the data value ends within the encoding of the REAL value
@@ -776,15 +780,19 @@ func appendReal(dst []byte, f float64) []byte {
 // parseBinaryReal parses a float from the REAL representation. b is the first
 // byte of the representation, r contains the remaining bytes. The result is
 // rounded to the nearest value of the float type t.
-func parseBinaryReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (float64, error) {
-	s, e, err := parseRealExp(tag, t, b, r)
+//
+// If normalized is true, the value must be normalized (see Rec. ITU-T X.690, Section 11.3).
+func parseBinaryReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (float64, error) {
+	s, e, err := parseRealExp(tag, t, b, r, normalized)
 	if err != nil {
 		return 0, err
 	}
 
 	var m uint64
 	b, err = r.ReadByte()
+	first, last := b, b
 	for ; err == nil; b, err = r.ReadByte() {
+		last = b
 		if m>>56 == 0 {
 			m = m<<8 | uint64(b)
 			continue
@@ -804,6 +812,11 @@ func parseBinaryReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (
 	}
 	if m == 0 {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
+	}
+	if normalized && (first == 0 || last&1 == 0) {
+		// first == 0: The mantissa is not minimally encoded (it has leading zeros).
+		// last&1 == 0: The mantissa is even.
+		return 0, &SyntaxError{Tag: tag, Err: errNotNormalized}
 	}
 
 	// The value is m × 2^e. Subnormal numbers have less precision.
@@ -847,7 +860,7 @@ done:
 // encoding.
 //
 // See Section 8.5 of Rec. ITU-T X.690, in particular Section 8.5.7.
-func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (s byte, e int64, err error) {
+func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (s byte, e int64, err error) {
 	s = (b & 0x40) >> 6     // bit 7 of b
 	base := (b & 0x30) >> 4 // bit 6 and 5 of b
 	// we keep the binary code of the base for simpler computations later on
@@ -856,12 +869,25 @@ func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (s b
 	}
 	f := (b & 0x0C) >> 2 // bit 4 and 3 of b
 	es := 1 + (b & 0x03) // bit 2 and 1 of b
-	if es >= 4 {
+	if normalized && (base != 0 || f != 0) {
+		// base != 0: The base is not 2.
+		// f != 0: The correction factor is not 0.
+		return s, e, &SyntaxError{Tag: tag, Err: errNotNormalized}
+	}
+	long := es >= 4
+	if long {
 		if b, err = r.ReadByte(); err != nil {
 			return s, e, err
 		}
 		if b == 0 {
 			return s, e, &SyntaxError{Tag: tag, Err: errors.New("invalid exponent size")}
+		}
+		if normalized && b <= 3 { //nolint:revive,staticcheck // The condition documents the case that is accepted.
+			// A short form could encode the exponent. Rec. ITU-T X.690, 11.3.1
+			// requires the fewest octets for the exponent, but it is not clear if
+			// this includes the octet with the number of exponent octets. Thus the
+			// long form is accepted.
+			// return s, e, &SyntaxError{Tag: tag, Err: errNotNormalized}
 		}
 		es = b
 	}
@@ -873,7 +899,9 @@ func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (s b
 			return s, e, err
 		}
 		e = e<<8 | int64(b)
-		if i == 1 && (e&0xFF80 == 0xFF80 || e&0xFF80 == 0x0000) {
+		// BER requires the fewest octets only for the long form (Rec. ITU-T X.690,
+		// 8.5.7.4 d), DER and CER for all forms (11.3.1).
+		if i == 1 && (long || normalized) && (e&0xFF80 == 0xFF80 || e&0xFF80 == 0x0000) {
 			return s, e, &SyntaxError{Tag: tag, Err: errors.New("non-minimal exponent")}
 		}
 	}
@@ -894,7 +922,7 @@ func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (s b
 // parseDecimalReal parses a float value from the decimal representation of a
 // REAL value. b contains the first byte of the representation, r the remaining
 // bytes. The result is rounded to the nearest value of the float type t.
-func parseDecimalReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (float64, error) {
+func parseDecimalReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (float64, error) {
 	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return 0, err
@@ -902,6 +930,9 @@ func parseDecimalReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) 
 	nr := b & 0x3F
 	if nr == 0 || nr > 3 {
 		return 0, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
+	}
+	if normalized && !isNormalizedDecimalReal(string(bs), nr) {
+		return 0, &SyntaxError{Tag: tag, Err: errNotNormalized}
 	}
 	s := string(bs)
 	s = strings.TrimLeft(s, " ")
@@ -985,6 +1016,38 @@ nr3:
 	return check != 0 && expCheck != 0
 }
 
+// isNormalizedDecimalReal reports whether s, has the form of Rec. ITU-T X.690,
+// 11.3.2: no SPACE, a MINUS SIGN only for negative values, no 0 as the first or
+// the last digit of the mantissa, FULL STOP and "E" after the mantissa, and an
+// exponent "+0" or without a first 0 and PLUS SIGN.
+func isNormalizedDecimalReal(s string, nr byte) bool {
+	if nr != 3 {
+		return false
+	}
+	mant, exp, ok := strings.Cut(strings.TrimPrefix(s, "-"), ".E")
+	if !ok || mant == "" || mant[0] == '0' || mant[len(mant)-1] == '0' || exp == "" {
+		return false
+	}
+	for i := range len(mant) {
+		if !isDigit(mant[i]) {
+			return false
+		}
+	}
+	if exp == "+0" {
+		return true
+	}
+	exp = strings.TrimPrefix(exp, "-")
+	if exp == "" || exp[0] == '0' {
+		return false
+	}
+	for i := range len(exp) {
+		if !isDigit(exp[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 // makeBigFloatCodec returns the codec for [math/big.Float] values as REAL.
 func makeBigFloatCodec() *codec {
 	return &codec{
@@ -1005,6 +1068,7 @@ func makeBigFloatCodec() *codec {
 				return &SyntaxError{Tag: tag, Err: errConstructed}
 			}
 			var b byte
+			normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
 			var ret *big.Float
 			if r.Len() == 0 {
 				*pointerTo[big.Float](v) = big.Float{}
@@ -1029,9 +1093,9 @@ func makeBigFloatCodec() *codec {
 					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 				}
 			case b&0x80 == 0x80:
-				ret, err = parseBinaryBigReal(tag, v.Type(), b, r)
+				ret, err = parseBinaryBigReal(tag, v.Type(), b, r, normalized)
 			default:
-				ret, err = parseDecimalBigReal(tag, v.Type(), b, r)
+				ret, err = parseDecimalBigReal(tag, v.Type(), b, r, normalized)
 			}
 			if err == io.EOF {
 				// the data value ends within the encoding of the REAL value
@@ -1095,8 +1159,8 @@ func appendBigReal(dst []byte, x *big.Float) []byte {
 }
 
 // parseBinaryBigReal parses a REAL in binary representation into a big.Float.
-func parseBinaryBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (*big.Float, error) {
-	s, e, err := parseRealExp(tag, t, b, r)
+func parseBinaryBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (*big.Float, error) {
+	s, e, err := parseRealExp(tag, t, b, r, normalized)
 	if err != nil {
 		return nil, err
 	}
@@ -1107,6 +1171,11 @@ func parseBinaryBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader
 	m := new(big.Int).SetBytes(mbs)
 	if m.Sign() == 0 {
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("zero mantissa")}
+	}
+	if normalized && (mbs[0] == 0 || mbs[len(mbs)-1]&1 == 0) {
+		// mbs[0] == 0: The mantissa is not minimally encoded (it has leading zeros).
+		// mbs[len(mbs)-1]&1 == 0: The mantissa is even.
+		return nil, &SyntaxError{Tag: tag, Err: errNotNormalized}
 	}
 	if n := int64(m.BitLen()); e < big.MinExp-n || e > big.MaxExp-n {
 		return nil, &StructuralError{Tag: tag, Type: t, Err: errors.New("exponent too large")}
@@ -1119,7 +1188,7 @@ func parseBinaryBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader
 }
 
 // parseDecimalBigReal parses a REAL in decimal representation into a big.Float.
-func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader) (*big.Float, error) {
+func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (*big.Float, error) {
 	bs, err := r.AppendTo(nil)
 	if err != nil {
 		return nil, err
@@ -1127,6 +1196,9 @@ func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReade
 	nr := b & 0x3F
 	if nr == 0 || nr > 3 {
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number representation")}
+	}
+	if normalized && !isNormalizedDecimalReal(string(bs), nr) {
+		return nil, &SyntaxError{Tag: tag, Err: errNotNormalized}
 	}
 	s := string(bs)
 	s = strings.TrimLeft(s, " ")

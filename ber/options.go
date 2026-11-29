@@ -40,6 +40,30 @@ func RequireCanonicalTimes(v bool) asn1.Option {
 	return options.FlagBERCanonicalTimes | options.False
 }
 
+// RequireZeroUnusedBits returns an option that  the unused bits in the final
+// octet of a BIT STRING are all zeros. Rec. ITU-T X.690, 11.2.1 requires this
+// for DER and CER. A decoder returns an error for unused bits that are not zero.
+// An encoder always sets the unused bits to zero.
+func RequireZeroUnusedBits(v bool) asn1.Option {
+	if v {
+		return options.FlagBERZeroUnusedBits | options.True
+	}
+	return options.FlagBERZeroUnusedBits | options.False
+}
+
+// RequireNormalizedReals returns an option that requires the form of Rec.
+// ITU-T X.690, 11.3 for REAL values. DER and CER require this. A binary encoding
+// uses base 2, a scaling factor of 0, an odd mantissa, and the fewest octets for
+// the mantissa and the exponent. A decimal encoding uses the NR3 form of 11.3.2.
+// A decoder returns an error for other forms. An encoder writes REALs using the
+// normalized binary form.
+func RequireNormalizedReals(v bool) asn1.Option {
+	if v {
+		return options.FlagBERNormalizedReals | options.True
+	}
+	return options.FlagBERNormalizedReals | options.False
+}
+
 // RequirePrimitiveStrings returns an option that requires the primitive form
 // for BIT STRING, OCTET STRING and restricted character string values. Rec.
 // ITU-T X.690, 10.2 requires this for DER. A decoder returns an error for the

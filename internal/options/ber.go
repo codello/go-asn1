@@ -7,8 +7,10 @@ package options
 // The flags of the ber package. The functions in [codello.dev/asn1/ber] set
 // them.
 const (
-	FlagBERSortedSetOf    Flag = tlvFlagsEnd << iota // SET OF elements are sorted by their encodings
-	FlagBERCanonicalTimes                            // time types use the canonical form
+	FlagBERSortedSetOf     Flag = tlvFlagsEnd << iota // SET OF elements are sorted by their encodings
+	FlagBERCanonicalTimes                             // time types use the canonical form
+	FlagBERZeroUnusedBits                             // the unused bits of a BIT STRING are zero
+	FlagBERNormalizedReals                            // REAL values are normalized
 )
 
 // TrueByte returns the byte of the WithTrueByte option. If o does not contain

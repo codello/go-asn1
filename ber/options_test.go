@@ -6,6 +6,8 @@ package ber
 
 import (
 	"bytes"
+	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"testing"
@@ -511,5 +513,139 @@ func TestWithSegmentSize_Implicit(t *testing.T) {
 	want = []byte{0xA1, 0x07, 0x04, 0x02, 'a', 'b', 0x04, 0x01, 'c'}
 	if !bytes.Equal(got, want) {
 		t.Errorf("Marshal() = % X, want % X", got, want)
+	}
+}
+
+func TestRequireZeroUnusedBits(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		b       []byte
+		want    asn1.BitString
+		wantErr bool
+	}{
+		"Zero":        {[]byte{0x03, 0x02, 0x04, 0xF0}, asn1.BitString{Bytes: []byte{0xF0}, BitLength: 4}, false},
+		"NoUnused":    {[]byte{0x03, 0x02, 0x00, 0xFF}, asn1.BitString{Bytes: []byte{0xFF}, BitLength: 8}, false},
+		"NonZero":     {[]byte{0x03, 0x02, 0x04, 0xF1}, asn1.BitString{}, true},
+		"Constructed": {[]byte{0x23, 0x80, 0x03, 0x02, 0x00, 0xFF, 0x03, 0x02, 0x04, 0xF8, 0x00, 0x00}, asn1.BitString{}, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// Without the option, the decoder clears the unused bits.
+			var got asn1.BitString
+			if err := Unmarshal(tt.b, &got); err != nil {
+				t.Fatalf("Unmarshal() error = %v, want nil", err)
+			}
+			if b := got.Bytes[len(got.Bytes)-1]; b&(1<<((8-got.BitLength%8)%8)-1) != 0 {
+				t.Errorf("Unmarshal() = % X, want zero unused bits", got.Bytes)
+			}
+			got = asn1.BitString{}
+			err := Unmarshal(tt.b, &got, RequireZeroUnusedBits(true))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Unmarshal(RequireZeroUnusedBits) error = %v, want error %t", err, tt.wantErr)
+			}
+			if !tt.wantErr && (got.BitLength != tt.want.BitLength || !bytes.Equal(got.Bytes, tt.want.Bytes)) {
+				t.Errorf("Unmarshal(RequireZeroUnusedBits) = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestRequireNormalizedReals(t *testing.T) {
+	t.Parallel()
+	decimal := func(s string) []byte { return append([]byte{0x09, byte(1 + len(s)), 0x03}, s...) }
+	tests := map[string]struct {
+		b       []byte
+		wantErr bool
+	}{
+		"Binary":            {[]byte{0x09, 0x03, 0x80, 0x00, 0x01}, false},
+		"Base8":             {[]byte{0x09, 0x03, 0x90, 0x00, 0x01}, true},
+		"Base16":            {[]byte{0x09, 0x03, 0xA0, 0x00, 0x01}, true},
+		"ScalingFactor":     {[]byte{0x09, 0x03, 0x84, 0xFF, 0x01}, true},
+		"EvenMantissa":      {[]byte{0x09, 0x03, 0x80, 0xFF, 0x02}, true},
+		"LeadingZero":       {[]byte{0x09, 0x04, 0x80, 0x00, 0x00, 0x01}, true},
+		"LongExponentForm":  {[]byte{0x09, 0x04, 0x83, 0x01, 0x00, 0x01}, false},
+		"Decimal":           {decimal("15.E-1"), false},
+		"DecimalNegative":   {decimal("-15.E-1"), false},
+		"DecimalZeroExp":    {decimal("1.E+0"), false},
+		"NR1":               {append([]byte{0x09, 0x02, 0x01}, '1'), true},
+		"NR2":               {append([]byte{0x09, 0x04, 0x02}, "1.5"...), true},
+		"FractionDigits":    {decimal("1.5E+0"), true},
+		"TrailingZero":      {decimal("10.E-1"), true},
+		"LeadingZeroDigit":  {decimal("01.E+0"), true},
+		"PlusSign":          {decimal("+1.E+0"), true},
+		"PlusExponent":      {decimal("1.E+1"), true},
+		"ExponentZeroDigit": {decimal("1.E01"), true},
+		"Space":             {decimal(" 1.E+0"), true},
+		"Comma":             {decimal("1,E+0"), true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var f float64
+			if err := Unmarshal(tt.b, &f); err != nil {
+				t.Fatalf("Unmarshal() error = %v, want nil", err)
+			}
+			err := Unmarshal(tt.b, &f, RequireNormalizedReals(true))
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Unmarshal(float64) error = %v, want error %t", err, tt.wantErr)
+			}
+			var x *big.Float
+			err = Unmarshal(tt.b, &x, RequireNormalizedReals(true))
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Unmarshal(*big.Float) error = %v, want error %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestRequireNormalizedReals_RoundTrip(t *testing.T) {
+	t.Parallel()
+	opts := []asn1.Option{RequireNormalizedReals(true)}
+	for _, f := range []float64{1, 1.5, -0.1, 1e300, 5e-324, math.Inf(1), math.Copysign(0, -1), 0} {
+		b, err := Marshal(f)
+		if err != nil {
+			t.Fatalf("Marshal(%v) error = %v, want nil", f, err)
+		}
+		var got float64
+		if err = Unmarshal(b, &got, opts...); err != nil {
+			t.Errorf("Unmarshal(% X) error = %v, want nil", b, err)
+		}
+		x := new(big.Float).SetFloat64(f)
+		if math.IsInf(f, 0) {
+			x.SetInf(false)
+		}
+		if b, err = Marshal(x); err != nil {
+			t.Fatalf("Marshal(%v) error = %v, want nil", x, err)
+		}
+		var gotX *big.Float
+		if err = Unmarshal(b, &gotX, opts...); err != nil {
+			t.Errorf("Unmarshal(% X) error = %v, want nil", b, err)
+		}
+	}
+}
+
+func TestUnmarshal_RealExponentOctets(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		b                      []byte
+		wantErr, wantErrStrict bool
+	}{
+		// A 2-octet exponent with the value 1: BER permits it, DER and CER do not.
+		"NonMinimalShortForm": {[]byte{0x09, 0x04, 0x81, 0x00, 0x01, 0x01}, false, true},
+		// The long form requires the fewest octets also in BER.
+		"NonMinimalLongForm": {[]byte{0x09, 0x05, 0x83, 0x02, 0x00, 0x01, 0x01}, true, true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var f float64
+			if err := Unmarshal(tt.b, &f); (err != nil) != tt.wantErr {
+				t.Errorf("Unmarshal() error = %v, want error %t", err, tt.wantErr)
+			}
+			if err := Unmarshal(tt.b, &f, RequireNormalizedReals(true)); (err != nil) != tt.wantErrStrict {
+				t.Errorf("Unmarshal(RequireNormalizedReals) error = %v, want error %t", err, tt.wantErrStrict)
+			}
+		})
 	}
 }
