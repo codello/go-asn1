@@ -69,8 +69,10 @@ func MarshalPrimitive(tag asn1.Tag, n int, r io.Reader) (tlv.Header, DataValue, 
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(w, r)
-		return err
+		if _, err = io.Copy(w, r); err != nil {
+			return err
+		}
+		return tlvinternal.FinishPrimitive(e)
 	}), nil
 }
 
@@ -494,18 +496,19 @@ func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 	if !rv.IsValid() {
 		return nil, &UnsupportedTypeError{}
 	}
-	return codecFor(rv.Type()).encodeToBytes(rv, params, options.New(opts...), 0)
+	_, b, err := codecFor(rv.Type()).encodeToBytes(rv, params, options.New(opts...), 0)
+	return b, err
 }
 
-// encodeToBytes returns the encoding of v with the options opts. c must be the
-// codec for the type of v. depth is the number of constructed data values that
-// contain v.
-func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, opts asn1.Options, depth int) ([]byte, error) {
+// encodeToBytes returns the header and the encoding of v with the options opts.
+// c must be the codec for the type of v. depth is the number of constructed data
+// values that contain v.
+func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, opts asn1.Options, depth int) (tlv.Header, []byte, error) {
 	s := newEncodeState(opts)
 	defer s.release()
 	s.depth = depth // for max nesting depth
 	if err := c.planValue(&s.encodePlan, v, params); err != nil {
-		return nil, err
+		return tlv.Header{}, nil, err
 	}
 	if n := s.finalize(); n != tlv.LengthIndefinite {
 		s.out.Grow(n)
@@ -516,9 +519,17 @@ func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, 
 	// The caller owns b, so the buffer must not be reused.
 	s.out = bytes.Buffer{}
 	if err != nil {
-		return nil, err
+		return tlv.Header{}, nil, err
 	}
-	return b, nil
+	var h tlv.Header
+	if len(s.values) > 0 {
+		h = s.values[0].h
+	}
+	// The same conversion as in the tlv encoder.
+	if h.Constructed && options.Test(opts, options.FlagTLVIndefiniteLength) {
+		h.Length = tlv.LengthIndefinite
+	}
+	return h, b, nil
 }
 
 // MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.

@@ -9,12 +9,15 @@ import (
 	"errors"
 	"io"
 	"iter"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/tlv"
 )
 
@@ -690,5 +693,52 @@ func TestMarshal_CycleSeq(t *testing.T) {
 	_, err := Marshal(n)
 	if _, ok := errors.AsType[*EncodeError](err); !ok {
 		t.Errorf("Marshal() error = %v, want EncodeError", err)
+	}
+}
+
+func TestEncodeToBytes_Header(t *testing.T) {
+	t.Parallel()
+	// The header must be the header of the encoding, also if the tlv encoder
+	// converts it.
+	segments := marshalerFunc(func(asn1.Options) (tlv.Header, DataValue, error) {
+		return MarshalOctetString(asn1.TagOctetString, 5, strings.NewReader("hello"), 2)
+	})
+	values := map[string]any{
+		"Primitive": 5,
+		"Sequence":  []int{1, 2},
+		"Explicit": struct {
+			A int `asn1:"explicit,tag:1"`
+		}{5},
+		"SetOf":      asn1.SetOf[int]{2, 1},
+		"RawValue":   RawValue{0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00},
+		"DataValue":  segments,
+		"LongLength": make([]byte, 300),
+	}
+	presets := map[string]asn1.Option{"BER": nil, "DER": DER, "CER": CER}
+	for name, v := range values {
+		for preset, opt := range presets {
+			if name == "RawValue" && preset == "DER" {
+				continue // DER does not permit the indefinite length.
+			}
+			t.Run(name+"/"+preset, func(t *testing.T) {
+				t.Parallel()
+				var opts []asn1.Option
+				if opt != nil {
+					opts = append(opts, opt)
+				}
+				rv := reflect.ValueOf(v)
+				h, b, err := codecFor(rv.Type()).encodeToBytes(rv, internal.FieldParameters{}, options.New(opts...), 0)
+				if err != nil {
+					t.Fatalf("encodeToBytes() error = %v", err)
+				}
+				want, _, err := RawValue(b).Header()
+				if err != nil {
+					t.Fatalf("Header() error = %v", err)
+				}
+				if h != want {
+					t.Errorf("encodeToBytes() header = %v, want %v", h, want)
+				}
+			})
+		}
 	}
 }

@@ -2121,20 +2121,15 @@ func makeSetCodec(t reflect.Type) *codec {
 			return nil
 		}
 		// Sort the elements by their encodings.
-		encs := make([][]byte, 0, v.Len())
+		start := len(p.values)
 		for j := range v.Len() {
-			b, err := elem().encodeToBytes(v.Index(j), internal.FieldParameters{}, p.opts, p.depth)
+			h, b, err := elem().encodeToBytes(v.Index(j), internal.FieldParameters{}, p.opts, p.depth)
 			if err != nil {
 				return err
 			}
-			encs = append(encs, b)
-		}
-		slices.SortFunc(encs, bytes.Compare)
-		for _, b := range encs {
-			var h tlv.Header
-			h.Tag, h.Constructed, h.Length, _ = tlvinternal.ValidateRawValue(b, asn1.Options{})
 			p.values = append(p.values, planEntry{h: h, data: b, raw: true})
 		}
+		slices.SortFunc(p.values[start:], func(a, b planEntry) int { return bytes.Compare(a.data, b.data) })
 		return nil
 	}
 	c.match = matchTag(asn1.TagSet)
