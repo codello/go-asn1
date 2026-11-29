@@ -56,8 +56,8 @@ Encoding rules for ASN.1 data structures are implemented in the corresponding su
 Currently, the following encoding rules are supported:
 
 - [x] Basic Encoding Rules (BER) as defined in [Rec. ITU-T X.690].
-- [ ] Canonical Encoding Rules (CER) as defined in [Rec. ITU-T X.690].
-- [ ] Distinguished Encoding Rules (DER) as defined in [Rec. ITU-T X.690].
+- [x] Canonical Encoding Rules (CER) as defined in [Rec. ITU-T X.690].
+- [x] Distinguished Encoding Rules (DER) as defined in [Rec. ITU-T X.690].
 - [ ] Packed Encoding Rules (PER) as defined in [Rec. ITU-T X.691].
 - [ ] XML Encoding Rules (XER) as defined in [Rec. ITU-T X.693].
 - [ ] Octet Encoding Rules (OER) as defined in [Rec. ITU-T X.696].
@@ -70,7 +70,6 @@ Currently, the following encoding rules are supported:
 [Rec. ITU-T X.697]: https://www.itu.int/rec/T-REC-X.697
 
 Encoding and decoding generally uses the `reflect` package and works similar to `encoding` packages in the standard library.
-Currently only the Basic Encoding Rules are implemented.
 You can encode or decode an ASN.1 type like this:
 
 ```go
@@ -141,7 +140,7 @@ type MyString struct {
 // MarshalBER defines how s is encoded using BER. It returns the header of
 // the data value and a ber.DataValue. The ber.DataValue writes itself later,
 // after the headers of all data values are known.
-func (s *MyString) MarshalBER() (tlv.Header, ber.DataValue, error) {
+func (s *MyString) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
 	h := tlv.Header{Tag: asn1.ClassApplication | 15, Length: len(s.data)}
 	return h, ber.PrimitiveDataValue(strings.NewReader(s.data)), nil
 }
