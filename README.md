@@ -141,8 +141,7 @@ type MyString struct {
 // the data value and a ber.DataValue. The ber.DataValue writes itself later,
 // after the headers of all data values are known.
 func (s *MyString) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
-	h := tlv.Header{Tag: asn1.ClassApplication | 15, Length: len(s.data)}
-	return h, ber.PrimitiveDataValue(strings.NewReader(s.data)), nil
+	return ber.MarshalPrimitive(asn1.ClassApplication|15, len(s.data), strings.NewReader(s.data))
 }
 
 // MatchBER is used to implement ASN.1 OPTIONAL types. It is called before
@@ -168,6 +167,7 @@ func (s *MyString) UnmarshalBER(d *tlv.Decoder) error {
 	return err
 }
 ```
+
 </details>
 
 ## Contributing

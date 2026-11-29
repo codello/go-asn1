@@ -455,7 +455,14 @@ func TestUnmarshal_Seq(t *testing.T) {
 	}
 }
 
-func TestPrimitiveDataValue(t *testing.T) {
+// marshalerFunc is a [Marshaler] that calls the function.
+type marshalerFunc func(opts asn1.Options) (tlv.Header, DataValue, error)
+
+func (f marshalerFunc) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
+	return f(opts)
+}
+
+func TestMarshalPrimitive(t *testing.T) {
 	t.Parallel()
 	tag := asn1.ClassApplication | 15
 	tests := map[string]struct {
@@ -466,13 +473,14 @@ func TestPrimitiveDataValue(t *testing.T) {
 		"Exact":    {"hi", 2, false},
 		"TooShort": {"h", 2, true},
 		"TooLong":  {"hi!", 2, true},
+		"Negative": {"", -1, true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m := &testMarshaler{h: tlv.Header{Tag: tag, Length: tc.length}}
-			w := PrimitiveDataValue(strings.NewReader(tc.contents))
-			m.write = w.WriteBER
+			m := marshalerFunc(func(asn1.Options) (tlv.Header, DataValue, error) {
+				return MarshalPrimitive(tag, tc.length, strings.NewReader(tc.contents))
+			})
 			got, err := Marshal(m)
 			if tc.wantErr {
 				if err == nil {
@@ -485,6 +493,93 @@ func TestPrimitiveDataValue(t *testing.T) {
 			}
 			if want := []byte{0x4F, 0x02, 'h', 'i'}; !bytes.Equal(got, want) {
 				t.Errorf("Marshal() = % X, want % X", got, want)
+			}
+		})
+	}
+}
+
+func TestMarshalOctetString(t *testing.T) {
+	t.Parallel()
+	tag := asn1.ClassApplication | 15
+	segments := []byte{0x04, 0x03, 'a', 'b', 'c', 0x04, 0x03, 'd', 'e', 'f', 0x04, 0x02, 'g', 'h'}
+	tests := map[string]struct {
+		contents string
+		length   int
+		size     int           // segment size
+		opts     []asn1.Option // options of the encoder
+		want     []byte        // nil: want an error
+	}{
+		"Primitive":        {"hi", 2, 0, nil, []byte{0x4F, 0x02, 'h', 'i'}},
+		"NoSegments":       {"abcdefgh", 8, 0, nil, []byte{0x4F, 0x08, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'}},
+		"SegmentSizeShort": {"abc", 3, 3, nil, []byte{0x4F, 0x03, 'a', 'b', 'c'}},
+		"Segments":         {"abcdefgh", 8, 3, nil, append([]byte{0x6F, 0x0E}, segments...)},
+		"Indefinite": {"abcdefgh", 8, 3, []asn1.Option{tlv.RequireIndefiniteLength(true)},
+			append(append([]byte{0x6F, 0x80}, segments...), 0x00, 0x00)},
+		"Implicit": {"abcdefgh", 8, 3, []asn1.Option{asn1.Implicit(asn1.ClassContextSpecific | 1)},
+			append([]byte{0xA1, 0x0E}, segments...)},
+		"TooShort":            {"abcdefg", 8, 3, nil, nil},
+		"TooShortMiddle":      {"ab", 8, 3, nil, nil},
+		"TooLong":             {"abcdefghi", 8, 3, nil, nil},
+		"Negative":            {"", -1, 3, nil, nil},
+		"NegativeSegmentSize": {"hi", 2, -1, nil, nil},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := marshalerFunc(func(asn1.Options) (tlv.Header, DataValue, error) {
+				return MarshalOctetString(tag, tc.length, strings.NewReader(tc.contents), tc.size)
+			})
+			got, err := Marshal(m, tc.opts...)
+			if tc.want == nil {
+				if err == nil {
+					t.Errorf("Marshal() = % X, want error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("Marshal() = % X, want % X", got, tc.want)
+			}
+			// A decoder with the same segment size accepts the encoding.
+			implicit := asn1.Implicit(tag)
+			if got[0] == 0xA1 {
+				implicit = asn1.Implicit(asn1.ClassContextSpecific | 1)
+			}
+			opts := slices.Concat(tc.opts, []asn1.Option{implicit})
+			if tc.size > 0 {
+				opts = append(opts, WithSegmentSize(tc.size))
+			}
+			var b []byte
+			if err := Unmarshal(got, &b, opts...); err != nil {
+				t.Errorf("Unmarshal() error = %v", err)
+			} else if string(b) != tc.contents {
+				t.Errorf("Unmarshal() = %q, want %q", b, tc.contents)
+			}
+		})
+	}
+
+	// A Marshaler can use the segment size of the encoder.
+	m := marshalerFunc(func(opts asn1.Options) (tlv.Header, DataValue, error) {
+		size, _ := asn1.GetOption(opts, WithSegmentSize)
+		return MarshalOctetString(tag, 8, strings.NewReader("abcdefgh"), size)
+	})
+	for name, tc := range map[string]struct {
+		opt  asn1.Option
+		want []byte
+	}{
+		"SegmentSize":      {WithSegmentSize(3), append([]byte{0x6F, 0x0E}, segments...)},
+		"PrimitiveStrings": {RequirePrimitiveStrings(true), []byte{0x4F, 0x08, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'}},
+	} {
+		t.Run("GetOption/"+name, func(t *testing.T) {
+			t.Parallel()
+			got, err := Marshal(m, tc.opt)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("Marshal() = % X, want % X", got, tc.want)
 			}
 		})
 	}

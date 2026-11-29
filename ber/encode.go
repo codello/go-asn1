@@ -57,18 +57,69 @@ func (f DataValueFunc) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	return f(e, h)
 }
 
-// PrimitiveDataValue returns a [DataValue] for a primitive data value. It
-// copies the contents from r. r must supply exactly the number of bytes in the
-// header.
-func PrimitiveDataValue(r io.Reader) DataValue {
-	return DataValueFunc(func(e *tlv.Encoder, h tlv.Header) error {
+// MarshalPrimitive returns the header and the [DataValue] of a primitive data
+// value with tag and n contents octets. The DataValue copies the contents from
+// r. r must supply exactly n bytes.
+func MarshalPrimitive(tag asn1.Tag, n int, r io.Reader) (tlv.Header, DataValue, error) {
+	if n < 0 {
+		return tlv.Header{}, nil, errors.New("ber: negative length")
+	}
+	return tlv.Header{Tag: tag, Length: n}, DataValueFunc(func(e *tlv.Encoder, h tlv.Header) error {
 		w, err := e.WriteHeader(h)
 		if err != nil {
 			return err
 		}
 		_, err = io.Copy(w, r)
 		return err
-	})
+	}), nil
+}
+
+// MarshalOctetString returns the header and the [DataValue] of an OCTET STRING
+// or restricted character string value with tag and n contents octets. The
+// DataValue copies the contents from r. r must supply exactly n bytes.
+//
+// If n is greater than segmentSize, the value uses the constructed form, with
+// segments of segmentSize octets. Only the last segment can be shorter. If
+// segmentSize is 0, the value uses the primitive form. Rec. ITU-T X.690, 9.2
+// requires a segment size of 1000 for CER (see [WithSegmentSize]).
+func MarshalOctetString(tag asn1.Tag, n int, r io.Reader, segmentSize int) (tlv.Header, DataValue, error) {
+	if segmentSize < 0 {
+		return tlv.Header{}, nil, errors.New("ber: negative segment size")
+	}
+	if segmentSize == 0 || n <= segmentSize {
+		return MarshalPrimitive(tag, n, r)
+	}
+	length := 0
+	for rest := n; rest > 0; rest -= segmentSize {
+		m := min(rest, segmentSize)
+		length += tlv.HeaderSize(tlv.Header{Tag: asn1.TagOctetString, Length: m}) + m
+	}
+	return tlv.Header{Tag: tag, Constructed: true, Length: length}, DataValueFunc(func(e *tlv.Encoder, h tlv.Header) error {
+		if _, err := e.WriteHeader(h); err != nil {
+			return err
+		}
+		for rest := n; rest > 0; rest -= segmentSize {
+			m := min(rest, segmentSize)
+			w, err := e.WriteHeader(tlv.Header{Tag: asn1.TagOctetString, Length: m})
+			if err != nil {
+				return err
+			}
+			if rest > segmentSize {
+				_, err = io.CopyN(w, r, int64(m))
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+			} else {
+				// The last segment also finds extra bytes in r.
+				_, err = io.Copy(w, r)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		_, err := e.WriteHeader(tlv.EndOfContents)
+		return err
+	}), nil
 }
 
 //region error types

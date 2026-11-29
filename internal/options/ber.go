@@ -28,7 +28,7 @@ func (b trueByte) apply(o Options) Options {
 	return o
 }
 
-func (trueByte) get(o Options) (any, bool) { return o.berTrueByte, o.berTrueByte != 0 }
+func (trueByte) get(o Options) (byte, bool) { return o.berTrueByte, o.berTrueByte != 0 }
 
 // SegmentSizePrimitive is the segment size that requires the primitive form.
 const SegmentSizePrimitive = -1
@@ -48,7 +48,7 @@ func (n segmentSize) apply(o Options) Options {
 	return o
 }
 
-func (segmentSize) get(o Options) (any, bool) {
+func (segmentSize) get(o Options) (int, bool) {
 	if o.berSegmentSize == SegmentSizePrimitive {
 		return 0, false
 	}
@@ -72,6 +72,6 @@ func (v primitiveStrings) apply(o Options) Options {
 	return o
 }
 
-func (primitiveStrings) get(o Options) (any, bool) {
+func (primitiveStrings) get(o Options) (bool, bool) {
 	return o.berSegmentSize == SegmentSizePrimitive, o.berSegmentSize != 0
 }

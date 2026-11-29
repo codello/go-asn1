@@ -36,6 +36,7 @@ import (
 	"bytes"
 	"io"
 
+	"codello.dev/asn1"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
 )
@@ -52,8 +53,13 @@ const maxDepth = 10000
 // contents and, if it uses the indefinite-length format, its end-of-contents
 // marker. During decoding, a RawValue receives the exact bytes of the input and
 // the TLV structure of the data value is validated. During encoding, the bytes
-// are written unchanged. Encoding fails if the RawValue is not valid, or if the
-// field has an IMPLICIT tag that is different from the tag in the RawValue.
+// are written unchanged. Encoding fails if the RawValue is not valid, if its TLV
+// structure does not satisfy the options, or if the field has an IMPLICIT tag
+// that is different from the tag in the RawValue.
+//
+// Only the TLV structure of a RawValue is validated. The contents of primitive
+// values are not validated. For example, a RawValue can contain a BOOLEAN value
+// that [DER] does not permit.
 type RawValue []byte
 
 // Header returns the header of the data value in v and the number of bytes of
@@ -74,6 +80,6 @@ func (v RawValue) Header() (tlv.Header, int, error) {
 // valid TLV structure. IsValid does not validate the contents of primitive
 // values.
 func (v RawValue) IsValid() bool {
-	_, _, _, err := tlvinternal.ValidateRawValue(v) //nolint:dogsled // The blank identifiers are the header, which is split to prevent an import cycle.
+	_, _, _, err := tlvinternal.ValidateRawValue(v, asn1.Options{}) //nolint:dogsled // The blank identifiers are the header, which is split to prevent an import cycle.
 	return err == nil
 }

@@ -243,6 +243,13 @@ func TestRequireCanonicalTimes(t *testing.T) {
 		"DateTime":                     {asn1.TagDateTime, "20240102030405", false},
 		"Duration":                     {asn1.TagDuration, "T1.5S", false},
 		"DurationComma":                {asn1.TagDuration, "T1,5S", true},
+		"DurationZero":                 {asn1.TagDuration, "T0S", false},
+		"DurationZeroHours":            {asn1.TagDuration, "T0H", false},
+		"DurationZeroLeading":          {asn1.TagDuration, "T0H5M", true},
+		"DurationZeroMiddle":           {asn1.TagDuration, "T1H0M5S", true},
+		"DurationZeroLast":             {asn1.TagDuration, "T1H0M", false},
+		"DurationZeroLastFraction":     {asn1.TagDuration, "T1H0.0S", false},
+		"DurationAll":                  {asn1.TagDuration, "T1H2M3.5S", false},
 	}
 	for name, tt := range unmarshal {
 		t.Run("Unmarshal/"+name, func(t *testing.T) {
@@ -647,5 +654,58 @@ func TestUnmarshal_RealExponentOctets(t *testing.T) {
 				t.Errorf("Unmarshal(RequireNormalizedReals) error = %v, want error %t", err, tt.wantErrStrict)
 			}
 		})
+	}
+}
+
+func TestRawValue_Options(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		raw              RawValue
+		wantDER, wantCER bool // want an error
+	}{
+		"Minimal":          {RawValue{0x04, 0x01, 0xAA}, false, false},
+		"NotMinimal":       {RawValue{0x04, 0x81, 0x01, 0xAA}, true, true},
+		"Definite":         {RawValue{0x30, 0x02, 0x05, 0x00}, false, true},
+		"Indefinite":       {RawValue{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, true, false},
+		"NestedIndefinite": {RawValue{0x30, 0x80, 0x30, 0x80, 0x00, 0x00, 0x00, 0x00}, true, false},
+	}
+	type value struct{ R RawValue }
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, d := range []struct {
+				name    string
+				opt     asn1.Option
+				wantErr bool
+			}{{"DER", DER, tt.wantDER}, {"CER", CER, tt.wantCER}} {
+				_, err := Marshal(value{tt.raw}, d.opt)
+				if (err != nil) != d.wantErr {
+					t.Errorf("Marshal(%s) error = %v, want error %t", d.name, err, d.wantErr)
+				}
+				var got RawValue
+				err = Unmarshal(tt.raw, &got, d.opt)
+				if (err != nil) != d.wantErr {
+					t.Errorf("Unmarshal(%s) error = %v, want error %t", d.name, err, d.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestGetOption_Allocs(t *testing.T) { //nolint:paralleltest // Parallel tests change the allocation counts.
+	o := options.New(WithSegmentSize(1000), WithTrueByte(0xFF), RequireSortedSetOf(true))
+	var size int
+	var tb byte
+	var sorted bool
+	n := testing.AllocsPerRun(100, func() {
+		size, _ = asn1.GetOption(o, WithSegmentSize)
+		tb, _ = asn1.GetOption(o, WithTrueByte)
+		sorted, _ = asn1.GetOption(o, RequireSortedSetOf)
+	})
+	if n != 0 {
+		t.Errorf("GetOption() allocations = %v, want 0", n)
+	}
+	if size != 1000 || tb != 0xFF || !sorted {
+		t.Errorf("GetOption() = %d, %#x, %t, want 1000, 0xff, true", size, tb, sorted)
 	}
 }

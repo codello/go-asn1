@@ -584,7 +584,7 @@ func TestValidateRawValue_Errors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := validateRawValue(tc.b)
+			_, err := validateRawValue(tc.b, asn1.Options{})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("validateRawValue(%# x) error = %v, want %q", tc.b, err, tc.want)
 			}

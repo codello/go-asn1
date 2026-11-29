@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 )
 
 func TestOptions(t *testing.T) {
@@ -109,7 +110,7 @@ func TestDecoder_Options(t *testing.T) {
 			if tt.opt != nil {
 				opts = append(opts, tt.opt)
 			}
-			_, err := validateRawValue(tt.data, opts...)
+			_, err := validateRawValue(tt.data, options.New(opts...))
 			_, syntax := errors.AsType[*SyntaxError](err)
 			switch {
 			case tt.wantErr && !syntax:

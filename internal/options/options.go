@@ -58,12 +58,11 @@ func (o Options) apply(dst Options) Options {
 // option that Get supports.
 func Get[T any](o Options, setter func(T) Option) (T, bool) {
 	var zero T
-	opt, ok := setter(zero).(interface{ get(o Options) (any, bool) })
+	opt, ok := setter(zero).(interface{ get(o Options) (T, bool) })
 	if !ok {
 		panic("asn1: GetOption with an unknown option")
 	}
-	v, ok := opt.get(o)
-	return v.(T), ok
+	return opt.get(o)
 }
 
 // A Flag is a bit mask that identifies an option. The least significant bit of
@@ -80,7 +79,7 @@ const (
 // the option, Test returns false.
 func Test(o Options, f Flag) bool { return o.values&f != 0 }
 
-func (b Flag) get(o Options) (any, bool) {
+func (b Flag) get(o Options) (bool, bool) {
 	f := b &^ True
 	return o.values&f != 0, o.present&f != 0
 }

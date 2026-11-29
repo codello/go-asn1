@@ -1582,10 +1582,34 @@ func isCanonicalTime(typ asn1.Tag, s string) bool {
 		if n := len(s); n >= 6 && (s[n-6] == '+' || s[n-6] == '-') && s[n-3:] == ":00" {
 			return false
 		}
-		fallthrough
-	case asn1.TagDuration:
 		// a full stop as the decimal sign
 		return !strings.ContainsRune(s, ',')
+	case asn1.TagDuration:
+		// a full stop as the decimal sign
+		if strings.ContainsRune(s, ',') {
+			return false
+		}
+		// Rec. ITU-T X.690, 11.9.1 d): no zero components, except the least
+		// significant component. s is a valid DURATION, so only the last
+		// component can have a fraction, and there are no leading zeros.
+		s = strings.TrimPrefix(s, "T")
+		for first := true; ; first = false {
+			i := strings.IndexAny(s, "HMS")
+			if i < len(s)-1 {
+				if s[:i] == "0" {
+					return false
+				}
+				s = s[i+1:]
+				continue
+			}
+			if !first && strings.Trim(s[:i], "0.") == "" { //nolint:revive,staticcheck // The condition documents the case that is accepted.
+				// The least significant component is zero. It is not clear if
+				// 11.9.1 d) keeps it ("except the least significant time
+				// component that is present") or if it requires the shorter
+				// form. Thus both forms are accepted.
+			}
+			return true
+		}
 	case asn1.TagDate, asn1.TagTimeOfDay, asn1.TagDateTime:
 		// The parsers of these types accept only the canonical form.
 		return true
@@ -2108,7 +2132,7 @@ func makeSetCodec(t reflect.Type) *codec {
 		slices.SortFunc(encs, bytes.Compare)
 		for _, b := range encs {
 			var h tlv.Header
-			h.Tag, h.Constructed, h.Length, _ = tlvinternal.ValidateRawValue(b)
+			h.Tag, h.Constructed, h.Length, _ = tlvinternal.ValidateRawValue(b, asn1.Options{})
 			p.values = append(p.values, planEntry{h: h, data: b, raw: true})
 		}
 		return nil
@@ -2379,7 +2403,7 @@ func makeRawValueCodec() *codec {
 			rv := valueOf[RawValue](v)
 			var h tlv.Header
 			var err error
-			h.Tag, h.Constructed, h.Length, err = tlvinternal.ValidateRawValue(rv)
+			h.Tag, h.Constructed, h.Length, err = tlvinternal.ValidateRawValue(rv, p.opts)
 			if err != nil {
 				return &EncodeError{v, err}
 			}

@@ -75,8 +75,8 @@ func init() {
 		enc := e.(*Encoder)
 		enc.expect = enc.convertHeader(Header{tag, constructed, length})
 	}
-	tlvinternal.ValidateRawValue = func(b []byte) (asn1.Tag, bool, int, error) {
-		h, err := validateRawValue(b)
+	tlvinternal.ValidateRawValue = func(b []byte, o asn1.Options) (asn1.Tag, bool, int, error) {
+		h, err := validateRawValue(b, o)
 		return h.Tag, h.Constructed, h.Length, err
 	}
 	tlvinternal.WriteRawValue = func(e any, b []byte, tag asn1.Tag, constructed bool, length int) error {
@@ -173,14 +173,15 @@ func HeaderSize(h Header) int {
 }
 
 // validateRawValue validates that b is the encoding of exactly one data value
-// with a valid TLV structure that satisfies opts and returns its header. If the
+// with a valid TLV structure that satisfies o and returns its header. If the
 // encoding is invalid, it returns an error.
-func validateRawValue(b []byte, opts ...asn1.Option) (Header, error) {
+func validateRawValue(b []byte, o asn1.Options) (Header, error) {
 	if len(b) == 0 {
 		return Header{}, errors.New("empty data value")
 	}
 	r := bytes.NewReader(b)
-	d := NewDecoder(r, opts...)
+	d := NewDecoder(r)
+	d.opt = o
 	h, _, err := d.ReadHeader()
 	if err == nil {
 		err = d.Skip()
