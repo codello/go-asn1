@@ -148,8 +148,8 @@ linters:
         - codello.dev/asn1/ber.DataValue
         - codello.dev/asn1/internal/options.Option
         - codello.dev/asn1.Option
-        - codello.dev/asn1.ValueOption
-        - codello.dev/asn1/internal/options.ValueOption
+        - codello.dev/asn1.TypeOption
+        - codello.dev/asn1/internal/options.TypeOption
 
     # Each nolint directive must name the linter and give a reason. nolintlint
     # reports unused directives.

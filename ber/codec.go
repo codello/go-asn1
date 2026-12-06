@@ -13,7 +13,8 @@ import (
 	"sync"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/fields"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
 )
@@ -49,7 +50,7 @@ type codec struct {
 
 // matches reports whether a data value with the tag can be decoded into v with
 // params. c must be the codec for the type of v.
-func (c *codec) matches(v reflect.Value, params internal.FieldParameters, tag asn1.Tag) bool {
+func (c *codec) matches(v reflect.Value, params fieldParameters, tag asn1.Tag) bool {
 	switch {
 	case params.Tag != 0:
 		return tag == params.Tag
@@ -357,3 +358,27 @@ func ensureFieldByIndex(v reflect.Value, index []int) (reflect.Value, error) {
 }
 
 //endregion
+
+// fieldParameters is the parsed representation of the asn1 struct tag of a
+// struct field.
+type fieldParameters = fields.Parameters[asn1.Tag]
+
+// structField is a struct field that holds an ASN.1 data value, an extension
+// marker, or an extension addition group.
+type structField = fields.Field[asn1.Tag]
+
+var extensibleType = reflect.TypeFor[asn1.Extensible]()
+
+// structFields returns the fields of the struct type t.
+func structFields(t reflect.Type) ([]structField, error) {
+	return fields.Struct[asn1.Tag](t)
+}
+
+// newFieldParameters returns the parameters that the [options.TypeOption]
+// values in opts give. It ignores other options. newFieldParameters returns an
+// error if the parameters are invalid.
+func newFieldParameters[O options.Option](opts ...O) (fieldParameters, error) {
+	v := options.NewTypeOptions(opts...)
+	p := fieldParameters{Tag: asn1.Tag(v.Tag), Explicit: v.Explicit, Nullable: v.Nullable}
+	return p, p.Validate()
+}

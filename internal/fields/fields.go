@@ -2,7 +2,10 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package internal
+// Package fields parses the asn1 struct tags and the fields of struct types. It
+// does not import the asn1 package, so that the asn1 package can use it. The
+// type parameter T is asn1.Tag.
+package fields
 
 import (
 	"errors"
@@ -12,29 +15,37 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
-	"codello.dev/asn1"
 )
 
-// FieldParameters is the parsed representation of tag string from a struct
+// The class bits and the maximum number of an asn1.Tag.
+const (
+	classUniversal = iota << 14
+	classApplication
+	classContextSpecific
+	classPrivate
+
+	maxTag = 0x3FFF
+)
+
+// Parameters is the parsed representation of tag string from a struct
 // field.
-type FieldParameters struct {
-	Ignore   bool     // true iff this field should be ignored
-	Tag      asn1.Tag // the EXPLICIT or IMPLICIT class and tag number (maybe nil).
-	Optional bool     // true iff the field is OPTIONAL
-	Explicit bool     // true iff an EXPLICIT tag is in use.
-	OmitZero bool     // true iff this should be omitted if zero when marshaling.
-	Nullable bool     // true iff this can encode to and decode from null.
-	Group    bool     // true iff the field is an extension addition group
-	Inline   bool     // true iff the fields of the field belong to the containing struct
+type Parameters[T ~uint16] struct {
+	Ignore   bool // true iff this field should be ignored
+	Tag      T    // the EXPLICIT or IMPLICIT class and tag number (maybe nil).
+	Optional bool // true iff the field is OPTIONAL
+	Explicit bool // true iff an EXPLICIT tag is in use.
+	OmitZero bool // true iff this should be omitted if zero when marshaling.
+	Nullable bool // true iff this can encode to and decode from null.
+	Group    bool // true iff the field is an extension addition group
+	Inline   bool // true iff the fields of the field belong to the containing struct
 }
 
-// ParseFieldParameters parses the asn1 struct tag str of a struct field. The
+// Parse parses the asn1 struct tag str of a struct field. The
 // string must be formatted according to the package documentation of the asn1
-// package. ParseFieldParameters returns an error if str is not a valid asn1
+// package. Parse returns an error if str is not a valid asn1
 // struct tag.
-func ParseFieldParameters(str string) (FieldParameters, error) {
-	var ret FieldParameters
+func Parse[T ~uint16](str string) (Parameters[T], error) {
+	var ret Parameters[T]
 	switch str {
 	case "":
 		return ret, nil
@@ -52,18 +63,18 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 		optGroup
 		optInline
 	)
-	class := asn1.ClassContextSpecific
+	class := T(classContextSpecific)
 	var number uint64
 	var seen int
 	for part := range strings.SplitSeq(str, ",") {
 		var opt int
 		switch part {
 		case "application":
-			class, opt = asn1.ClassApplication, optClass
+			class, opt = classApplication, optClass
 		case "private":
-			class, opt = asn1.ClassPrivate, optClass
+			class, opt = classPrivate, optClass
 		case "universal":
-			class, opt = asn1.ClassUniversal, optClass
+			class, opt = classUniversal, optClass
 		case "explicit":
 			ret.Explicit, opt = true, optExplicit
 		case "optional":
@@ -77,40 +88,40 @@ func ParseFieldParameters(str string) (FieldParameters, error) {
 		case "inline":
 			ret.Inline, opt = true, optInline
 		case "-":
-			return FieldParameters{}, errors.New(`option "-" must be the only option`)
+			return Parameters[T]{}, errors.New(`option "-" must be the only option`)
 		default:
 			s, ok := strings.CutPrefix(part, "tag:")
 			if !ok {
-				return FieldParameters{}, fmt.Errorf("unknown option %q", part)
+				return Parameters[T]{}, fmt.Errorf("unknown option %q", part)
 			}
 			n, err := strconv.ParseUint(s, 10, 64)
-			if err != nil || n > asn1.MaxTag {
-				return FieldParameters{}, fmt.Errorf("invalid tag number %q", s)
+			if err != nil || n > maxTag {
+				return Parameters[T]{}, fmt.Errorf("invalid tag number %q", s)
 			}
 			number, opt = n, optTag
 		}
 		if seen&opt != 0 {
 			if opt == optClass {
-				return FieldParameters{}, errors.New("more than one class")
+				return Parameters[T]{}, errors.New("more than one class")
 			}
-			return FieldParameters{}, fmt.Errorf("duplicate option %q", part)
+			return Parameters[T]{}, fmt.Errorf("duplicate option %q", part)
 		}
 		seen |= opt
 	}
 	switch {
-	case seen&optTag != 0 && class == asn1.ClassUniversal && number == 0:
-		return FieldParameters{}, errors.New("tag [UNIVERSAL 0] is reserved")
+	case seen&optTag != 0 && class == classUniversal && number == 0:
+		return Parameters[T]{}, errors.New("tag [UNIVERSAL 0] is reserved")
 	case seen&optTag != 0:
-		ret.Tag = class | asn1.Tag(number)
+		ret.Tag = class | T(number)
 	case seen&optClass != 0:
-		return FieldParameters{}, errors.New("class without tag number")
+		return Parameters[T]{}, errors.New("class without tag number")
 	}
 	return ret, ret.Validate()
 }
 
 // Validate returns an error if the fields of p indicate a configuration that is
 // not allowed by the asn1 package documentation.
-func (p *FieldParameters) Validate() error {
+func (p *Parameters[T]) Validate() error {
 	switch {
 	case p.Explicit && p.Tag == 0:
 		return errors.New("explicit without tag number")
@@ -118,42 +129,42 @@ func (p *FieldParameters) Validate() error {
 		// A nullable value is like a CHOICE, which cannot have an IMPLICIT tag
 		// (Rec. ITU-T X.680, 31.2.9).
 		return errors.New("nullable with implicit tag")
-	case p.Group && *p != (FieldParameters{Group: true}):
+	case p.Group && *p != (Parameters[T]{Group: true}):
 		return errors.New("group with other options")
-	case p.Inline && *p != (FieldParameters{Inline: true}):
+	case p.Inline && *p != (Parameters[T]{Inline: true}):
 		return errors.New("inline with other options")
 	}
 	return nil
 }
 
-// ExtensibleType is the type of asn1.Extensible.
-var ExtensibleType = reflect.TypeFor[asn1.Extensible]()
+// ExtensibleType is the type of asn1.Extensible. The asn1 package sets it.
+var ExtensibleType reflect.Type
 
 // Field is a struct field that holds an ASN.1 data value, an extension marker,
 // or an extension addition group. The fields of a group follow the group.
-type Field struct {
+type Field[T ~uint16] struct {
 	Index    []int        // index sequence for [reflect.Value.FieldByIndex]
 	Type     reflect.Type // type of the field
-	Params   FieldParameters
+	Params   Parameters[T]
 	GroupLen int // number of fields of a group
 }
 
-// fieldCache maps struct types to their []Field, or to an error if a struct tag
+// fieldCache maps struct types to their []Field[T], or to an error if a struct tag
 // is invalid.
 var fieldCache sync.Map
 
-// StructFields returns the fields of the struct type t. Struct fields with a
+// Struct returns the fields of the struct type t. Struct fields with a
 // `asn1:"-"` tag are ignored, as are non-embedded, non-exported struct fields.
 // Fields of embedded structs and pointers to structs are returned as if they
 // were fields of the containing struct. Their index sequence goes through the
 // pointers. If the struct is not a valid type declaration per the asn1 package
-// rules, StructFields returns an error.
+// rules, Struct returns an error.
 //
 // Extension markers (asn1.Extensible) are always included, embedded or not.
-func StructFields(t reflect.Type) ([]Field, error) {
+func Struct[T ~uint16](t reflect.Type) ([]Field[T], error) {
 	v, ok := fieldCache.Load(t)
 	if !ok {
-		if fields, err := appendFields(nil, t, nil, nil); err != nil {
+		if fields, err := appendFields[T](nil, t, nil, nil); err != nil {
 			v = err
 		} else {
 			v = fields
@@ -163,13 +174,13 @@ func StructFields(t reflect.Type) ([]Field, error) {
 	if err, ok := v.(error); ok {
 		return nil, err
 	}
-	return v.([]Field), nil
+	return v.([]Field[T]), nil
 }
 
 // appendFields appends the fields of the struct type t to fields. index is the
 // index sequence of t in the containing struct. outer contains the struct types
 // that embed t.
-func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.Type) ([]Field, error) {
+func appendFields[T ~uint16](fields []Field[T], t reflect.Type, index []int, outer []reflect.Type) ([]Field[T], error) {
 	outer = append(slices.Clip(outer), t)
 	extensionMarkers := 0
 	for i := range t.NumField() {
@@ -178,7 +189,7 @@ func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.T
 		if !field.IsExported() && hasTag && rawTag != "-" {
 			return nil, fmt.Errorf("unexported struct field %s cannot have asn1 tag %q", field.Name, rawTag)
 		}
-		params, err := ParseFieldParameters(rawTag)
+		params, err := Parse[T](rawTag)
 		if err != nil {
 			return nil, fmt.Errorf("struct field %s has invalid asn1 tag: %w", field.Name, err)
 		}
@@ -210,7 +221,7 @@ func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.T
 			return nil, fmt.Errorf("group struct field %s is not an extension addition", field.Name)
 		case params.Inline && (ft.Kind() != reflect.Struct || ft == ExtensibleType):
 			return nil, fmt.Errorf("inline struct field %s must be a struct or a pointer to a struct", field.Name)
-		case params == FieldParameters{}, params.Group, params.Inline:
+		case params == Parameters[T]{}, params.Group, params.Inline:
 		case embedded:
 			return nil, fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)
 		case field.Type == ExtensibleType:
@@ -219,9 +230,9 @@ func appendFields(fields []Field, t reflect.Type, index []int, outer []reflect.T
 		fi := append(slices.Clip(index), i)
 		switch {
 		case params.Group:
-			fields = append(fields, Field{Index: fi, Type: field.Type, Params: params})
+			fields = append(fields, Field[T]{Index: fi, Type: field.Type, Params: params})
 		case !embedded && !params.Inline:
-			fields = append(fields, Field{Index: fi, Type: field.Type, Params: params})
+			fields = append(fields, Field[T]{Index: fi, Type: field.Type, Params: params})
 			continue
 		}
 		// The fields of an embedded or inline struct or of a group follow.

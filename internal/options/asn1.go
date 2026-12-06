@@ -11,27 +11,27 @@ const (
 	asn1FlagsEnd // the first flag of the next area
 )
 
-// A ValueOption is an [Option] that applies to a single data value. It does not
+// A TypeOption is an [Option] that modifies a single ASN.1 type. It does not
 // change an [Options] set.
-type ValueOption interface {
+type TypeOption interface {
 	Option
-	applyValue(v ValueOptions) ValueOptions
+	applyType(v TypeOptions) TypeOptions
 }
 
-// ValueOptions contains the options of a single data value.
-type ValueOptions struct {
+// TypeOptions contains the options of a single ASN.1 type.
+type TypeOptions struct {
 	Tag      uint16 // the tag of the Implicit or Explicit option, or 0
 	Explicit bool
 	Nullable bool
 }
 
-// NewValueOptions returns the options of a single data value that opts give. It
+// NewTypeOptions returns the options of a single ASN.1 type that opts give. It
 // ignores other options.
-func NewValueOptions[O Option](opts ...O) ValueOptions {
-	var v ValueOptions
+func NewTypeOptions[O Option](opts ...O) TypeOptions {
+	var v TypeOptions
 	for _, opt := range opts {
-		if vo, ok := any(opt).(ValueOption); ok {
-			v = vo.applyValue(v)
+		if vo, ok := any(opt).(TypeOption); ok {
+			v = vo.applyType(v)
 		}
 	}
 	return v
@@ -39,38 +39,38 @@ func NewValueOptions[O Option](opts ...O) ValueOptions {
 
 // Implicit returns an Option that sets an IMPLICIT tag. See
 // [codello.dev/asn1.Implicit].
-func Implicit(tag uint16) ValueOption { return implicitTag(tag) }
+func Implicit(tag uint16) TypeOption { return implicitTag(tag) }
 
 type implicitTag uint16
 
 func (implicitTag) apply(o Options) Options { return o }
 
-func (t implicitTag) applyValue(v ValueOptions) ValueOptions {
+func (t implicitTag) applyType(v TypeOptions) TypeOptions {
 	v.Tag, v.Explicit = uint16(t), false
 	return v
 }
 
 // Explicit returns an Option that sets an EXPLICIT tag. See
 // [codello.dev/asn1.Explicit].
-func Explicit(tag uint16) ValueOption { return explicitTag(tag) }
+func Explicit(tag uint16) TypeOption { return explicitTag(tag) }
 
 type explicitTag uint16
 
 func (explicitTag) apply(o Options) Options { return o }
 
-func (t explicitTag) applyValue(v ValueOptions) ValueOptions {
+func (t explicitTag) applyType(v TypeOptions) TypeOptions {
 	v.Tag, v.Explicit = uint16(t), true
 	return v
 }
 
 // Nullable is the Option that allows NULL. See [codello.dev/asn1.Nullable].
-var Nullable ValueOption = nullable{}
+var Nullable TypeOption = nullable{}
 
 type nullable struct{}
 
 func (nullable) apply(o Options) Options { return o }
 
-func (nullable) applyValue(v ValueOptions) ValueOptions {
+func (nullable) applyType(v TypeOptions) TypeOptions {
 	v.Nullable = true
 	return v
 }

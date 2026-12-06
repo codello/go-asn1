@@ -17,7 +17,6 @@ import (
 	"unsafe"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
 	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
@@ -191,17 +190,17 @@ type Sequence struct {
 // sequenceElement is an element of a [Sequence].
 type sequenceElement struct {
 	v      reflect.Value
-	params internal.FieldParameters
+	params fieldParameters
 	err    error // invalid options
 }
 
 // Append adds v to the end of s. The options apply to v. Append does not encode
 // v. If v cannot be encoded or the options are invalid, [Sequence.MarshalBER]
 // returns the error.
-func (s *Sequence) Append(v any, opts ...asn1.ValueOption) {
+func (s *Sequence) Append(v any, opts ...asn1.TypeOption) {
 	e := sequenceElement{v: reflect.ValueOf(v)}
 	var err error
-	if e.params, err = internal.NewFieldParameters(opts...); err != nil {
+	if e.params, err = newFieldParameters(opts...); err != nil {
 		e.err = errors.New("ber: invalid options: " + err.Error())
 	}
 	if s.elements == nil {
@@ -250,7 +249,7 @@ type encodePlan struct {
 
 // planValue adds the data value for v to p. c must be the codec for the type of
 // v. If v is omitted, planValue adds nothing to p.
-func (c *codec) planValue(p *encodePlan, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) planValue(p *encodePlan, v reflect.Value, params fieldParameters) error {
 	if p.depth >= maxDepth {
 		return &EncodeError{v, errors.New("data value nested too deeply")}
 	}
@@ -488,7 +487,7 @@ func (s *encodeState) release() {
 // the planned values are written to the underlying writer. If an error occurs
 // during planning, nothing is written.
 func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
-	params, err := internal.NewFieldParameters(opts...)
+	params, err := newFieldParameters(opts...)
 	if err != nil {
 		return nil, errors.New("ber: invalid options: " + err.Error())
 	}
@@ -503,7 +502,7 @@ func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 // encodeToBytes returns the header and the encoding of v with the options opts.
 // c must be the codec for the type of v. depth is the number of constructed data
 // values that contain v.
-func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, opts asn1.Options, depth int) (tlv.Header, []byte, error) {
+func (c *codec) encodeToBytes(v reflect.Value, params fieldParameters, opts asn1.Options, depth int) (tlv.Header, []byte, error) {
 	s := newEncodeState(opts)
 	defer s.release()
 	s.depth = depth // for max nesting depth
@@ -536,7 +535,7 @@ func (c *codec) encodeToBytes(v reflect.Value, params internal.FieldParameters, 
 func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 	s := newEncodeState(options.New(opts...))
 	defer s.release()
-	params, err := internal.NewFieldParameters(opts...)
+	params, err := newFieldParameters(opts...)
 	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
@@ -555,7 +554,7 @@ func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 // MarshalEncode writes the BER encoding of v to e. See [Marshal] for details.
 // opts are merged with existing options on e, with opts taking precedence.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
-	params, err := internal.NewFieldParameters(opts...)
+	params, err := newFieldParameters(opts...)
 	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
@@ -572,7 +571,7 @@ func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
 
 // encodeTo plans and writes the data value for v to e. c must be the codec
 // for the type of v.
-func (c *codec) encodeTo(e *tlv.Encoder, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) encodeTo(e *tlv.Encoder, v reflect.Value, params fieldParameters) error {
 	s := newEncodeState(e.Options())
 	defer s.release()
 	s.depth = e.StackDepth() // for max nesting depth

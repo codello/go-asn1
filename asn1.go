@@ -2,10 +2,20 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package asn1 implements types for ASN.1 encoded data-structures as defined in
-// [Rec. ITU-T X.680]. This package only defines Go types for some types defined
-// by ASN.1. Encoding and decoding of data structures using different encoding
-// rules is implemented in subpackages of this package.
+// Package asn1 provides a way to describe ASN.1 data structures as defined in
+// [Rec. ITU-T X.680] in Go. Encoding and decoding of data structures using
+// different encoding rules is implemented in subpackages of this package.
+//
+// # Schemas
+//
+// A [Schema] describes an ASN.1 type. Schemas can be constructed directly as
+// values, or derived from Go types with [SchemaFor] and [SchemaForType].
+//
+// A Go type can customize its ASN.1 type definition by implementing
+// [SchemaDefiner]. Inside an ASN1Schema method, use [ReflectSchema] to start
+// from the default schema of the Go type, [ComponentSchema] to reference
+// another Go type as a component or element, and [Schema.With] to apply tagging
+// or other [TypeOption] values.
 //
 // # Mapping of ASN.1 Types to Go Types
 //
@@ -23,9 +33,9 @@
 //     type.
 //   - The Go string type corresponds to ASN.1 UTF8String type. A string can be
 //     decoded from any ASN.1 string type defined in this package.
-//   - A byte slice or byte array corresponds to an ASN.1 OCTET STRING.
+//   - A byte slice or byte array corresponds to the ASN.1 OCTET STRING.
 //   - Types that implement [encoding.BinaryMarshaler] or
-//     [encoding.BinaryUnmarshaler] correspond to an ASN.1 OCTET STRING.
+//     [encoding.BinaryUnmarshaler] correspond to the ASN.1 OCTET STRING.
 //   - The type [time.Time] corresponds to the ASN.1 TIME type. A [time.Time]
 //     value can be decoded from any ASN.1 time type defined in this package.
 //   - Go slices and arrays correspond to the ASN.1 SEQUENCE type. Their

@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
+	"codello.dev/asn1/internal/fields"
 	"codello.dev/asn1/tlv"
 )
 
@@ -78,7 +78,7 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 
 // paramsOptions returns the options that correspond to the struct tag params.
 func paramsOptions(params string) []asn1.Option {
-	p, err := internal.ParseFieldParameters(params)
+	p, err := fields.Parse[asn1.Tag](params)
 	if err != nil {
 		panic(err)
 	}

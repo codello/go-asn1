@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
 	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/tlv"
 )
@@ -619,7 +618,7 @@ type list struct {
 func TestMarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
-	tests := map[string][]asn1.ValueOption{
+	tests := map[string][]asn1.TypeOption{
 		"NullableImplicit": {asn1.Nullable(), asn1.Implicit(ctx0)},
 		"ImplicitNullable": {asn1.Implicit(ctx0), asn1.Nullable()},
 	}
@@ -727,7 +726,7 @@ func TestEncodeToBytes_Header(t *testing.T) {
 					opts = append(opts, opt)
 				}
 				rv := reflect.ValueOf(v)
-				h, b, err := codecFor(rv.Type()).encodeToBytes(rv, internal.FieldParameters{}, options.New(opts...), 0)
+				h, b, err := codecFor(rv.Type()).encodeToBytes(rv, fieldParameters{}, options.New(opts...), 0)
 				if err != nil {
 					t.Fatalf("encodeToBytes() error = %v", err)
 				}

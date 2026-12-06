@@ -43,7 +43,7 @@ func TestGetOption_UnknownOption(t *testing.T) {
 
 func TestImplicitExplicit_Reserved(t *testing.T) {
 	t.Parallel()
-	for name, f := range map[string]func(asn1.Tag) asn1.ValueOption{"Implicit": asn1.Implicit, "Explicit": asn1.Explicit} {
+	for name, f := range map[string]func(asn1.Tag) asn1.TypeOption{"Implicit": asn1.Implicit, "Explicit": asn1.Explicit} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			defer func() {

@@ -32,6 +32,9 @@ type BitString struct {
 	BitLength int    // length in bits.
 }
 
+// ASN1Schema implements [SchemaDefiner].
+func (BitString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinBitString} }
+
 // IsValid reports whether BitLength is not negative and there are enough bytes
 // in s for the indicated BitLength.
 func (s BitString) IsValid() bool {
@@ -102,6 +105,9 @@ func (s BitString) String() string {
 // See also section 24 of Rec. ITU-T X.680.
 type Null struct{}
 
+// ASN1Schema implements [SchemaDefiner].
+func (Null) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinNull} }
+
 // String returns the ASN.1 value notation of NULL.
 func (Null) String() string { return "NULL" }
 
@@ -115,6 +121,9 @@ func (Null) String() string { return "NULL" }
 //
 // [Rec. ITU-T X.660]: https://www.itu.int/rec/T-REC-X.660
 type ObjectIdentifier []uint
+
+// ASN1Schema implements [SchemaDefiner].
+func (ObjectIdentifier) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinOID} }
 
 // IsValid reports whether oid is a valid OBJECT IDENTIFIER. A valid value has
 // at least two arcs, the first arc is 0, 1 or 2, and the second arc is at most
@@ -165,6 +174,9 @@ func (oid ObjectIdentifier) String() string {
 // See also section 20 of Rec. ITU-T X.680.
 type Enumerated int
 
+// ASN1Schema implements [SchemaDefiner].
+func (Enumerated) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinEnumerated} }
+
 //endregion
 
 //region [UNIVERSAL 11] EMBEDDED PDV
@@ -178,6 +190,9 @@ type Enumerated int
 //
 // See also section 41 of Rec. ITU-T X.680.
 type UTF8String string
+
+// ASN1Schema implements [SchemaDefiner].
+func (UTF8String) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinUTF8String} }
 
 // IsValid reports whether s is a valid UTF-8 string.
 func (s UTF8String) IsValid() bool {
@@ -193,6 +208,9 @@ func (s UTF8String) IsValid() bool {
 //
 // See also section 32 of Rec. ITU-T X.680.
 type RelativeOID []uint
+
+// ASN1Schema implements [SchemaDefiner].
+func (RelativeOID) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinRelativeOID} }
 
 // IsValid reports whether oid has at least one arc.
 func (oid RelativeOID) IsValid() bool {
@@ -226,6 +244,9 @@ func (oid RelativeOID) String() string {
 //
 // See also section 38 of Rec. ITU-T X.680.
 type Time time.Time
+
+// ASN1Schema implements [SchemaDefiner].
+func (Time) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinTime} }
 
 // LocalTime is the location of time values that are local time, that is values
 // without a time zone. Encoding rules decode local time in LocalTime. During
@@ -291,6 +312,11 @@ func (t Time) String() string {
 // See also section 27 and 28 of Rec. ITU-T X.680.
 type SetOf[T any] []T
 
+// ASN1Schema implements [SchemaDefiner].
+func (SetOf[T]) ASN1Schema() *Schema {
+	return &Schema{Builtin: BuiltinSetOf, Elem: &Component{Schema: ComponentSchema[T]()}}
+}
+
 //endregion
 
 //region [UNIVERSAL 18] NumericString
@@ -302,6 +328,9 @@ type SetOf[T any] []T
 //
 // See also section 41 of Rec. ITU-T X.680.
 type NumericString string
+
+// ASN1Schema implements [SchemaDefiner].
+func (NumericString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinNumericString} }
 
 // IsValid reports whether s consists only of allowed numeric characters.
 func (s NumericString) IsValid() bool {
@@ -338,6 +367,9 @@ func isNumeric(b byte) bool {
 //
 // See also section 41 of Rec. ITU-T X.680.
 type PrintableString string
+
+// ASN1Schema implements [SchemaDefiner].
+func (PrintableString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinPrintableString} }
 
 // IsValid reports whether s consists only of printable characters.
 func (s PrintableString) IsValid() bool {
@@ -395,6 +427,9 @@ func isPrintable(b byte, asterisk, ampersand bool) bool {
 // See also section 41 of Rec. ITU-T X.680.
 type IA5String string
 
+// ASN1Schema implements [SchemaDefiner].
+func (IA5String) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinIA5String} }
+
 // IsValid reports whether the contents of s consist only of ASCII characters.
 func (s IA5String) IsValid() bool {
 	for i := range len(s) {
@@ -414,6 +449,9 @@ func (s IA5String) IsValid() bool {
 //
 // See also section 47 of Rec. ITU-T X.680.
 type UTCTime time.Time
+
+// ASN1Schema implements [SchemaDefiner].
+func (UTCTime) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinUTCTime} }
 
 // IsValid reports whether t is a valid ASN.1 UTC TIME according to section 47.3
 // of Rec. ITU-T X.680.
@@ -439,6 +477,9 @@ func (t UTCTime) String() string {
 //
 // See also section 46 of Rec. ITU-T X.680.
 type GeneralizedTime time.Time
+
+// ASN1Schema implements [SchemaDefiner].
+func (GeneralizedTime) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinGeneralizedTime} }
 
 // IsValid reports if the year of t is between 1 and 9999 and t is in
 // [time.Local] or the offset of the time zone of t is a whole number of
@@ -477,6 +518,9 @@ func (t GeneralizedTime) String() string {
 // See also section 41 of Rec. ITU-T X.680.
 type VisibleString string
 
+// ASN1Schema implements [SchemaDefiner].
+func (VisibleString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinVisibleString} }
+
 // IsValid reports whether s only consists of visible ASCII characters.
 func (s VisibleString) IsValid() bool {
 	for i := range len(s) {
@@ -506,6 +550,9 @@ func (s VisibleString) IsValid() bool {
 // See also section 41 of Rec. ITU-T X.680.
 type UniversalString string
 
+// ASN1Schema implements [SchemaDefiner].
+func (UniversalString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinUniversalString} }
+
 // IsValid reports whether s consists of a valid UTF-8 encoding. Note that this
 // does not validate the encoding of a UniversalString but its Go
 // representation.
@@ -531,6 +578,9 @@ func (s UniversalString) IsValid() bool {
 // See also section 41 of Rec. ITU-T X.680.
 type BMPString string
 
+// ASN1Schema implements [SchemaDefiner].
+func (BMPString) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinBMPString} }
+
 // IsValid reports whether s contains valid UTF-8 and only characters of the
 // Basic Multilingual Plane.
 func (s BMPString) IsValid() bool {
@@ -555,6 +605,9 @@ func (s BMPString) IsValid() bool {
 // See also section 38 of Rec. ITU-T X.680.
 type Date time.Time
 
+// ASN1Schema implements [SchemaDefiner].
+func (Date) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinDate} }
+
 // IsValid reports whether t only contains date information and the year of t
 // is between 1582 and 9999.
 func (d Date) IsValid() bool {
@@ -578,6 +631,9 @@ func (d Date) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type TimeOfDay time.Time
 
+// ASN1Schema implements [SchemaDefiner].
+func (TimeOfDay) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinTimeOfDay} }
+
 // IsValid reports whether t only contains time data with a precision of
 // seconds.
 func (t TimeOfDay) IsValid() bool {
@@ -600,6 +656,9 @@ func (t TimeOfDay) String() string {
 // See also section 38 of Rec. ITU-T X.680.
 type DateTime time.Time
 
+// ASN1Schema implements [SchemaDefiner].
+func (DateTime) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinDateTime} }
+
 // IsValid reports whether t contains only date and time information with a
 // precision of seconds, and the year of t is between 1582 and 9999.
 func (t DateTime) IsValid() bool {
@@ -607,7 +666,8 @@ func (t DateTime) IsValid() bool {
 	return tt.Nanosecond() == 0 && tt.Year() >= 1582 && tt.Year() <= 9999
 }
 
-// String returns the ASN.1 notation of t.
+// String returns a string representation of t that matches its representation
+// in ASN.1 notation.
 func (t DateTime) String() string {
 	return time.Time(t).Format("2006-01-02T15:04:05")
 }
@@ -622,6 +682,9 @@ func (t DateTime) String() string {
 //
 // See also section 38 of Rec. ITU-T X.680.
 type Duration time.Duration
+
+// ASN1Schema implements [SchemaDefiner].
+func (Duration) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinDuration} }
 
 // IsValid reports whether d is not negative.
 func (d Duration) IsValid() bool {

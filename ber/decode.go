@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
 	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
@@ -178,7 +177,7 @@ func (e *StructuralError) Unwrap() error {
 //
 // A zero Tag or ByteOffset of a SyntaxError or StructuralError is set to the
 // tag or offset of the data value.
-func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params fieldParameters) error {
 	if d.StackDepth() >= maxDepth {
 		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
 	}
@@ -222,7 +221,7 @@ func (c *codec) decodeValue(d *tlv.Decoder, v reflect.Value, params internal.Fie
 
 // decodeExplicit decodes a data value with the EXPLICIT tag h into v. c must be
 // the codec for the type of v.
-func (c *codec) decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) decodeExplicit(d *tlv.Decoder, h tlv.Header, v reflect.Value, params fieldParameters) error {
 	offset := d.InputOffset()
 	if !h.Constructed {
 		return &SyntaxError{Tag: h.Tag, ByteOffset: offset, Err: errors.New("primitive encoding of EXPLICIT tag")}
@@ -310,7 +309,7 @@ func unmarshalAny(d *tlv.Decoder, v reflect.Value) error {
 // data value of d into the slice or array v. c must be the codec for the
 // element type of v. decodeElements also reads the end-of-contents. At the top
 // level of d, decodeElements reads until io.EOF.
-func (c *codec) decodeElements(d *tlv.Decoder, v reflect.Value, params internal.FieldParameters) error {
+func (c *codec) decodeElements(d *tlv.Decoder, v reflect.Value, params fieldParameters) error {
 	slice := v
 	if v.Kind() == reflect.Slice {
 		if v.IsNil() {
@@ -436,7 +435,7 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	if rv.Kind() != reflect.Pointer || rv.IsNil() {
 		return &InvalidDecodeError{Value: rv}
 	}
-	params, err := internal.NewFieldParameters(opts...)
+	params, err := newFieldParameters(opts...)
 	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}
@@ -462,7 +461,7 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	if k := rv.Elem().Kind(); k != reflect.Slice && k != reflect.Array {
 		return &InvalidDecodeError{Value: rv, msg: "cannot decode all values into " + rv.Elem().Type().String()}
 	}
-	params, err := internal.NewFieldParameters(opts...)
+	params, err := newFieldParameters(opts...)
 	if err != nil {
 		return errors.New("ber: invalid options: " + err.Error())
 	}

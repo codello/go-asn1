@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package internal
+package fields_test
 
 import (
 	"reflect"
@@ -11,9 +11,10 @@ import (
 	"testing"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/fields"
 )
 
-func TestStructFields(t *testing.T) {
+func TestStruct(t *testing.T) {
 	t.Parallel()
 	type Embedded struct{ A, B int }
 	tests := map[string]struct {
@@ -109,18 +110,18 @@ func TestStructFields(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fields, err := StructFields(reflect.TypeOf(tt.value))
+			fs, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
 			if err != nil {
-				t.Fatalf("StructFields() returned an unexpected error: %q", err)
+				t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
 			}
-			if got := len(fields); got != tt.want {
-				t.Errorf("len(StructFields()) = %v, want %v", got, tt.want)
+			if got := len(fs); got != tt.want {
+				t.Errorf("len(fields.Struct[asn1.Tag]()) = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestStructFields_Index(t *testing.T) {
+func TestStruct_Index(t *testing.T) {
 	t.Parallel()
 	type Embedded struct{ A, B int }
 	type outer struct {
@@ -128,51 +129,51 @@ func TestStructFields_Index(t *testing.T) {
 		Embedded
 	}
 	v := reflect.ValueOf(outer{"x", Embedded{1, 2}})
-	fields, err := StructFields(v.Type())
+	fs, err := fields.Struct[asn1.Tag](v.Type())
 	if err != nil {
-		t.Fatalf("StructFields() returned an unexpected error: %q", err)
+		t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
 	}
 	var got []any
-	for _, f := range fields {
+	for _, f := range fs {
 		got = append(got, v.FieldByIndex(f.Index).Interface())
 	}
 	if want := []any{"x", 1, 2}; !reflect.DeepEqual(got, want) {
-		t.Errorf("fields = %v, want %v", got, want)
+		t.Errorf("fs = %v, want %v", got, want)
 	}
 }
 
-func TestParseFieldParameters(t *testing.T) {
+func TestParse(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
 		str  string
-		want FieldParameters
+		want fields.Parameters[asn1.Tag]
 	}{
-		"Empty":       {"", FieldParameters{}},
-		"Ignore":      {"-", FieldParameters{Ignore: true}},
-		"Tag":         {"tag:5", FieldParameters{Tag: asn1.ClassContextSpecific | 5}},
-		"MaxTag":      {"tag:16383", FieldParameters{Tag: asn1.ClassContextSpecific | asn1.MaxTag}},
-		"ClassBefore": {"application,tag:5", FieldParameters{Tag: asn1.ClassApplication | 5}},
-		"ClassAfter":  {"tag:5,private", FieldParameters{Tag: asn1.ClassPrivate | 5}},
-		"Universal":   {"universal,tag:16", FieldParameters{Tag: asn1.ClassUniversal | 16}},
-		"Explicit":    {"explicit,tag:0", FieldParameters{Tag: asn1.ClassContextSpecific, Explicit: true}},
-		"All": {"tag:1,explicit,optional,omitzero,nullable", FieldParameters{
+		"Empty":       {"", fields.Parameters[asn1.Tag]{}},
+		"Ignore":      {"-", fields.Parameters[asn1.Tag]{Ignore: true}},
+		"Tag":         {"tag:5", fields.Parameters[asn1.Tag]{Tag: asn1.ClassContextSpecific | 5}},
+		"MaxTag":      {"tag:16383", fields.Parameters[asn1.Tag]{Tag: asn1.ClassContextSpecific | asn1.MaxTag}},
+		"ClassBefore": {"application,tag:5", fields.Parameters[asn1.Tag]{Tag: asn1.ClassApplication | 5}},
+		"ClassAfter":  {"tag:5,private", fields.Parameters[asn1.Tag]{Tag: asn1.ClassPrivate | 5}},
+		"Universal":   {"universal,tag:16", fields.Parameters[asn1.Tag]{Tag: asn1.ClassUniversal | 16}},
+		"Explicit":    {"explicit,tag:0", fields.Parameters[asn1.Tag]{Tag: asn1.ClassContextSpecific, Explicit: true}},
+		"All": {"tag:1,explicit,optional,omitzero,nullable", fields.Parameters[asn1.Tag]{
 			Tag: asn1.ClassContextSpecific | 1, Explicit: true, Optional: true, OmitZero: true, Nullable: true}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ParseFieldParameters(tt.str)
+			got, err := fields.Parse[asn1.Tag](tt.str)
 			if err != nil {
-				t.Fatalf("ParseFieldParameters(%q) returned an unexpected error: %q", tt.str, err)
+				t.Fatalf("fields.Parse[asn1.Tag](%q) returned an unexpected error: %q", tt.str, err)
 			}
 			if got != tt.want {
-				t.Errorf("ParseFieldParameters(%q) = %+v, want %+v", tt.str, got, tt.want)
+				t.Errorf("fields.Parse[asn1.Tag](%q) = %+v, want %+v", tt.str, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestParseFieldParameters_Errors(t *testing.T) {
+func TestParse_Errors(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
 		str  string
@@ -197,15 +198,15 @@ func TestParseFieldParameters_Errors(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			_, err := ParseFieldParameters(tt.str)
+			_, err := fields.Parse[asn1.Tag](tt.str)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("ParseFieldParameters(%q) error = %v, want %q", tt.str, err, tt.want)
+				t.Errorf("fields.Parse[asn1.Tag](%q) error = %v, want %q", tt.str, err, tt.want)
 			}
 		})
 	}
 }
 
-func TestStructFields_Error(t *testing.T) {
+func TestStruct_Error(t *testing.T) {
 	t.Parallel()
 	type Embedded struct {
 		A int `asn1:"optinal"`
@@ -230,14 +231,14 @@ func TestStructFields_Error(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
-				t.Errorf("StructFields() error = %v, want error for struct field A", err)
+			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
+				t.Errorf("fields.Struct[asn1.Tag]() error = %v, want error for struct field A", err)
 			}
 		})
 	}
 }
 
-func TestStructFields_ExtensionMarkers(t *testing.T) {
+func TestStruct_ExtensionMarkers(t *testing.T) {
 	t.Parallel()
 	type Ext struct {
 		A int
@@ -265,14 +266,14 @@ func TestStructFields_ExtensionMarkers(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
-				t.Errorf("StructFields() error = nil, want error")
+			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStructFields_Group(t *testing.T) {
+func TestStruct_Group(t *testing.T) {
 	t.Parallel()
 	type G struct{ A, B int }
 	type Empty struct{}
@@ -321,33 +322,33 @@ func TestStructFields_Group(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
-				t.Errorf("StructFields() error = nil, want error")
+			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStructFields_GroupLen(t *testing.T) {
+func TestStruct_GroupLen(t *testing.T) {
 	t.Parallel()
 	type G struct{ A, B int }
-	fields, err := StructFields(reflect.TypeFor[struct {
+	fs, err := fields.Struct[asn1.Tag](reflect.TypeFor[struct {
 		_ asn1.Extensible
 		G *G `asn1:"group"`
 		C int
 	}]())
 	if err != nil {
-		t.Fatalf("StructFields() error = %v", err)
+		t.Fatalf("fields.Struct[asn1.Tag]() error = %v", err)
 	}
-	if g := fields[1]; !g.Params.Group || g.GroupLen != 2 {
-		t.Errorf("StructFields()[1] = %+v, want group with Len 2", g)
+	if g := fs[1]; !g.Params.Group || g.GroupLen != 2 {
+		t.Errorf("fields.Struct[asn1.Tag]()[1] = %+v, want group with Len 2", g)
 	}
-	if got, want := fields[3].Index, []int{1, 1}; !slices.Equal(got, want) {
-		t.Errorf("StructFields()[3].Index = %v, want %v", got, want)
+	if got, want := fs[3].Index, []int{1, 1}; !slices.Equal(got, want) {
+		t.Errorf("fields.Struct[asn1.Tag]()[3].Index = %v, want %v", got, want)
 	}
 }
 
-func TestStructFields_Inline(t *testing.T) {
+func TestStruct_Inline(t *testing.T) {
 	t.Parallel()
 	type Ext struct {
 		A int
@@ -384,14 +385,14 @@ func TestStructFields_Inline(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := StructFields(reflect.TypeOf(v)); err == nil {
-				t.Errorf("StructFields() error = nil, want error")
+			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStructFields_Cycle(t *testing.T) {
+func TestStruct_Cycle(t *testing.T) {
 	t.Parallel()
 	type A struct {
 		X int
@@ -401,19 +402,19 @@ func TestStructFields_Cycle(t *testing.T) {
 	for name, v := range map[string]any{"Direct": A{}, "Indirect": B{}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := StructFields(reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "cycle") {
-				t.Errorf("StructFields() error = %v, want cycle error", err)
+			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "cycle") {
+				t.Errorf("fields.Struct[asn1.Tag]() error = %v, want cycle error", err)
 			}
 		})
 	}
 }
 
-func TestStructFields_Unexported(t *testing.T) {
+func TestStruct_Unexported(t *testing.T) {
 	t.Parallel()
 	type embedded struct{ A int }
 	tests := map[string]struct {
 		value any
-		want  int // number of fields, -1 for an error
+		want  int // number of fs, -1 for an error
 	}{
 		"NoTag": {struct {
 			a int
@@ -447,15 +448,15 @@ func TestStructFields_Unexported(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fields, err := StructFields(reflect.TypeOf(tt.value))
+			fs, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
 			if tt.want < 0 {
 				if err == nil {
-					t.Errorf("StructFields() returned no error")
+					t.Errorf("fields.Struct[asn1.Tag]() returned no error")
 				}
 				return
 			}
-			if err != nil || len(fields) != tt.want {
-				t.Errorf("StructFields() = (%d fields, %v), want (%d fields, nil)", len(fields), err, tt.want)
+			if err != nil || len(fs) != tt.want {
+				t.Errorf("fields.Struct[asn1.Tag]() = (%d fs, %v), want (%d fs, nil)", len(fs), err, tt.want)
 			}
 		})
 	}

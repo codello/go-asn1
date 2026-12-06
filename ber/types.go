@@ -26,7 +26,6 @@ import (
 	"unsafe"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/internal"
 	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
@@ -1832,7 +1831,7 @@ func makeSequenceCodec(t reflect.Type) *codec {
 			defer p.endConstructed()
 			c := elem()
 			for j := range v.Len() {
-				if err := c.planValue(p, v.Index(j), internal.FieldParameters{}); err != nil {
+				if err := c.planValue(p, v.Index(j), fieldParameters{}); err != nil {
 					return err
 				}
 			}
@@ -1849,7 +1848,7 @@ func makeSequenceCodec(t reflect.Type) *codec {
 			if !h.Constructed {
 				return &SyntaxError{Err: errPrimitive}
 			}
-			return elem().decodeElements(d, v, internal.FieldParameters{})
+			return elem().decodeElements(d, v, fieldParameters{})
 		},
 		match: func(_ reflect.Value, tag asn1.Tag) bool {
 			return tag == asn1.TagSequence || tag == asn1.TagSet
@@ -1860,7 +1859,7 @@ func makeSequenceCodec(t reflect.Type) *codec {
 // makeStructCodec returns the codec for the struct type t. The fields are the
 // elements of a SEQUENCE.
 func makeStructCodec(t reflect.Type) *codec {
-	fields, err := internal.StructFields(t)
+	fields, err := structFields(t)
 	if err != nil {
 		msg := t.String() + ": " + err.Error()
 		return &codec{
@@ -1877,7 +1876,7 @@ func makeStructCodec(t reflect.Type) *codec {
 	codecs := sync.OnceValue(func() []*codec {
 		cs := make([]*codec, len(fields))
 		for i, f := range fields {
-			if f.Type != internal.ExtensibleType && !f.Params.Group {
+			if f.Type != extensibleType && !f.Params.Group {
 				cs[i] = codecFor(f.Type)
 			}
 		}
@@ -1890,7 +1889,7 @@ func makeStructCodec(t reflect.Type) *codec {
 			cs := codecs()
 			for i := 0; i < len(fields); i++ {
 				f := fields[i]
-				if f.Type == internal.ExtensibleType {
+				if f.Type == extensibleType {
 					continue
 				}
 				fv, err := v.FieldByIndexErr(f.Index)
@@ -1923,7 +1922,7 @@ func makeStructCodec(t reflect.Type) *codec {
 			cs := codecs()
 			for i := 0; i < len(fields); i++ {
 				f := fields[i]
-				if f.Type == internal.ExtensibleType {
+				if f.Type == extensibleType {
 					if extension {
 						if err = skipExtensions(d, v, fields[i+1:], cs[i+1:]); err != nil {
 							return err
@@ -1987,7 +1986,7 @@ func makeStructCodec(t reflect.Type) *codec {
 // field of the group is present, all fields that are not optional must be
 // present (Rec. ITU-T X.680, 25.13). If no field is present, the group is left
 // unmodified.
-func decodeExtensionAdditionGroup(d *tlv.Decoder, v reflect.Value, g internal.Field, fields []internal.Field, cs []*codec) error {
+func decodeExtensionAdditionGroup(d *tlv.Decoder, v reflect.Value, g structField, fields []structField, cs []*codec) error {
 	gp, err := ensureFieldByIndex(v, g.Index)
 	if err != nil {
 		return err
@@ -2037,7 +2036,7 @@ func decodeExtensionAdditionGroup(d *tlv.Decoder, v reflect.Value, g internal.Fi
 // insertion point and cs are their codecs. An unknown extension addition does
 // not match a field up to the first field that is not optional (Rec. ITU-T
 // X.680, 25.7).
-func skipExtensions(d *tlv.Decoder, v reflect.Value, fields []internal.Field, cs []*codec) error {
+func skipExtensions(d *tlv.Decoder, v reflect.Value, fields []structField, cs []*codec) error {
 	for {
 		h, err := d.PeekHeader()
 		if err != nil || h.Tag == tlv.TagEndOfContents {
@@ -2092,7 +2091,7 @@ func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	}
 	if !sv.v.IsNil() {
 		for x := range sv.v.Seq() {
-			if err := sv.c.encodeTo(e, x, internal.FieldParameters{}); err != nil {
+			if err := sv.c.encodeTo(e, x, fieldParameters{}); err != nil {
 				return err
 			}
 		}
@@ -2114,7 +2113,7 @@ func makeSetCodec(t reflect.Type) *codec {
 		defer p.endConstructed()
 		if !options.Test(p.opts, options.FlagBERSortedSetOf) {
 			for j := range v.Len() {
-				if err := elem().planValue(p, v.Index(j), internal.FieldParameters{}); err != nil {
+				if err := elem().planValue(p, v.Index(j), fieldParameters{}); err != nil {
 					return err
 				}
 			}
@@ -2123,7 +2122,7 @@ func makeSetCodec(t reflect.Type) *codec {
 		// Sort the elements by their encodings.
 		start := len(p.values)
 		for j := range v.Len() {
-			h, b, err := elem().encodeToBytes(v.Index(j), internal.FieldParameters{}, p.opts, p.depth)
+			h, b, err := elem().encodeToBytes(v.Index(j), fieldParameters{}, p.opts, p.depth)
 			if err != nil {
 				return err
 			}
