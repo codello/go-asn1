@@ -282,6 +282,8 @@ func (s *Schema) With(opts ...TypeOption) *Schema {
 		switch {
 		case o.Nullable:
 			panic("asn1: Nullable is not an ASN.1 type")
+		case o.Schema != nil:
+			panic("asn1: WithSchema cannot be used with Schema.With")
 		case o.Tag == 0:
 			continue
 		case !o.Explicit && out.Tag() == 0:
@@ -303,6 +305,8 @@ func (c Component) With(opts ...TypeOption) Component {
 		switch {
 		case o.Nullable:
 			panic("asn1: Nullable is not an ASN.1 type")
+		case o.Schema != nil:
+			panic("asn1: WithSchema cannot be used with Component.With")
 		case o.Tag == 0:
 			continue
 		case !o.Explicit && c.Schema != nil && c.Schema.Builtin != 0 && c.Tag() == 0:

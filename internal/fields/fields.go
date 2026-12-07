@@ -252,3 +252,48 @@ func appendFields[T ~uint16](fields []Field[T], t reflect.Type, index []int, out
 	}
 	return fields, nil
 }
+
+// ByIndex navigates index inside the struct v. index must be a field index
+// sequence returned by [Struct]. If alloc is true, any nil embedded, inline, or
+// group pointer along the path is allocated; otherwise a nil pointer returns an
+// error.
+func ByIndex(v reflect.Value, index []int, alloc bool) (reflect.Value, error) {
+	for i, x := range index {
+		if i == 0 || v.Kind() != reflect.Pointer {
+			v = v.Field(x)
+			continue
+		}
+		if v.IsNil() {
+			if !alloc {
+				return reflect.Value{}, errors.New("nil embedded or inline struct pointer")
+			}
+			if !v.CanSet() {
+				return reflect.Value{}, fmt.Errorf("cannot set embedded pointer to unexported struct type %s", v.Type().Elem())
+			}
+			v.Set(reflect.New(v.Type().Elem()))
+		}
+		v = v.Elem().Field(x)
+	}
+	return v, nil
+}
+
+// Lookup navigates index inside the struct v without allocating pointers.
+// index must be a field index sequence returned by [Struct]. If groupDepth > 0
+// and the pointer at index step groupDepth is nil, Lookup returns the zero
+// [reflect.Value] and a nil error to indicate the extension addition group is
+// absent. Any other nil embedded or inline pointer returns an error.
+func Lookup(v reflect.Value, index []int, groupDepth int) (reflect.Value, error) {
+	for i, x := range index {
+		if i > 0 && v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				if groupDepth > 0 && i == groupDepth {
+					return reflect.Value{}, nil
+				}
+				return reflect.Value{}, errors.New("nil embedded or inline struct pointer")
+			}
+			v = v.Elem()
+		}
+		v = v.Field(x)
+	}
+	return v, nil
+}

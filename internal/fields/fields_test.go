@@ -461,3 +461,55 @@ func TestStruct_Unexported(t *testing.T) {
 		})
 	}
 }
+
+func TestByIndexAndLookup(t *testing.T) {
+	t.Parallel()
+	type Sub struct{ Y int }
+	type Group struct {
+		*Sub
+		X int
+	}
+	type unexported struct{ Z int }
+	type S struct {
+		*Sub
+		asn1.Extensible
+		G *Group `asn1:"group"`
+	}
+	type BadUnexported struct {
+		*unexported
+	}
+
+	var s S
+	// Nil embedded pointer errors when alloc=false, allocates when alloc=true.
+	if _, err := fields.ByIndex(reflect.ValueOf(s), []int{0, 0}, false); err == nil {
+		t.Error("ByIndex(alloc=false) on nil embedded pointer succeeded, want error")
+	}
+	fv, err := fields.ByIndex(reflect.ValueOf(&s).Elem(), []int{0, 0}, true)
+	if err != nil || s.Sub == nil {
+		t.Fatalf("ByIndex(alloc=true) error = %v", err)
+	}
+	fv.SetInt(7)
+	if s.Y != 7 {
+		t.Errorf("s.Y = %d, want 7", s.Y)
+	}
+
+	// Unexported embedded pointer cannot be allocated.
+	var bu BadUnexported
+	if _, err := fields.ByIndex(reflect.ValueOf(&bu).Elem(), []int{0, 0}, true); err == nil {
+		t.Error("ByIndex(alloc=true) on unexported embedded pointer succeeded, want error")
+	}
+
+	// Lookup returns an invalid reflect.Value for a nil group pointer at groupDepth,
+	// and an error for a nil embedded pointer inside a non-nil group.
+	if gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 0, 0}, 1); err != nil || gfv.IsValid() {
+		t.Errorf("Lookup nil group = (%v, %v), want (invalid, nil)", gfv, err)
+	}
+	s.G = &Group{X: 9}
+	if gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 0, 0}, 1); err == nil || gfv.IsValid() {
+		t.Errorf("Lookup nil embedded inside group = (%v, %v), want (invalid, err)", gfv, err)
+	}
+	gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 1}, 1)
+	if err != nil || !gfv.IsValid() || gfv.Int() != 9 {
+		t.Errorf("Lookup present group field = (%v, %v), want (9, nil)", gfv, err)
+	}
+}

@@ -23,6 +23,7 @@ type TypeOptions struct {
 	Tag      uint16 // the tag of the Implicit or Explicit option, or 0
 	Explicit bool
 	Nullable bool
+	Schema   any // *asn1.Schema from WithSchema, or nil
 }
 
 // NewTypeOptions returns the options of a single ASN.1 type that opts give. It
@@ -34,6 +35,19 @@ func NewTypeOptions[O Option](opts ...O) TypeOptions {
 			v = vo.applyType(v)
 		}
 	}
+	return v
+}
+
+// WithSchema returns a TypeOption that sets the schema for a single data value.
+// See [codello.dev/asn1.WithSchema].
+func WithSchema(s any) TypeOption { return schemaOption{s: s} }
+
+type schemaOption struct{ s any }
+
+func (schemaOption) apply(o Options) Options { return o }
+
+func (s schemaOption) applyType(v TypeOptions) TypeOptions {
+	v.Schema = s.s
 	return v
 }
 

@@ -43,6 +43,20 @@ func Explicit(tag Tag) TypeOption {
 	return options.Explicit(uint16(tag))
 }
 
+// WithSchema returns a [TypeOption] that uses s as the ASN.1 [Schema] for a
+// single data value. It cannot be used in [Schema.With], [Component.With], or
+// [ReflectSchema]. If s is nil, WithSchema panics.
+//
+// Bindings are cached by schema pointer, so callers should reuse [Schema]
+// values (for example from [SchemaFor] or package-level variables) rather than
+// constructing a new composite schema on every call.
+func WithSchema(s *Schema) TypeOption {
+	if s == nil {
+		panic("asn1: WithSchema with nil schema")
+	}
+	return options.WithSchema(s)
+}
+
 // Nullable returns a TypeOption that allows the data value to be NULL. A
 // nullable data value cannot have an IMPLICIT tag.
 func Nullable() TypeOption { return options.Nullable }

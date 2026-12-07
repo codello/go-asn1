@@ -29,6 +29,29 @@ type SchemaDefiner interface {
 	ASN1Schema() *Schema
 }
 
+// Valuer is implemented by Go types that convert themselves to another Go value
+// for ASN.1 encoding. The returned value must be directly supported by the
+// type's [Schema] and must not itself implement Valuer.
+//
+// ASN1Value must not have side effects, because encoding rules may call it
+// before writing the value (for example to compare against a DEFAULT value or
+// to determine component presence).
+type Valuer interface {
+	ASN1Value() (any, error)
+}
+
+// ValueSetter is implemented by Go types that decode themselves from an ASN.1
+// value by supplying a target Go value directly supported by the type's
+// [Schema]. SetASN1Value creates the target and passes a pointer to it to
+// decode. The target must not itself implement ValueSetter.
+//
+// If a component with a DEFAULT value is absent during decoding, decode
+// populates the target from the default value instead of reading from the
+// input.
+type ValueSetter interface {
+	SetASN1Value(decode func(v any) error) error
+}
+
 // SchemaFor returns the complete, cached [Schema] of the Go type T. It is a
 // generic wrapper around [SchemaForType].
 //

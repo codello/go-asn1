@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/tlv"
 )
 
@@ -52,6 +53,49 @@ func TestImplicitExplicit_Reserved(t *testing.T) {
 				}
 			}()
 			f(asn1.TagReserved)
+		})
+	}
+}
+
+func TestWithSchema(t *testing.T) {
+	t.Parallel()
+	s1 := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	s2 := &asn1.Schema{Builtin: asn1.BuiltinUTF8String}
+
+	if opts := options.New(asn1.WithSchema(s1)); opts != (asn1.Options{}) {
+		t.Errorf("WithSchema modified Options: %+v", opts)
+	}
+	to := options.NewTypeOptions(asn1.WithSchema(s1), asn1.Implicit(asn1.ClassContextSpecific|1))
+	if to.Schema != s1 {
+		t.Errorf("Schema = %v, want %v", to.Schema, s1)
+	}
+	if to.Tag != uint16(asn1.ClassContextSpecific|1) {
+		t.Errorf("Tag = %v, want [1]", asn1.Tag(to.Tag))
+	}
+	to2 := options.NewTypeOptions(asn1.WithSchema(s1), asn1.WithSchema(s2))
+	if to2.Schema != s2 {
+		t.Errorf("later WithSchema did not override: got %v, want %v", to2.Schema, s2)
+	}
+}
+
+func TestWithSchema_Panics(t *testing.T) {
+	t.Parallel()
+	s := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	cases := map[string]func(){
+		"nil":            func() { asn1.WithSchema(nil) },
+		"Schema.With":    func() { _ = s.With(asn1.WithSchema(s)) },
+		"Component.With": func() { _ = (asn1.Component{Schema: s}).With(asn1.WithSchema(s)) },
+		"ReflectSchema":  func() { _ = asn1.ReflectSchema[int](asn1.WithSchema(s)) },
+	}
+	for name, fn := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s did not panic", name)
+				}
+			}()
+			fn()
 		})
 	}
 }
