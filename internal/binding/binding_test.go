@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/options"
 )
 
 //region helper types for tests
@@ -1194,7 +1195,7 @@ func TestLists(t *testing.T) {
 		if err != nil {
 			t.Fatalf("For[SetOf[int]] error = %v", err)
 		}
-		if b.Schema.Builtin != asn1.BuiltinSetOf || b.Elem == nil || b.Elem.ValueKind != KindInt64 {
+		if b.Schema.Builtin != asn1.BuiltinSetOf || b.Elem.Binding == nil || b.Elem.Binding.ValueKind != KindInt64 {
 			t.Fatalf("unexpected SetOf binding: %+v", b)
 		}
 
@@ -1209,16 +1210,19 @@ func TestLists(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Append(%d) error = %v", i, err)
 			}
-			if err := b.Elem.Set(slot, Int64Value(int64(i*10))); err != nil {
+			if err := b.Elem.Binding.Set(slot, Int64Value(int64(i*10))); err != nil {
 				t.Fatalf("Elem.Set error = %v", err)
 			}
 		}
 		if b.Len(rv) != 5 {
 			t.Fatalf("Len = %d, want 5", b.Len(rv))
 		}
+		if b.Elems != nil {
+			t.Error("slice Elems should be nil")
+		}
 		var collected []int64
-		for elem := range b.Elems(rv) {
-			v, err := b.Elem.Get(elem)
+		for i := range b.Len(rv) {
+			v, err := b.Elem.Binding.Get(b.Index(rv, i))
 			if err != nil {
 				t.Fatalf("Elem.Get error = %v", err)
 			}
@@ -1296,7 +1300,7 @@ func TestLists(t *testing.T) {
 		})
 		var got []int64
 		for elem := range b.Elems(reflect.ValueOf(seq)) {
-			v, _ := b.Elem.Get(elem)
+			v, _ := b.Elem.Binding.Get(elem)
 			got = append(got, v.Int64())
 		}
 		if !slices.Equal(got, []int64{1, 2, 3}) {
@@ -1311,7 +1315,7 @@ func TestLists(t *testing.T) {
 			Elem:    &asn1.Component{Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
 		}
 		b, err := testFor[[]byte](s)
-		if err != nil || b.Elem == nil || b.Elem.ValueKind != KindUint64 {
+		if err != nil || b.Elem.Binding == nil || b.Elem.Binding.ValueKind != KindUint64 {
 			t.Fatalf("For[[]byte](SequenceOf Integer) = %+v, %v", b, err)
 		}
 	})
@@ -1355,7 +1359,7 @@ func TestRecursiveAndConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("For[treeNode] error = %v", err)
 	}
-	if bt.Components[1].Binding.Elem != bt {
+	if bt.Components[1].Binding.Elem.Binding != bt {
 		t.Error("treeNode slice recursion cycle not closed")
 	}
 
@@ -1620,7 +1624,18 @@ func TestBinding_ZeroAllocs(t *testing.T) { //nolint:paralleltest // testing.All
 		{"Slice Reset+Append (prealloc)", func() {
 			bSlice.Reset(rvSl)
 			slot, _ := bSlice.Append(rvSl, 0)
-			_ = bSlice.Elem.Set(slot, Int64Value(5))
+			_ = bSlice.Elem.Binding.Set(slot, Int64Value(5))
+		}},
+		{"Binding.Use(none)", func() {
+			u, _ := bInt.Use(options.TypeOptions{})
+			_ = u.Tag()
+		}},
+		{"Binding.Use(IMPLICIT)", func() {
+			u, _ := bInt.Use(options.TypeOptions{Tag: uint16(asn1.ClassContextSpecific | 0)})
+			_ = u.Tag()
+		}},
+		{"Component.Tag", func() {
+			_ = b.Components[0].Tag()
 		}},
 	}
 	for _, tc := range checks {
@@ -1628,5 +1643,78 @@ func TestBinding_ZeroAllocs(t *testing.T) { //nolint:paralleltest // testing.All
 		if allocs != 0 {
 			t.Errorf("%s allocated %v times, want 0", tc.name, allocs)
 		}
+	}
+}
+
+func TestTags(t *testing.T) {
+	t.Parallel()
+	ctx0 := asn1.ClassContextSpecific | 0
+	ctx1 := asn1.ClassContextSpecific | 1
+	ctx2 := asn1.ClassContextSpecific | 2
+
+	intSchema := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	openSchema := &asn1.Schema{Builtin: asn1.BuiltinOpen}
+	taggedOpen := openSchema.With(asn1.Explicit(ctx0))
+
+	bInt, err := testFor[int](intSchema)
+	if err != nil {
+		t.Fatalf("Bind(int) error = %v", err)
+	}
+	bOpen, err := testFor[any](openSchema)
+	if err != nil {
+		t.Fatalf("Bind(open) error = %v", err)
+	}
+	bTaggedOpen, err := testFor[any](taggedOpen)
+	if err != nil {
+		t.Fatalf("Bind(taggedOpen) error = %v", err)
+	}
+
+	uInt, err := bInt.Use(options.TypeOptions{})
+	if err != nil || uInt.Binding != bInt || uInt.Schema != nil {
+		t.Fatalf("bInt.Use(none) = (%+v, %v), want ({Binding:bInt}, nil)", uInt, err)
+	}
+	if len(uInt.Wrappers) != 0 || uInt.ValueTag != asn1.TagInteger {
+		t.Errorf("uInt tags = (%v, %v), want ([], %v)", uInt.Wrappers, uInt.ValueTag, asn1.TagInteger)
+	}
+	if got := uInt.Tag(); got != asn1.TagInteger {
+		t.Errorf("uInt.Tag() = %v, want %v", got, asn1.TagInteger)
+	}
+
+	uIntImp, err := bInt.Use(options.TypeOptions{Tag: uint16(ctx1)})
+	if err != nil {
+		t.Fatalf("bInt.Use(IMPLICIT) error = %v", err)
+	}
+	if len(uIntImp.Wrappers) != 0 || uIntImp.ValueTag != ctx1 || uIntImp.Tag() != ctx1 {
+		t.Errorf("uIntImp tags = (%v, %v, %v), want ([], %v, %v)", uIntImp.Wrappers, uIntImp.ValueTag, uIntImp.Tag(), ctx1, ctx1)
+	}
+
+	if _, err := bOpen.Use(options.TypeOptions{Tag: uint16(ctx1)}); err == nil {
+		t.Error("bOpen.Use(IMPLICIT) = nil, want error")
+	}
+	uOpen, err := bTaggedOpen.Use(options.TypeOptions{Tag: uint16(ctx1)})
+	if err != nil {
+		t.Fatalf("bTaggedOpen.Use(IMPLICIT) error = %v", err)
+	}
+	if !slices.Equal(uOpen.Wrappers, []asn1.Tag{ctx1}) || uOpen.ValueTag != 0 {
+		t.Errorf("uOpen tags = (%v, %v), want ([%v], 0)", uOpen.Wrappers, uOpen.ValueTag, ctx1)
+	}
+	if got := uOpen.Tag(); got != ctx1 {
+		t.Errorf("uOpen.Tag() = %v, want %v", got, ctx1)
+	}
+
+	stacked := intSchema.With(asn1.Implicit(ctx1), asn1.Explicit(ctx2))
+	bStacked, err := testFor[int](stacked)
+	if err != nil {
+		t.Fatalf("Bind(stacked) error = %v", err)
+	}
+	uStacked, err := bStacked.Use(options.TypeOptions{Tag: uint16(ctx0), Explicit: true})
+	if err != nil {
+		t.Fatalf("bStacked.Use(EXPLICIT) error = %v", err)
+	}
+	if !slices.Equal(uStacked.Wrappers, []asn1.Tag{ctx0, ctx2}) || uStacked.ValueTag != ctx1 {
+		t.Errorf("uStacked tags = (%v, %v), want ([%v %v], %v)", uStacked.Wrappers, uStacked.ValueTag, ctx0, ctx2, ctx1)
+	}
+	if got := uStacked.Tag(); got != ctx0 {
+		t.Errorf("uStacked.Tag() = %v, want %v", got, ctx0)
 	}
 }

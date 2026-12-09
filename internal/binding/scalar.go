@@ -90,7 +90,11 @@ func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 				dst := settablePointerTo[big.Int](v)
 				switch x.Kind() {
 				case KindBigInt:
-					dst.Set(x.BigInt())
+					src := x.BigInt()
+					dst.SetBits(src.Bits())
+					if src.Sign() < 0 {
+						dst.Neg(dst)
+					}
 				case KindInt64:
 					dst.SetInt64(x.Int64())
 				case KindUint64:

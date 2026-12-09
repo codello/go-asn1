@@ -59,9 +59,18 @@ func TestValueRoundTrip(t *testing.T) {
 	if v := StringValue("hello"); v.Str() != "hello" {
 		t.Errorf("StringValue = %q", v.Str())
 	}
-	tm := time.Date(1, 2, 3, 4, 5, 6, 7, time.FixedZone("Z", 3600))
-	if v := TimeValue(tm); v.Kind() != KindTime || !v.Time().Equal(tm) {
-		t.Errorf("TimeValue = %v, %v", v.Kind(), v.Time())
+	for _, tm := range []time.Time{
+		{},
+		time.Date(1, 1, 1, 0, 0, 0, 0, asn1.LocalTime),
+		time.Date(1, 2, 3, 4, 5, 6, 7, time.FixedZone("Z", 3600)),
+		time.Date(2025, 11, 25, 13, 45, 12, 123456789, time.UTC),
+		time.Date(2025, 11, 25, 13, 45, 12, 0, asn1.LocalTime),
+		time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+	} {
+		v := TimeValue(tm)
+		if got := v.Time(); v.Kind() != KindTime || !got.Equal(tm) || got.Location() != tm.Location() {
+			t.Errorf("TimeValue(%v) = %v, %v (loc %v)", tm, v.Kind(), got, got.Location())
+		}
 	}
 	if v := DurationValue(5 * time.Second); v.Kind() != KindDuration || v.Duration() != 5*time.Second {
 		t.Errorf("DurationValue = %v, %v", v.Kind(), v.Duration())

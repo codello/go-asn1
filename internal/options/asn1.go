@@ -22,7 +22,6 @@ type TypeOption interface {
 type TypeOptions struct {
 	Tag      uint16 // the tag of the Implicit or Explicit option, or 0
 	Explicit bool
-	Nullable bool
 	Schema   any // *asn1.Schema from WithSchema, or nil
 }
 
@@ -74,17 +73,5 @@ func (explicitTag) apply(o Options) Options { return o }
 
 func (t explicitTag) applyType(v TypeOptions) TypeOptions {
 	v.Tag, v.Explicit = uint16(t), true
-	return v
-}
-
-// Nullable is the Option that allows NULL. See [codello.dev/asn1.Nullable].
-var Nullable TypeOption = nullable{}
-
-type nullable struct{}
-
-func (nullable) apply(o Options) Options { return o }
-
-func (nullable) applyType(v TypeOptions) TypeOptions {
-	v.Nullable = true
 	return v
 }

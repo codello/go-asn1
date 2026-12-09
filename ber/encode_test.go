@@ -34,15 +34,10 @@ func TestMarshal(t *testing.T) {
 		"Explicit": {struct {
 			A int `asn1:"explicit,tag:2"`
 		}{2}, []byte{0x30, 0x05, 0xA2, 0x03, 0x02, 0x01, 0x02}},
-		"OmitZero": {struct {
-			B string `asn1:"omitzero"`
+		"OptionalNil": {struct {
+			B *string `asn1:"optional"`
 			A int
-		}{"", 6}, []byte{0x30, 0x03, 0x02, 0x01, 0x06}},
-		"Nullable": {struct {
-			A string `asn1:"nullable"`
-			B *int   `asn1:"nullable"`
-			C int    `asn1:"nullable,omitzero"`
-		}{"", nil, 5}, []byte{0x30, 0x07, 0x05, 0x00, 0x05, 0x00, 0x02, 0x01, 0x05}},
+		}{nil, 6}, []byte{0x30, 0x03, 0x02, 0x01, 0x06}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +197,7 @@ func TestSequence(t *testing.T) {
 		t.Parallel()
 		var s Sequence
 		s.Append(make(chan int))
-		if _, _, err := s.MarshalBER(asn1.Options{}); !errors.As(err, new(*UnsupportedTypeError)) {
+		if _, _, err := s.MarshalBER(asn1.Options{}); !errors.As(err, new(*asn1.UnsupportedTypeError)) {
 			t.Errorf("s.MarshalBER() error = %v, want UnsupportedTypeError", err)
 		}
 	})
@@ -228,6 +223,8 @@ type testMarshaler struct {
 	err   error
 	write func(e *tlv.Encoder, h tlv.Header) error
 }
+
+func (*testMarshaler) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
 
 func (m *testMarshaler) MarshalBER(asn1.Options) (tlv.Header, DataValue, error) {
 	if m.write == nil {
@@ -258,8 +255,10 @@ func TestMarshaler(t *testing.T) {
 		wantErr bool
 	}{
 		"Primitive": {m: &testMarshaler{h: null}, want: []byte{0x05, 0x00}},
-		"Implicit": {m: &testMarshaler{h: null}, opts: []asn1.Option{asn1.Implicit(asn1.ClassContextSpecific | 2)},
-			want: []byte{0x82, 0x00}},
+		"Implicit": {m: &testMarshaler{h: null}, opts: []asn1.Option{
+			asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinNull}),
+			asn1.Implicit(asn1.ClassContextSpecific | 2),
+		}, want: []byte{0x82, 0x00}},
 		"Explicit": {m: &testMarshaler{h: null}, opts: []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 2)},
 			want: []byte{0xA2, 0x02, 0x05, 0x00}},
 		"ConstructedIndefinite": {m: &testMarshaler{
@@ -294,6 +293,13 @@ func TestMarshaler(t *testing.T) {
 			_, err := e.WriteHeader(h)
 			return err
 		}}, wantErr: true},
+		"SchemaTagMismatch": {m: &testMarshaler{h: null}, opts: []asn1.Option{
+			asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinInteger}),
+		}, wantErr: true},
+		"ImplicitSchemaTagMismatch": {m: &testMarshaler{h: null}, opts: []asn1.Option{
+			asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinSequence}),
+			asn1.Implicit(asn1.ClassContextSpecific | 2),
+		}, wantErr: true},
 		"Partial": {m: &testMarshaler{h: tlv.Header{Tag: asn1.TagOctetString, Length: 2}, write: func(e *tlv.Encoder, h tlv.Header) error {
 			w, err := e.WriteHeader(h)
 			if err != nil {
@@ -332,27 +338,6 @@ func TestMarshaler_ErrorType(t *testing.T) {
 }
 
 var errTest = errors.New("test error")
-
-// zeroIfEven is zero for all even values.
-type zeroIfEven int
-
-func (z zeroIfEven) IsZero() bool { return z%2 == 0 }
-
-func TestMarshal_OmitZeroIsZero(t *testing.T) {
-	t.Parallel()
-	type omit struct {
-		A zeroIfEven `asn1:"omitzero"`
-		B zeroIfEven `asn1:"omitzero"`
-		C time.Time  `asn1:"omitzero"`
-	}
-	got, err := Marshal(omit{A: 2, B: 3})
-	if err != nil {
-		t.Fatalf("Marshal() error = %v, want nil", err)
-	}
-	if want := []byte{0x30, 0x03, 0x0A, 0x01, 0x03}; !bytes.Equal(got, want) {
-		t.Errorf("Marshal() = % X, want % X", got, want)
-	}
-}
 
 func TestMarshaler_PointerReceiver(t *testing.T) {
 	t.Parallel()
@@ -440,7 +425,7 @@ func TestMarshalWrite_SeqStreams(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	err := MarshalWrite(&buf, iter.Seq[any](seq))
-	if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok {
+	if _, ok := errors.AsType[*asn1.UnsupportedTypeError](err); !ok {
 		t.Fatalf("MarshalWrite() error = %v, want UnsupportedTypeError", err)
 	}
 	if want := []byte{0x30, 0x80, 0x02, 0x01, 0x01}; !bytes.Equal(buf.Bytes(), want) {
@@ -452,13 +437,15 @@ func TestUnmarshal_Seq(t *testing.T) {
 	t.Parallel()
 	var seq iter.Seq[int]
 	err := Unmarshal([]byte{0x30, 0x80, 0x00, 0x00}, &seq)
-	if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
+	if _, ok := errors.AsType[*asn1.InvalidDecodeError](err); !ok {
 		t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
 	}
 }
 
 // marshalerFunc is a [Marshaler] that calls the function.
 type marshalerFunc func(opts asn1.Options) (tlv.Header, DataValue, error)
+
+func (marshalerFunc) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
 
 func (f marshalerFunc) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
 	return f(opts)
@@ -517,8 +504,10 @@ func TestMarshalOctetString(t *testing.T) {
 		"Segments":         {"abcdefgh", 8, 3, nil, append([]byte{0x6F, 0x0E}, segments...)},
 		"Indefinite": {"abcdefgh", 8, 3, []asn1.Option{tlv.RequireIndefiniteLength(true)},
 			append(append([]byte{0x6F, 0x80}, segments...), 0x00, 0x00)},
-		"Implicit": {"abcdefgh", 8, 3, []asn1.Option{asn1.Implicit(asn1.ClassContextSpecific | 1)},
-			append([]byte{0xA1, 0x0E}, segments...)},
+		"Implicit": {"abcdefgh", 8, 3, []asn1.Option{
+			asn1.WithSchema((&asn1.Schema{Builtin: asn1.BuiltinOctetString}).With(asn1.Implicit(tag))),
+			asn1.Implicit(asn1.ClassContextSpecific | 1),
+		}, append([]byte{0xA1, 0x0E}, segments...)},
 		"TooShort":            {"abcdefg", 8, 3, nil, nil},
 		"TooShortMiddle":      {"ab", 8, 3, nil, nil},
 		"TooLong":             {"abcdefghi", 8, 3, nil, nil},
@@ -599,11 +588,11 @@ func TestStructTagError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, err := Marshal(v)
-			if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
+			if _, ok := errors.AsType[*asn1.UnsupportedTypeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
 				t.Errorf("Marshal() error = %v, want UnsupportedTypeError for struct tag", err)
 			}
 			err = Unmarshal([]byte{0x30, 0x02, 0x30, 0x00}, v)
-			if _, ok := errors.AsType[*InvalidDecodeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
+			if _, ok := errors.AsType[*asn1.InvalidDecodeError](err); !ok || !strings.Contains(err.Error(), "optinal") {
 				t.Errorf("Unmarshal() error = %v, want InvalidDecodeError for struct tag", err)
 			}
 		})
@@ -618,9 +607,10 @@ type list struct {
 func TestMarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
+	open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
 	tests := map[string][]asn1.TypeOption{
-		"NullableImplicit": {asn1.Nullable(), asn1.Implicit(ctx0)},
-		"ImplicitNullable": {asn1.Implicit(ctx0), asn1.Nullable()},
+		"ImplicitOnOpen": {asn1.WithSchema(open), asn1.Implicit(ctx0)},
+		"OpenOnImplicit": {asn1.Implicit(ctx0), asn1.WithSchema(open)},
 	}
 	for name, valueOpts := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -629,21 +619,21 @@ func TestMarshal_InvalidOptions(t *testing.T) {
 			for _, o := range valueOpts {
 				opts = append(opts, o)
 			}
-			if _, err := Marshal(5, opts...); err == nil {
+			if _, err := Marshal(RawValue{0x80, 0x01, 0x05}, opts...); err == nil {
 				t.Error("Marshal() error = nil, want error")
 			}
 			var buf bytes.Buffer
-			if err := MarshalWrite(&buf, 5, opts...); err == nil {
+			if err := MarshalWrite(&buf, RawValue{0x80, 0x01, 0x05}, opts...); err == nil {
 				t.Error("MarshalWrite() error = nil, want error")
 			}
-			if err := MarshalEncode(tlv.NewEncoder(&buf), 5, opts...); err == nil {
+			if err := MarshalEncode(tlv.NewEncoder(&buf), RawValue{0x80, 0x01, 0x05}, opts...); err == nil {
 				t.Error("MarshalEncode() error = nil, want error")
 			}
 			if buf.Len() != 0 {
 				t.Errorf("output = % X, want nothing", buf.Bytes())
 			}
 			var s Sequence
-			s.Append(5, valueOpts...)
+			s.Append(RawValue{0x80, 0x01, 0x05}, valueOpts...)
 			if _, _, err := s.MarshalBER(asn1.Options{}); err == nil {
 				t.Error("Sequence.MarshalBER() error = nil, want error")
 			}
@@ -726,11 +716,17 @@ func TestEncodeToBytes_Header(t *testing.T) {
 					opts = append(opts, opt)
 				}
 				rv := reflect.ValueOf(v)
-				h, b, err := codecFor(rv.Type()).encodeToBytes(rv, fieldParameters{}, options.New(opts...), 0)
+				b, err := bindings.BindType(rv.Type(), nil)
 				if err != nil {
-					t.Fatalf("encodeToBytes() error = %v", err)
+					t.Fatalf("BindType() error = %v", err)
 				}
-				want, _, err := RawValue(b).Header()
+				s := newEncodeState(options.New(opts...))
+				defer s.release()
+				h, data, err := s.encodeBytes(b.DefaultUse(), rv, 0)
+				if err != nil {
+					t.Fatalf("encodeBytes() error = %v", err)
+				}
+				want, _, err := RawValue(data).Header()
 				if err != nil {
 					t.Fatalf("Header() error = %v", err)
 				}

@@ -145,14 +145,25 @@ func (b Builtin) String() string {
 type Extension int
 
 // Predefined [Extension] values for non-grouped components.
+//
+// In an extensible SEQUENCE or SET with a pair of extension markers (Rec. ITU-T
+// X.680, 25.1), root components before the first marker use [ExtensionRoot]
+// (RootComponentTypeList) and root components after the second marker use
+// [ExtensionRoot2] (RootComponentTypeList2). This preserves the extension
+// insertion point even when there are no extension additions between the
+// markers.
 const (
-	ExtensionRoot     Extension = 0  // root component
+	ExtensionRoot     Extension = 0  // root component before the extension marker
 	ExtensionAddition Extension = -1 // standalone extension addition
+	ExtensionRoot2    Extension = -2 // root component after the second extension marker
 )
+
+// IsValid reports whether e is a valid [Extension] value.
+func (e Extension) IsValid() bool { return e >= ExtensionRoot2 }
 
 // IsAddition reports whether e is an extension addition (standalone or part of
 // a group).
-func (e Extension) IsAddition() bool { return e != ExtensionRoot }
+func (e Extension) IsAddition() bool { return e == ExtensionAddition || e > 0 }
 
 // IsGroup reports whether e is part of an extension addition group.
 func (e Extension) IsGroup() bool { return e > 0 }
@@ -280,8 +291,6 @@ func (s *Schema) With(opts ...TypeOption) *Schema {
 	for _, opt := range opts {
 		o := options.NewTypeOptions(opt)
 		switch {
-		case o.Nullable:
-			panic("asn1: Nullable is not an ASN.1 type")
 		case o.Schema != nil:
 			panic("asn1: WithSchema cannot be used with Schema.With")
 		case o.Tag == 0:
@@ -303,8 +312,6 @@ func (c Component) With(opts ...TypeOption) Component {
 	for _, opt := range opts {
 		o := options.NewTypeOptions(opt)
 		switch {
-		case o.Nullable:
-			panic("asn1: Nullable is not an ASN.1 type")
 		case o.Schema != nil:
 			panic("asn1: WithSchema cannot be used with Component.With")
 		case o.Tag == 0:
@@ -399,6 +406,20 @@ func (s *Schema) components() iter.Seq[*Component] {
 	}
 }
 
+// validateTaggings reports whether taggings are valid when applied on top of a
+// type with outermost tag base (0 for an untagged CHOICE or open type).
+func validateTaggings(taggings []Tagging, base Tag) error {
+	for _, t := range taggings {
+		if t.Tag == TagReserved {
+			return errors.New("reserved tag [UNIVERSAL 0]")
+		}
+	}
+	if len(taggings) > 0 && !taggings[len(taggings)-1].Explicit && base == 0 {
+		return errors.New("IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, 31.2.9
+	}
+	return nil
+}
+
 // Validate reports whether s and all schemas reachable from it form a valid
 // ASN.1 type definition.
 func (s *Schema) Validate() error {
@@ -423,7 +444,11 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 			seen = make(map[*Schema]bool)
 			seen[s] = true
 		}
-		if err := c.Schema.validate(seen); err != nil {
+		err := c.Schema.validate(seen)
+		if err == nil {
+			err = validateTaggings(c.Taggings, c.Schema.Tag())
+		}
+		if err != nil {
 			if c == s.Elem {
 				return fmt.Errorf("element: %w", err)
 			}
@@ -439,7 +464,6 @@ func (s *Schema) validateLevel() error {
 	if s.ref != nil {
 		return errors.New("unresolved reference; resolve with SchemaFor")
 	}
-	isReserved := func(t Tagging) bool { return t.Tag == TagReserved }
 	isList := s.Builtin == BuiltinSequenceOf || s.Builtin == BuiltinSetOf
 	hasComponents := s.Builtin == BuiltinSequence || s.Builtin == BuiltinSet || s.Builtin == BuiltinChoice
 	canExtend := hasComponents || s.Builtin == BuiltinEnumerated
@@ -447,8 +471,6 @@ func (s *Schema) validateLevel() error {
 	switch {
 	case !s.Builtin.IsValid():
 		return fmt.Errorf("invalid built-in type %s", s.Builtin)
-	case slices.ContainsFunc(s.Taggings, isReserved):
-		return errors.New("reserved tag [UNIVERSAL 0]")
 	case s.Elem != nil && !isList:
 		return errors.New("schema has an element, but is not a SEQUENCE OF or SET OF")
 	case s.Elem == nil && isList:
@@ -465,8 +487,9 @@ func (s *Schema) validateLevel() error {
 		return errors.New("element has no schema")
 	case s.Elem != nil && (s.Elem.Optional || s.Elem.Default != nil || s.Elem.Extension != ExtensionRoot):
 		return errors.New("element cannot be optional, have a default, or be an extension addition")
-	case s.Elem != nil && slices.ContainsFunc(s.Elem.Taggings, isReserved):
-		return errors.New("reserved tag [UNIVERSAL 0]")
+	}
+	if err := validateTaggings(s.Taggings, s.Builtin.Tag()); err != nil {
+		return err
 	}
 	for _, nn := range s.NamedNumbers {
 		if nn.Extension && (s.Builtin != BuiltinEnumerated || !s.Extensible) {
@@ -474,20 +497,32 @@ func (s *Schema) validateLevel() error {
 		}
 	}
 	var prevGroup Extension
+	var prevSection int // 0: ExtensionRoot, 1: additions/groups, 2: ExtensionRoot2
 	var seenGroups map[Extension]bool
 	for _, c := range s.Components {
 		switch {
-		case slices.ContainsFunc(c.Taggings, isReserved):
-			return fmt.Errorf("component %s: reserved tag [UNIVERSAL 0]", c.Name)
 		case c.Schema == nil:
 			return fmt.Errorf("component %s has no schema", c.Name)
-		case c.Extension < ExtensionAddition:
+		case !c.Extension.IsValid():
 			return fmt.Errorf("component %s: invalid extension %d", c.Name, c.Extension)
-		case c.Extension.IsAddition() && !s.Extensible:
-			return fmt.Errorf("component %s: extension addition in non-extensible type", c.Name)
+		case c.Extension != ExtensionRoot && !s.Extensible:
+			return fmt.Errorf("component %s: extension in non-extensible type", c.Name)
+		case s.Builtin == BuiltinChoice && c.Extension == ExtensionRoot2:
+			return fmt.Errorf("alternative %s: CHOICE cannot have root components after extension marker", c.Name)
 		case s.Builtin == BuiltinChoice && (c.Optional || c.Default != nil):
 			return fmt.Errorf("alternative %s: CHOICE alternative cannot be optional or have a default", c.Name)
 		}
+		sec := 0
+		switch {
+		case c.Extension.IsAddition():
+			sec = 1
+		case c.Extension == ExtensionRoot2:
+			sec = 2
+		}
+		if sec < prevSection {
+			return fmt.Errorf("component %s: invalid extension section order", c.Name)
+		}
+		prevSection = sec
 		if c.Extension.IsGroup() && c.Extension != prevGroup {
 			if seenGroups[c.Extension] {
 				return fmt.Errorf("component %s: extension addition group %d is not contiguous", c.Name, c.Extension)

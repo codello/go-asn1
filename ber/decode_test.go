@@ -38,7 +38,7 @@ func TestUnmarshal_InvalidDecodePlain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			err := Unmarshal(data, tt.value)
-			if !errors.As(err, new(*InvalidDecodeError)) {
+			if !errors.As(err, new(*asn1.InvalidDecodeError)) {
 				t.Errorf("Unmarshal() error = %v, wantErr InvalidDecodeError", err)
 			}
 		})
@@ -59,7 +59,7 @@ func TestUnmarshal_InvalidDecodeNested(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			err := Unmarshal(data, tt.value)
-			if !errors.As(err, new(*InvalidDecodeError)) {
+			if !errors.As(err, new(*asn1.InvalidDecodeError)) {
 				t.Errorf("Unmarshal() error = %v, wantErr InvalidDecodeError", err)
 			}
 		})
@@ -233,10 +233,6 @@ func TestUnmarshal_Struct(t *testing.T) {
 			A int
 			B *struct{ C int } `asn1:"inline"`
 		}{A: 1, B: &struct{ C int }{C: 2}}, nil},
-		"Nullable": {[]byte{0x30, 0x05, 0x05, 0x00, 0x02, 0x01, 0x05}, struct {
-			A *string `asn1:"nullable"`
-			B int
-		}{nil, 5}, nil},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -274,6 +270,8 @@ type testUnmarshaler struct {
 	Tag asn1.Tag
 }
 
+func (*testUnmarshaler) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
+
 func (u *testUnmarshaler) UnmarshalBER(d *tlv.Decoder) error {
 	for i := range u.n {
 		h, r, err := d.ReadRawValue()
@@ -290,10 +288,12 @@ func (u *testUnmarshaler) UnmarshalBER(d *tlv.Decoder) error {
 	return nil
 }
 
-// testMatcher is a custom Unmarshaler that only matches BOOLEAN values.
-type testMatcher struct{ testUnmarshaler }
+// testBoolUnmarshaler is a custom Unmarshaler whose ASN.1 schema is BOOLEAN.
+type testBoolUnmarshaler struct{ testUnmarshaler }
 
-func (*testMatcher) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBoolean }
+func (*testBoolUnmarshaler) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{Builtin: asn1.BuiltinBoolean}
+}
 
 func TestUnmarshal_Unmarshaler(t *testing.T) {
 	t.Parallel()
@@ -340,10 +340,10 @@ func TestUnmarshal_Unmarshaler(t *testing.T) {
 	}
 }
 
-func TestUnmarshal_Matcher(t *testing.T) {
+func TestUnmarshal_SchemaUnmarshaler(t *testing.T) {
 	t.Parallel()
 	type target struct {
-		A *testMatcher `asn1:"optional"`
+		A *testBoolUnmarshaler `asn1:"optional"`
 		B int
 	}
 	t.Run("Absent", func(t *testing.T) {
@@ -358,7 +358,7 @@ func TestUnmarshal_Matcher(t *testing.T) {
 	})
 	t.Run("Present", func(t *testing.T) {
 		t.Parallel()
-		v := target{A: &testMatcher{testUnmarshaler{n: 1}}}
+		v := target{A: &testBoolUnmarshaler{testUnmarshaler{n: 1}}}
 		if err := Unmarshal([]byte{0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
 		}
@@ -405,19 +405,20 @@ func TestUnmarshal_Options(t *testing.T) {
 func TestUnmarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
+	open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
 	tests := map[string][]asn1.Option{
-		"NullableImplicit": {asn1.Nullable(), asn1.Implicit(ctx0)},
-		"ImplicitNullable": {asn1.Implicit(ctx0), asn1.Nullable()},
+		"ImplicitOnOpen": {asn1.WithSchema(open), asn1.Implicit(ctx0)},
+		"OpenOnImplicit": {asn1.Implicit(ctx0), asn1.WithSchema(open)},
 	}
 	for name, opts := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var i int
-			if err := Unmarshal([]byte{0xA0, 0x03, 0x02, 0x01, 0x15}, &i, opts...); err == nil {
+			var v any
+			if err := Unmarshal([]byte{0x80, 0x01, 0x15}, &v, opts...); err == nil {
 				t.Error("Unmarshal() error = nil, want error")
 			}
 			d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x00}))
-			if err := UnmarshalDecodeAll(d, new([]int), opts...); err == nil {
+			if err := UnmarshalDecodeAll(d, new([]any), opts...); err == nil {
 				t.Error("UnmarshalDecodeAll() error = nil, want error")
 			}
 		})
@@ -526,30 +527,32 @@ func TestUnmarshal_ExtraData(t *testing.T) {
 	}
 }
 
-// matchedStruct is decoded by the built-in struct decoder, but uses its own
-// tag for matching.
-type matchedStruct struct{ A int }
+// taggedStruct is decoded by the built-in struct decoder, with an [APPLICATION 1]
+// IMPLICIT schema tag.
+type taggedStruct struct{ A int }
 
-func (*matchedStruct) MatchBER(tag asn1.Tag) bool { return tag == asn1.ClassApplication|1 }
+func (taggedStruct) ASN1Schema() *asn1.Schema {
+	return asn1.ReflectSchema[taggedStruct](asn1.Implicit(asn1.ClassApplication | 1))
+}
 
-func TestUnmarshal_MatcherBuiltIn(t *testing.T) {
+func TestUnmarshal_SchemaBuiltIn(t *testing.T) {
 	t.Parallel()
 	type target struct {
-		M matchedStruct `asn1:"optional"`
+		M *taggedStruct `asn1:"optional"`
 		B int
 	}
 	t.Run("Absent", func(t *testing.T) {
 		t.Parallel()
 		var v target
-		// a SEQUENCE matches the intrinsic tag of a struct, but not the Matcher
+		// a SEQUENCE matches the intrinsic tag of a struct, but not the schema tag
 		if err := Unmarshal([]byte{0x30, 0x08, 0x30, 0x03, 0x02, 0x01, 0x07, 0x02, 0x01, 0x15}, &v); err == nil {
 			t.Fatalf("Unmarshal() error = nil, want error for the unmatched SEQUENCE")
 		}
 		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
 		}
-		if v.M.A != 0 || v.B != 0x15 {
-			t.Errorf("Unmarshal() = %+v, want M absent, B = 21", v)
+		if v.M != nil || v.B != 0x15 {
+			t.Errorf("Unmarshal() = %+v, want M = nil, B = 21", v)
 		}
 	})
 	t.Run("Present", func(t *testing.T) {
@@ -558,7 +561,7 @@ func TestUnmarshal_MatcherBuiltIn(t *testing.T) {
 		if err := Unmarshal([]byte{0x30, 0x08, 0x61, 0x03, 0x02, 0x01, 0x07, 0x02, 0x01, 0x15}, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
 		}
-		if v.M.A != 7 || v.B != 0x15 {
+		if v.M == nil || v.M.A != 7 || v.B != 0x15 {
 			t.Errorf("Unmarshal() = %+v, want M.A = 7, B = 21", v)
 		}
 	})
@@ -621,48 +624,13 @@ func TestUnmarshalDecode_FinishesValue(t *testing.T) {
 	})
 }
 
-// valueMatcher has MatchBER on the value receiver and UnmarshalBER on the
-// pointer receiver.
-type valueMatcher struct{ testUnmarshaler }
-
-func (valueMatcher) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBoolean }
-
-func TestUnmarshal_MatcherValueReceiver(t *testing.T) {
-	t.Parallel()
-	type target struct {
-		A valueMatcher `asn1:"optional"`
-		B int
-	}
-	t.Run("Absent", func(t *testing.T) {
-		t.Parallel()
-		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
-		if err := Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x15}, &v); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if v.A.Tag != 0 || v.B != 0x15 {
-			t.Errorf("Unmarshal() = %+v, want A absent, B = 21", v)
-		}
-	})
-	t.Run("Present", func(t *testing.T) {
-		t.Parallel()
-		v := target{A: valueMatcher{testUnmarshaler{n: 1}}}
-		if err := Unmarshal([]byte{0x30, 0x06, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x15}, &v); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if v.A.Tag != asn1.TagBoolean || v.B != 0x15 {
-			t.Errorf("Unmarshal() = %+v, want A with BOOLEAN, B = 21", v)
-		}
-	})
-}
-
-// bmpName is a string type that matches BMPString instead of UTF8String.
+// bmpName is a string type whose ASN.1 schema is BMPString.
 type bmpName string
 
-func (bmpName) MatchBER(tag asn1.Tag) bool { return tag == asn1.TagBMPString }
+func (bmpName) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinBMPString} }
 
-func TestUnmarshal_MatcherSelectsType(t *testing.T) {
+func TestUnmarshal_SchemaSelectsType(t *testing.T) {
 	t.Parallel()
-	// The tag of the data value selects the decoding: BMPString, not UTF8String.
 	var got bmpName
 	if err := Unmarshal([]byte{0x1E, 0x02, 0x00, 0x41}, &got); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -725,7 +693,7 @@ func TestUnmarshal_EmbeddedPointerUnexported(t *testing.T) {
 		B bool
 	}
 	data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
-	if err := Unmarshal(data, new(outer)); !errors.As(err, new(*InvalidDecodeError)) {
+	if err := Unmarshal(data, new(outer)); !errors.As(err, new(*asn1.InvalidDecodeError)) {
 		t.Errorf("Unmarshal() into nil pointer error = %v, want InvalidDecodeError", err)
 	}
 	v := outer{base: &base{}}

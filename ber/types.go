@@ -5,12 +5,9 @@
 package ber
 
 import (
-	"bytes"
 	"cmp"
-	"encoding"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"math/big"
@@ -19,261 +16,257 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 	"unsafe"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
-	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/internal/vlq"
 	"codello.dev/asn1/tlv"
 )
 
-// makeKnownTypeCodec returns the codec for the known type t of the asn1
-// package or this package, or nil if t is not a known type.
-func makeKnownTypeCodec(t reflect.Type) *codec {
-	switch t {
-	case reflect.TypeFor[asn1.BitString]():
-		return makeBitStringCodec()
-	case reflect.TypeFor[big.Int]():
-		return makeBigIntCodec()
-	case reflect.TypeFor[asn1.Null]():
-		return makeNullCodec()
-	case reflect.TypeFor[asn1.ObjectIdentifier]():
-		return makeOidCodec()
-	case reflect.TypeFor[big.Float]():
-		return makeBigFloatCodec()
-	case reflect.TypeFor[asn1.UTF8String]():
-		return makeStringCodec(asn1.TagUTF8String)
-	case reflect.TypeFor[asn1.RelativeOID]():
-		return makeRelativeOIDCodec()
-	case reflect.TypeFor[asn1.Time]():
-		return makeTimeCodec(asn1.TagTime)
-	case reflect.TypeFor[asn1.NumericString]():
-		return makeStringCodec(asn1.TagNumericString)
-	case reflect.TypeFor[asn1.PrintableString]():
-		return makeStringCodec(asn1.TagPrintableString)
-	case reflect.TypeFor[asn1.IA5String]():
-		return makeStringCodec(asn1.TagIA5String)
-	case reflect.TypeFor[asn1.VisibleString]():
-		return makeStringCodec(asn1.TagVisibleString)
-	case reflect.TypeFor[asn1.UTCTime]():
-		return makeTimeCodec(asn1.TagUTCTime)
-	case reflect.TypeFor[asn1.GeneralizedTime]():
-		return makeTimeCodec(asn1.TagGeneralizedTime)
-	case reflect.TypeFor[time.Time]():
-		return makeTimeCodec(0)
-	case reflect.TypeFor[asn1.UniversalString]():
-		return makeStringCodec(asn1.TagUniversalString)
-	case reflect.TypeFor[asn1.BMPString]():
-		return makeStringCodec(asn1.TagBMPString)
-	case reflect.TypeFor[asn1.Date]():
-		return makeTimeCodec(asn1.TagDate)
-	case reflect.TypeFor[asn1.TimeOfDay]():
-		return makeTimeCodec(asn1.TagTimeOfDay)
-	case reflect.TypeFor[asn1.DateTime]():
-		return makeTimeCodec(asn1.TagDateTime)
-	case reflect.TypeFor[asn1.Duration](), reflect.TypeFor[time.Duration]():
-		return makeDurationCodec()
-	case reflect.TypeFor[Flag]():
-		return makeFlagCodec()
-	case reflect.TypeFor[RawValue]():
-		return makeRawValueCodec()
+// planScalar plans the BER encoding of a scalar value dv using b and tag.
+func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, tag asn1.Tag) error {
+	val, err := b.Get(dv)
+	if err != nil {
+		return &EncodeError{dv, err}
+	}
+	switch b.Schema.Builtin {
+	case asn1.BuiltinBoolean:
+		planBool(p, val.Bool(), tag)
+	case asn1.BuiltinInteger, asn1.BuiltinEnumerated:
+		planInt(p, val, tag)
+	case asn1.BuiltinBitString:
+		planBitString(p, val.BitString(), tag)
+	case asn1.BuiltinOctetString:
+		planString(p, tag, val.Bytes())
+	case asn1.BuiltinNull:
+		p.addPrimitive(tag, nil)
+	case asn1.BuiltinOID:
+		return planOID(p, dv, val.OID(), tag)
+	case asn1.BuiltinReal:
+		planReal(p, val, tag)
+	case asn1.BuiltinRelativeOID:
+		planRelativeOID(p, val.RelativeOID(), tag)
+	case asn1.BuiltinUTF8String,
+		asn1.BuiltinNumericString,
+		asn1.BuiltinPrintableString,
+		asn1.BuiltinTeletexString,
+		asn1.BuiltinVideotexString,
+		asn1.BuiltinIA5String,
+		asn1.BuiltinGraphicString,
+		asn1.BuiltinVisibleString,
+		asn1.BuiltinGeneralString,
+		asn1.BuiltinUniversalString,
+		asn1.BuiltinBMPString:
+		planCharString(p, b.Schema.Builtin, val.Str(), tag)
+	case asn1.BuiltinTime,
+		asn1.BuiltinUTCTime,
+		asn1.BuiltinGeneralizedTime,
+		asn1.BuiltinDate,
+		asn1.BuiltinTimeOfDay,
+		asn1.BuiltinDateTime:
+		return planTime(p, dv, b.Schema.Builtin, val.Time(), tag)
+	case asn1.BuiltinDuration:
+		planDuration(p, val.Duration(), tag)
+	default:
+		return &asn1.UnsupportedTypeError{Type: b.Type}
 	}
 	return nil
 }
 
-// makeKindCodec returns the codec for values of type t, selected by the kind
-// of t, or nil if the kind is not supported.
-func makeKindCodec(t reflect.Type) *codec {
-	switch t.Kind() {
-	case reflect.Bool:
-		return makeBoolCodec()
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		// Predeclared integer types are INTEGER, other integer types ENUMERATED.
-		return makeIntCodec(t, t.PkgPath() != "")
-	case reflect.Float32, reflect.Float64:
-		return makeFloatCodec()
-	case reflect.String:
-		return makeStringCodec(0)
-	case reflect.Slice, reflect.Array:
-		if t.Kind() == reflect.Slice && t.PkgPath() == "codello.dev/asn1" && strings.HasPrefix(t.Name(), "SetOf[") {
-			return makeSetCodec(t)
-		}
-		if t.Elem().Kind() == reflect.Uint8 {
-			return makeBytesCodec()
-		}
-		return makeSequenceCodec(t)
-	case reflect.Struct:
-		return makeStructCodec(t)
-	case reflect.Func:
-		// func(yield func(T) bool), like iter.Seq
-		if t.NumIn() == 1 && t.NumOut() == 0 && !t.IsVariadic() {
-			y := t.In(0)
-			if y.Kind() == reflect.Func && y.NumIn() == 1 && y.NumOut() == 1 && !y.IsVariadic() &&
-				y.Out(0).Kind() == reflect.Bool {
-				return makeSeqCodec(y.In(0))
-			}
-		}
+// decodeScalar decodes the next scalar BER data value from d into dv using b.
+func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+	var val binding.Value
+	var err error
+	switch b.Schema.Builtin {
+	case asn1.BuiltinBoolean:
+		val, err = decodeBool(d)
+	case asn1.BuiltinInteger, asn1.BuiltinEnumerated:
+		val, err = decodeInt(d, b)
+	case asn1.BuiltinBitString:
+		val, err = decodeBitString(d)
+	case asn1.BuiltinOctetString:
+		val, err = decodeOctetString(d)
+	case asn1.BuiltinNull:
+		val, err = decodeNull(d)
+	case asn1.BuiltinOID:
+		val, err = decodeOID(d)
+	case asn1.BuiltinReal:
+		val, err = decodeReal(d, b)
+	case asn1.BuiltinRelativeOID:
+		val, err = decodeRelativeOIDValue(d)
+	case asn1.BuiltinUTF8String,
+		asn1.BuiltinNumericString,
+		asn1.BuiltinPrintableString,
+		asn1.BuiltinTeletexString,
+		asn1.BuiltinVideotexString,
+		asn1.BuiltinIA5String,
+		asn1.BuiltinGraphicString,
+		asn1.BuiltinVisibleString,
+		asn1.BuiltinGeneralString,
+		asn1.BuiltinUniversalString,
+		asn1.BuiltinBMPString:
+		val, err = decodeCharString(d, b.Schema.Builtin)
+	case asn1.BuiltinTime,
+		asn1.BuiltinUTCTime,
+		asn1.BuiltinGeneralizedTime,
+		asn1.BuiltinDate,
+		asn1.BuiltinTimeOfDay,
+		asn1.BuiltinDateTime:
+		val, err = decodeTime(d, b.Schema.Builtin)
+	case asn1.BuiltinDuration:
+		val, err = decodeDuration(d)
+	default:
+		return &asn1.InvalidDecodeError{Value: dv}
+	}
+	if err != nil {
+		return err
+	}
+	if err = b.Set(dv, val); err != nil {
+		return &StructuralError{Type: b.Type, Err: err}
 	}
 	return nil
 }
 
 //region [UNIVERSAL 1] BOOLEAN
 
-// makeBoolCodec returns the codec for the ASN.1 BOOLEAN type. The value false
-// is encoded as 0x00. Any other single byte value corresponds to true (may be
-// restricted by options).
-func makeBoolCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			c := byte(0x00)
-			if v.Bool() {
-				c = cmp.Or(options.TrueByte(p.opts), 0xFF)
-			}
-			b := append(p.reserveBuffer(1), c)
-			p.addPrimitive(cmp.Or(tag, asn1.TagBoolean), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			if r.Len() != 1 {
-				return &SyntaxError{Tag: tag, Err: errors.New("invalid boolean")}
-			}
-			bt, err := r.ReadByte()
-			if err != nil {
-				return err
-			}
-			if tb := options.TrueByte(d.Options()); tb != 0 && bt != 0 && bt != tb {
-				return &SyntaxError{Tag: tag, Err: errors.New("invalid boolean")}
-			}
-			v.SetBool(bt != 0)
-			return nil
-		},
-		match: matchTag(asn1.TagBoolean),
+// planBool plans the BER encoding of a BOOLEAN value.
+func planBool(p *encodePlan, v bool, tag asn1.Tag) {
+	c := byte(0x00)
+	if v {
+		c = cmp.Or(options.TrueByte(p.opts), 0xFF)
 	}
+	b := append(p.reserveBuffer(1), c)
+	p.addPrimitive(tag, p.keepBuffer(b))
+}
+
+// decodeBool decodes an ASN.1 BOOLEAN data value from d.
+func decodeBool(d *tlv.Decoder) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	}
+	if r.Len() != 1 {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid boolean")}
+	}
+	bt, err := r.ReadByte()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	if tb := options.TrueByte(d.Options()); tb != 0 && bt != 0 && bt != tb {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid boolean")}
+	}
+	return binding.BoolValue(bt != 0), nil
 }
 
 //endregion
 
 //region [UNIVERSAL 2] INTEGER and [UNIVERSAL 10] ENUMERATED
 
-// makeIntCodec returns the codec for the integer type t. If enum is true, the
-// values are encoded as ENUMERATED, otherwise as INTEGER. All values are
-// encoded as signed integers but encoding and decoding of unsigned Go integers
-// is supported.
-//
-// In absence of struct tags, standard Go integer types are encoded and decoded
-// as ASN.1 INTEGER and any other types with an underlying integer type is
-// encoded and decoded as ENUMERATED.
-//
-// For large integer values see makeBigIntCodec.
-func makeIntCodec(t reflect.Type, enum bool) *codec {
-	intrinsic := asn1.TagInteger
-	if enum {
-		intrinsic = asn1.TagEnumerated
+// planInt plans the BER encoding of an INTEGER or ENUMERATED value.
+func planInt(p *encodePlan, val binding.Value, tag asn1.Tag) {
+	var b []byte
+	switch val.Kind() {
+	case binding.KindInt64:
+		b = appendInt(p.reserveBuffer(9), val.Int64())
+	case binding.KindUint64:
+		b = appendUint(p.reserveBuffer(9), val.Uint64())
+	case binding.KindBigInt:
+		n := val.BigInt()
+		b = appendBigInt(p.reserveBuffer(n.BitLen()/8+1), n)
 	}
-	signed := t.Kind() >= reflect.Int && t.Kind() <= reflect.Int64
-	size := int(t.Size())
-	validate := t.Implements(validatorType)
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			if validate && !v.Interface().(validator).IsValid() {
-				return &EncodeError{v, errors.New("invalid value for type " + t.String())}
-			}
-			var b []byte
-			if signed {
-				b = appendInt(p.reserveBuffer(9), v.Int())
-			} else {
-				b = appendUint(p.reserveBuffer(9), v.Uint())
-			}
-			p.addPrimitive(cmp.Or(tag, intrinsic), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			if r.Len() == 0 {
-				return &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
-			}
-
-			b, err := r.ReadByte()
-			if err != nil {
-				return err
-			}
-			neg := b&0x80 != 0
-			val := uint64(b)
-			if neg && !signed {
-				return &StructuralError{Tag: tag, Type: t, Err: errors.New("integer is signed")}
-			}
-			if b == 0 && !signed && r.Len() > 0 {
-				// In two's complement, a leading 0x00 byte makes the value
-				// positive. It does not count toward the size of an unsigned
-				// type.
-				if b, err = r.ReadByte(); err != nil {
-					return err
-				}
-				if b&0x80 == 0 {
-					return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
-				}
-				val = uint64(b)
-			}
-			read := 1
-			for r.Len() > 0 && read < size {
-				b, err = r.ReadByte()
-				if err != nil {
-					return err
-				}
-				read++
-				val <<= 8
-				val |= uint64(b)
-
-				if read == 2 && signed && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
-					return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
-				}
-			}
-			if r.Len() > 0 {
-				return &StructuralError{Tag: tag, Type: t, Err: errors.New("integer too large")}
-			}
-
-			if signed {
-				i := int64(val)
-				// Shift up and down in order to sign extend the result.
-				i <<= 64 - read*8
-				i >>= 64 - read*8
-				v.SetInt(i)
-			} else {
-				v.SetUint(val)
-			}
-			if validate && !v.Interface().(validator).IsValid() {
-				return &StructuralError{Tag: tag, Type: t, Err: errors.New("invalid value")}
-			}
-			return nil
-		},
-		match: matchTag(intrinsic),
-	}
+	p.addPrimitive(tag, p.keepBuffer(b))
 }
 
-type validator interface{ IsValid() bool }
+// decodeInt decodes an ASN.1 INTEGER or ENUMERATED data value from d according
+// to b.ValueKind.
+func decodeInt(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	}
+	if r.Len() == 0 {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
+	}
+	if b.ValueKind == binding.KindBigInt && r.Len() > 8 {
+		bs, err := r.AppendTo(nil)
+		if err != nil {
+			return binding.Value{}, err
+		}
+		if len(bs) > 1 && ((bs[0] == 0x00 && bs[1]&0x80 == 0x00) || (bs[0] == 0xFF && bs[1]&0x80 == 0x80)) {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
+		}
+		i := new(big.Int)
+		if bs[0]&0x80 == 0x80 {
+			for j := range bs {
+				bs[j] = ^bs[j]
+			}
+			i.SetBytes(bs)
+			i.Add(i, bigOne)
+			i.Neg(i)
+		} else {
+			i.SetBytes(bs)
+		}
+		return binding.BigIntValue(i), nil
+	}
 
-var validatorType = reflect.TypeFor[validator]()
+	signed := b.ValueKind != binding.KindUint64
+	bt, err := r.ReadByte()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	neg := bt&0x80 != 0
+	val := uint64(bt)
+	if neg && !signed {
+		return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("integer is signed")}
+	}
+	if bt == 0 && !signed && r.Len() > 0 {
+		// In two's complement, a leading 0x00 byte makes the value positive.
+		// It does not count toward the 8-byte size of uint64.
+		if bt, err = r.ReadByte(); err != nil {
+			return binding.Value{}, err
+		}
+		if bt&0x80 == 0 {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
+		}
+		val = uint64(bt)
+	}
+	read := 1
+	for r.Len() > 0 && read < 8 {
+		bt, err = r.ReadByte()
+		if err != nil {
+			return binding.Value{}, err
+		}
+		read++
+		val <<= 8
+		val |= uint64(bt)
+		if read == 2 && signed && (val&0xff80 == 0 || val&0xff80 == 0xff80) {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
+		}
+	}
+	if r.Len() > 0 {
+		return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("integer too large")}
+	}
+	if signed {
+		i := int64(val)
+		i <<= 64 - read*8
+		i >>= 64 - read*8
+		return binding.Int64Value(i), nil
+	}
+	return binding.Uint64Value(val), nil
+}
 
 // appendInt appends the minimal two's complement encoding of n to dst.
 func appendInt(dst []byte, n int64) []byte {
@@ -296,52 +289,6 @@ func appendUint(dst []byte, u uint64) []byte {
 }
 
 var bigOne = big.NewInt(1)
-
-// makeBigIntCodec returns the codec for [math/big.Int] values as INTEGER.
-func makeBigIntCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			n := pointerTo[big.Int](v)
-			b := appendBigInt(p.reserveBuffer(n.BitLen()/8+1), n)
-			p.addPrimitive(cmp.Or(tag, asn1.TagInteger), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			if r.Len() == 0 {
-				return &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
-			}
-			bs, err := r.AppendTo(nil)
-			if err != nil {
-				return err
-			}
-			if len(bs) > 1 && ((bs[0] == 0x00 && bs[1]&0x80 == 0x00) || (bs[0] == 0xFF && bs[1]&0x80 == 0x80)) {
-				return &SyntaxError{Tag: tag, Err: errors.New("integer not minimally-encoded")}
-			}
-			i := pointerTo[big.Int](v)
-			if bs[0]&0x80 == 0x80 {
-				// negative integer, calculate 2s complement
-				for i := range bs {
-					bs[i] = ^bs[i]
-				}
-				i.SetBytes(bs)
-				i.Add(i, bigOne)
-				i.Neg(i)
-			} else {
-				i.SetBytes(bs)
-			}
-			return nil
-		},
-		match: matchTag(asn1.TagInteger),
-	}
-}
 
 // appendBigInt appends the minimal two's complement encoding of n to dst.
 func appendBigInt(dst []byte, n *big.Int) []byte {
@@ -383,174 +330,97 @@ func appendBigIntBytes(dst []byte, n *big.Int) []byte {
 
 //region [UNIVERSAL 3] BIT STRING
 
-// makeBitStringCodec returns the codec for the ASN.1 BIT STRING type.
-func makeBitStringCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			s := valueOf[asn1.BitString](v)
-			if !s.IsValid() {
-				return &EncodeError{v, errors.New("BitString is not valid")}
-			}
-			padding := byte((8 - s.BitLength%8) % 8)
-			data := s.Bytes[:(s.BitLength+7)/8]
-			tag = cmp.Or(tag, asn1.TagBitString)
-			segmentSize := options.SegmentSize(p.opts)
-			segmented := segmentSize > 0 && 1+len(data) > segmentSize
-			if segmented {
-				p.beginConstructed(tag)
-				tag = asn1.TagBitString // segments are always BIT STRING, even for IMPLICIT
-			} else {
-				// The primitive form is a single segment.
-				segmentSize = 1 + len(data)
-			}
-			// Run the loop at least once to also write an empty BIT STRING
-			for l := 1; l > 0; l = len(data) {
-				n, pad := segmentSize-1, byte(0)
-				if len(data) <= n {
-					n, pad = len(data), padding
-				}
-				seg := append(append(p.reserveBuffer(1+n), pad), data[:n]...)
-				data = data[n:]
-				if pad != 0 {
-					// zero out any padding bits
-					seg[len(seg)-1] &^= 1<<padding - 1
-				}
-				p.addPrimitive(tag, p.keepBuffer(seg))
-			}
-			if segmented {
-				p.endConstructed()
-			}
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			sr, err := NewStringReader(d)
-			if err != nil {
-				return err
-			}
-			sr.Tag = asn1.TagBitString
-			h := sr.Header()
-			tag := h.Tag
-			var buf []byte
-			padding := byte(0)
-			for seg, err := range sr.Segments() {
-				if err != nil {
-					return err
-				}
-				if padding != 0 {
-					return &SyntaxError{Tag: tag, Err: errors.New("non-zero padding in constructed BIT STRING")}
-				}
-				if seg.Len() == 0 {
-					return &SyntaxError{Tag: tag, Err: errors.New("zero length BIT STRING")}
-				}
-				if padding, err = seg.ReadByte(); err != nil {
-					return err
-				}
-				if padding > 7 || seg.Len() == 0 && padding > 0 {
-					return &SyntaxError{Tag: tag, Err: errors.New("invalid padding bits in BIT STRING")}
-				}
-				if buf, err = seg.AppendTo(buf); err != nil {
-					return err
-				}
-			}
-			bs := asn1.BitString{
-				BitLength: len(buf)*8 - int(padding),
-				Bytes:     buf,
-			}
-			if mask := byte(1<<padding - 1); len(buf) > 0 && buf[len(buf)-1]&mask != 0 {
-				if options.Test(d.Options(), options.FlagBERZeroUnusedBits) {
-					return &SyntaxError{Tag: tag, Err: errors.New("non-zero unused bits in BIT STRING")}
-				}
-				// zero out padding bits
-				buf[len(buf)-1] &^= mask
-			}
-			*pointerTo[asn1.BitString](v) = bs
-			return nil
-		},
-		match: matchTag(asn1.TagBitString),
+// planBitString plans the BER encoding of a BIT STRING value.
+func planBitString(p *encodePlan, s asn1.BitString, tag asn1.Tag) {
+	padding := byte((8 - s.BitLength%8) % 8)
+	data := s.Bytes[:(s.BitLength+7)/8]
+	segmentSize := options.SegmentSize(p.opts)
+	segmented := segmentSize > 0 && 1+len(data) > segmentSize
+	if segmented {
+		p.beginConstructed(tag)
+		tag = asn1.TagBitString // segments are always BIT STRING, even for IMPLICIT
+	} else {
+		// The primitive form is a single segment.
+		segmentSize = 1 + len(data)
 	}
+	// Run the loop at least once to also write an empty BIT STRING.
+	for l := 1; l > 0; l = len(data) {
+		n, pad := segmentSize-1, byte(0)
+		if len(data) <= n {
+			n, pad = len(data), padding
+		}
+		seg := append(append(p.reserveBuffer(1+n), pad), data[:n]...)
+		data = data[n:]
+		if pad != 0 {
+			// zero out any padding bits
+			seg[len(seg)-1] &^= 1<<padding - 1
+		}
+		p.addPrimitive(tag, p.keepBuffer(seg))
+	}
+	if segmented {
+		p.endConstructed()
+	}
+}
+
+// decodeBitString decodes an ASN.1 BIT STRING data value from d.
+func decodeBitString(d *tlv.Decoder) (binding.Value, error) {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return binding.Value{}, err
+	}
+	sr.Tag = asn1.TagBitString
+	tag := sr.Header().Tag
+	var buf []byte
+	padding := byte(0)
+	for seg, err := range sr.Segments() {
+		if err != nil {
+			return binding.Value{}, err
+		}
+		if padding != 0 {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("non-zero padding in constructed BIT STRING")}
+		}
+		if seg.Len() == 0 {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("zero length BIT STRING")}
+		}
+		if padding, err = seg.ReadByte(); err != nil {
+			return binding.Value{}, err
+		}
+		if padding > 7 || seg.Len() == 0 && padding > 0 {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid padding bits in BIT STRING")}
+		}
+		if buf, err = seg.AppendTo(buf); err != nil {
+			return binding.Value{}, err
+		}
+	}
+	bs := asn1.BitString{
+		BitLength: len(buf)*8 - int(padding),
+		Bytes:     buf,
+	}
+	if mask := byte(1<<padding - 1); len(buf) > 0 && buf[len(buf)-1]&mask != 0 {
+		if options.Test(d.Options(), options.FlagBERZeroUnusedBits) {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("non-zero unused bits in BIT STRING")}
+		}
+		// zero out padding bits
+		buf[len(buf)-1] &^= mask
+	}
+	return binding.BitStringValue(bs), nil
 }
 
 //endregion
 
 //region [UNIVERSAL 4] OCTET STRING
 
-// makeBinaryCodec returns c with the functions replaced that
-// [encoding.BinaryMarshaler] and [encoding.BinaryUnmarshaler] provide for t
-// and *t. The binary form is the contents of an OCTET STRING. c can be nil.
-func makeBinaryCodec(t reflect.Type, c *codec) *codec {
-	if c == nil {
-		c = new(codec)
+// decodeOctetString decodes an ASN.1 OCTET STRING data value from d.
+func decodeOctetString(d *tlv.Decoder) (binding.Value, error) {
+	s, err := NewStringReader(d)
+	if err != nil {
+		return binding.Value{}, err
 	}
-	if needAddr, ok := implements(t, binaryMarshalerType); ok {
-		c.marshal = func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			b, err := receiver(v, needAddr).(encoding.BinaryMarshaler).MarshalBinary()
-			if err != nil {
-				return &EncodeError{v, fmt.Errorf("marshal binary: %w", err)}
-			}
-			planString(p, cmp.Or(tag, asn1.TagOctetString), b)
-			return nil
-		}
+	bs, err := s.AppendTo(nil)
+	if err != nil {
+		return binding.Value{}, err
 	}
-	if needAddr, ok := implements(t, binaryUnmarshalerType); ok {
-		c.unmarshal = func(d *tlv.Decoder, v reflect.Value) error {
-			sr, err := NewStringReader(d)
-			if err != nil {
-				return err
-			}
-			buf, err := sr.AppendTo(nil)
-			if err != nil {
-				return err
-			}
-			return receiver(v, needAddr).(encoding.BinaryUnmarshaler).UnmarshalBinary(buf)
-		}
-		c.match = matchTag(asn1.TagOctetString)
-	}
-	return c
-}
-
-// makeBytesCodec returns the codec for byte slices and byte arrays as OCTET STRING.
-func makeBytesCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			tag = cmp.Or(tag, asn1.TagOctetString)
-			if v.Kind() == reflect.Slice || v.CanAddr() {
-				planString(p, tag, v.Bytes())
-				return nil
-			}
-			// unaddressable array
-			b := p.reserveBuffer(v.Len())
-			for i := range v.Len() {
-				b = append(b, byte(v.Index(i).Uint()))
-			}
-			planString(p, tag, p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			s, err := NewStringReader(d)
-			if err != nil {
-				return err
-			}
-			tag := s.Header().Tag
-			bs, err := s.AppendTo(nil)
-			if err != nil {
-				return err
-			}
-			switch {
-			case v.Kind() == reflect.Slice && v.IsNil():
-				v.SetBytes(bs)
-			case v.Kind() == reflect.Slice:
-				v.SetBytes(append(v.Bytes()[:0], bs...))
-			case len(bs) > v.Len():
-				return &StructuralError{Tag: tag, Type: v.Type(), Err: errors.New("too many bytes")}
-			case len(bs) < v.Len():
-				return &StructuralError{Tag: tag, Type: v.Type(), Err: errors.New("not enough bytes")}
-			default:
-				copy(v.Bytes(), bs)
-			}
-			return nil
-		},
-		match: matchTag(asn1.TagOctetString),
-	}
+	return binding.BytesValue(bs), nil
 }
 
 // planString adds a string data value with the contents data to p. With
@@ -575,155 +445,169 @@ func planString(p *encodePlan, tag asn1.Tag, data []byte) {
 
 //region [UNIVERSAL 5] NULL
 
-// makeNullCodec returns the codec for the ASN.1 NULL type.
-func makeNullCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, _ reflect.Value, tag asn1.Tag) error {
-			p.addPrimitive(cmp.Or(tag, asn1.TagNull), nil)
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			if h.Constructed || r.Len() > 0 {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New("invalid NULL value")}
-			}
-			v.SetZero()
-			return nil
-		},
-		match: matchTag(asn1.TagNull),
+// decodeNull decodes an ASN.1 NULL data value from d.
+func decodeNull(d *tlv.Decoder) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
 	}
+	if h.Constructed || r.Len() > 0 {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid NULL value")}
+	}
+	return binding.NullValue(), nil
 }
 
 //endregion
 
 //region [UNIVERSAL 6] OBJECT IDENTIFIER
 
-// makeOidCodec returns the codec for the ASN.1 OBJECT IDENTIFIER type.
-func makeOidCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			oid := valueOf[asn1.ObjectIdentifier](v)
-			if !oid.IsValid() {
-				return &EncodeError{v, errors.New("invalid asn1.ObjectIdentifier")}
-			}
-			// The first two arcs are encoded as one number (X.690, 8.19.4).
-			if oid[1] > math.MaxUint-80 {
-				return &EncodeError{v, errors.New("second arc too large")}
-			}
-			b := vlq.Append(p.reserveBuffer(vlq.Size(oid[0]*40+oid[1])+vlqSize(oid[2:])), oid[0]*40+oid[1])
-			for _, n := range oid[2:] {
-				b = vlq.Append(b, n)
-			}
-			p.addPrimitive(cmp.Or(tag, asn1.TagOID), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			if r.Len() == 0 {
-				return &SyntaxError{Tag: tag, Err: errors.New("zero length OBJECT IDENTIFIER")}
-			}
-
-			// The first varint is 40*value1 + value2:
-			// According to this packing, value1 can take the values 0, 1 and 2 only.
-			// When value1 = 0 or value1 = 1, then value2 is <= 39. When value1 = 2,
-			// then there are no restrictions on value2.
-			n, err := decodeSubidentifier(r)
-			if err != nil {
-				return err
-			}
-
-			// In the worst case, we get two values from the first byte (which is
-			// encoded differently) and then every varint is a single byte long.
-			s := make(asn1.ObjectIdentifier, 2, min(16, r.Len()+2))
-			if n < 80 {
-				s[0] = n / 40
-				s[1] = n % 40
-			} else {
-				s[0] = 2
-				s[1] = n - 80
-			}
-			s, err = decodeRelativeOID(r, s)
-			*pointerTo[asn1.ObjectIdentifier](v) = s
-			return err
-		},
-		match: matchTag(asn1.TagOID),
+// planOID plans the BER encoding of an OBJECT IDENTIFIER value.
+func planOID(p *encodePlan, dv reflect.Value, oid asn1.ObjectIdentifier, tag asn1.Tag) error {
+	// The first two arcs are encoded as one number (X.690, 8.19.4).
+	if oid[1] > math.MaxUint-80 {
+		return &EncodeError{dv, errors.New("second arc too large")}
 	}
+	b := vlq.Append(p.reserveBuffer(vlq.Size(oid[0]*40+oid[1])+vlqSize(oid[2:])), oid[0]*40+oid[1])
+	for _, n := range oid[2:] {
+		b = vlq.Append(b, n)
+	}
+	p.addPrimitive(tag, p.keepBuffer(b))
+	return nil
+}
+
+// decodeOID decodes an ASN.1 OBJECT IDENTIFIER data value from d.
+func decodeOID(d *tlv.Decoder) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	}
+	if r.Len() == 0 {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("zero length OBJECT IDENTIFIER")}
+	}
+	// The first varint is 40*value1 + value2:
+	// When value1 = 0 or value1 = 1, value2 is <= 39. When value1 = 2, there
+	// are no restrictions on value2.
+	n, err := decodeSubidentifier(r)
+	if err != nil {
+		return binding.Value{}, err
+	}
+	s := make(asn1.ObjectIdentifier, 2, min(16, r.Len()+2))
+	if n < 80 {
+		s[0] = n / 40
+		s[1] = n % 40
+	} else {
+		s[0] = 2
+		s[1] = n - 80
+	}
+	s, err = decodeRelativeOID(r, s)
+	if err != nil {
+		return binding.Value{}, err
+	}
+	return binding.OIDValue(s), nil
 }
 
 //endregion
 
 //region [UNIVERSAL 9] REAL
 
-// makeFloatCodec returns the codec for float32 and float64 values as REAL.
-func makeFloatCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			b := appendReal(p.reserveBuffer(10), v.Float())
-			p.addPrimitive(cmp.Or(tag, asn1.TagReal), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
-			var b byte
-			var ret float64
-			if r.Len() == 0 {
-				ret = 0
-				goto done
-			}
-			if b, err = r.ReadByte(); err != nil {
-				return err
-			}
-			switch {
-			case b&0xC0 == 0x40: // b == 0b01xxxxxx, this indicates a special value
-				switch b {
-				case 0b01000000:
-					ret = math.Inf(1)
-				case 0b01000001:
-					ret = math.Inf(-1)
-				case 0b01000010:
-					ret = math.NaN()
-				case 0b01000011:
-					// negative 0
-					ret = math.Copysign(0, -1)
-				default:
-					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
-				}
-				goto done
-			case b&0x80 == 0x80:
-				ret, err = parseBinaryReal(tag, v.Type(), b, r, normalized)
-			default:
-				ret, err = parseDecimalReal(tag, v.Type(), b, r, normalized)
-			}
-			if err == io.EOF {
-				// the data value ends within the encoding of the REAL value
-				return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
-			} else if err != nil {
-				return err
-			}
-		done:
-			v.SetFloat(ret)
-			return nil
-		},
-		match: matchTag(asn1.TagReal),
+// planReal plans the BER encoding of a REAL value.
+func planReal(p *encodePlan, val binding.Value, tag asn1.Tag) {
+	var b []byte
+	switch val.Kind() {
+	case binding.KindFloat64:
+		b = appendReal(p.reserveBuffer(10), val.Float64())
+	case binding.KindBigFloat:
+		x := val.BigFloat()
+		// first octet, exponent length, up to 8 exponent octets, mantissa
+		b = appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
 	}
+	p.addPrimitive(tag, p.keepBuffer(b))
+}
+
+// decodeReal decodes an ASN.1 REAL data value from d according to b.ValueKind.
+func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	tag := h.Tag
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
+	}
+	normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
+	if b.ValueKind == binding.KindBigFloat {
+		if r.Len() == 0 {
+			return binding.BigFloatValue(new(big.Float)), nil
+		}
+		bt, err := r.ReadByte()
+		if err != nil {
+			return binding.Value{}, err
+		}
+		var ret *big.Float
+		switch {
+		case bt&0xC0 == 0x40: // 0b01xxxxxx: special value
+			switch bt {
+			case 0b01000000:
+				ret = big.NewFloat(math.Inf(1))
+			case 0b01000001:
+				ret = big.NewFloat(math.Inf(-1))
+			case 0b01000010:
+				return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("big.Float cannot represent NaN")}
+			case 0b01000011:
+				ret = big.NewFloat(math.Copysign(0, -1))
+			default:
+				return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
+			}
+		case bt&0x80 == 0x80:
+			ret, err = parseBinaryBigReal(tag, b.Type, bt, r, normalized)
+		default:
+			ret, err = parseDecimalBigReal(tag, b.Type, bt, r, normalized)
+		}
+		if err == io.EOF {
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+		} else if err != nil {
+			return binding.Value{}, err
+		}
+		return binding.BigFloatValue(ret), nil
+	}
+
+	if r.Len() == 0 {
+		return binding.Float64Value(0), nil
+	}
+	bt, err := r.ReadByte()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	var ret float64
+	switch {
+	case bt&0xC0 == 0x40: // 0b01xxxxxx: special value
+		switch bt {
+		case 0b01000000:
+			ret = math.Inf(1)
+		case 0b01000001:
+			ret = math.Inf(-1)
+		case 0b01000010:
+			ret = math.NaN()
+		case 0b01000011:
+			ret = math.Copysign(0, -1)
+		default:
+			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
+		}
+	case bt&0x80 == 0x80:
+		ret, err = parseBinaryReal(tag, b.Type, bt, r, normalized)
+	default:
+		ret, err = parseDecimalReal(tag, b.Type, bt, r, normalized)
+	}
+	if err == io.EOF {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+	} else if err != nil {
+		return binding.Value{}, err
+	}
+	return binding.Float64Value(ret), nil
 }
 
 // appendReal appends the contents of the REAL encoding of f to dst.
@@ -1047,68 +931,6 @@ func isNormalizedDecimalReal(s string, nr byte) bool {
 	return true
 }
 
-// makeBigFloatCodec returns the codec for [math/big.Float] values as REAL.
-func makeBigFloatCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			x := pointerTo[big.Float](v)
-			// first octet, exponent length, up to 8 exponent octets, mantissa
-			b := appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
-			p.addPrimitive(cmp.Or(tag, asn1.TagReal), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			tag := h.Tag
-			if h.Constructed {
-				return &SyntaxError{Tag: tag, Err: errConstructed}
-			}
-			var b byte
-			normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
-			var ret *big.Float
-			if r.Len() == 0 {
-				*pointerTo[big.Float](v) = big.Float{}
-				return nil
-			}
-			if b, err = r.ReadByte(); err != nil {
-				return err
-			}
-			switch {
-			case b&0xC0 == 0x40: // b == 0b01xxxxxx, this indicates a special value
-				switch b {
-				case 0b01000000:
-					ret = big.NewFloat(math.Inf(1))
-				case 0b01000001:
-					ret = big.NewFloat(math.Inf(-1))
-				case 0b01000010:
-					return &StructuralError{Tag: tag, Type: v.Type(), Err: errors.New("big.Float cannot represent NaN")}
-				case 0b01000011:
-					// negative 0
-					ret = big.NewFloat(math.Copysign(0, -1))
-				default:
-					return &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
-				}
-			case b&0x80 == 0x80:
-				ret, err = parseBinaryBigReal(tag, v.Type(), b, r, normalized)
-			default:
-				ret, err = parseDecimalBigReal(tag, v.Type(), b, r, normalized)
-			}
-			if err == io.EOF {
-				// the data value ends within the encoding of the REAL value
-				return &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
-			} else if err != nil {
-				return err
-			}
-			pointerTo[big.Float](v).Copy(ret)
-			return nil
-		},
-		match: matchTag(asn1.TagReal),
-	}
-}
-
 // appendBigReal appends the contents of the REAL encoding of x to dst.
 func appendBigReal(dst []byte, x *big.Float) []byte {
 	switch {
@@ -1220,71 +1042,41 @@ func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReade
 
 //region [UNIVERSAL 12] UTF8String, [UNIVERSAL 18] NumericString, [UNIVERSAL 19] PrintableString, [UNIVERSAL 22] IA5String, [UNIVERSAL 26] VisibleString, [UNIVERSAL 28] UniversalString, [UNIVERSAL 30] BMPString
 
-// makeStringCodec returns the codec for Go strings as ASN.1 character string
-// types. st is the UNIVERSAL tag of the character string type. If st is zero,
-// the tag of the data value selects the type. Without a tag of a character
-// string type, the string is encoded as UTF8String.
-func makeStringCodec(st asn1.Tag) *codec {
-	if st != 0 && stringType(st) != st {
-		panic("ber: " + st.String() + " is not a character string type")
+// planCharString plans the BER encoding of a character string value for builtin.
+func planCharString(p *encodePlan, builtin asn1.Builtin, s string, tag asn1.Tag) {
+	switch builtin {
+	case asn1.BuiltinUniversalString:
+		b := p.reserveBuffer(4 * utf8.RuneCountInString(s))
+		for _, r := range s {
+			b = append(b, byte(r>>24), byte(r>>16), byte(r>>8), byte(r))
+		}
+		planString(p, tag, p.keepBuffer(b))
+		return
+	case asn1.BuiltinBMPString:
+		b := p.reserveBuffer(2 * utf8.RuneCountInString(s))
+		for _, r := range s {
+			b = append(b, byte(r>>8), byte(r))
+		}
+		planString(p, tag, p.keepBuffer(b))
+		return
 	}
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			typ := stringType(cmp.Or(st, tag))
-			s := v.String()
-			if !validString(typ, s) {
-				return &EncodeError{v, errors.New(v.Type().String() + " contains invalid characters")}
-			}
-			tag = cmp.Or(tag, typ)
-			switch typ {
-			case asn1.TagUniversalString:
-				b := p.reserveBuffer(4 * utf8.RuneCountInString(s))
-				for _, r := range s {
-					b = append(b, byte(r>>24), byte(r>>16), byte(r>>8), byte(r))
-				}
-				planString(p, tag, p.keepBuffer(b))
-				return nil
-			case asn1.TagBMPString:
-				b := p.reserveBuffer(2 * utf8.RuneCountInString(s))
-				for _, r := range s {
-					b = append(b, byte(r>>8), byte(r))
-				}
-				planString(p, tag, p.keepBuffer(b))
-				return nil
-			}
-			planString(p, tag, unsafe.Slice(unsafe.StringData(s), len(s))) //nolint:gosec // The encoder only reads the bytes, so they can share the memory of s.
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			s, err := decodeString(d, st)
-			if err != nil {
-				return err
-			}
-			v.SetString(s)
-			return nil
-		},
-		match: matchTag(cmp.Or(st, asn1.TagUTF8String)),
-	}
+	planString(p, tag, unsafe.Slice(unsafe.StringData(s), len(s))) //nolint:gosec // The encoder only reads the bytes, so they can share the memory of s.
 }
 
-// stringType returns tag if it is the tag of a character string type.
-// Otherwise, it returns the tag of UTF8String.
-func stringType(tag asn1.Tag) asn1.Tag {
-	switch tag {
-	case asn1.TagNumericString,
-		asn1.TagPrintableString,
-		asn1.TagIA5String,
-		asn1.TagVisibleString,
-		asn1.TagUniversalString,
-		asn1.TagBMPString:
-		return tag
+// decodeCharString decodes a character string data value for builtin from d.
+func decodeCharString(d *tlv.Decoder, builtin asn1.Builtin) (binding.Value, error) {
+	s, err := decodeString(d, builtin.Tag())
+	if err != nil {
+		return binding.Value{}, err
 	}
-	return asn1.TagUTF8String
+	return binding.StringValue(s), nil
 }
 
 // validString reports whether s is valid for the character string type typ.
 func validString(typ asn1.Tag, s string) bool {
 	switch typ {
+	case asn1.TagUTF8String:
+		return asn1.UTF8String(s).IsValid()
 	case asn1.TagNumericString:
 		return asn1.NumericString(s).IsValid()
 	case asn1.TagPrintableString:
@@ -1298,18 +1090,16 @@ func validString(typ asn1.Tag, s string) bool {
 	case asn1.TagBMPString:
 		return asn1.BMPString(s).IsValid()
 	}
-	return asn1.UTF8String(s).IsValid()
+	return true
 }
 
-// decodeString decodes the next data value of d as a character string. st
-// selects the character string type, as for [makeStringCodec].
-func decodeString(d *tlv.Decoder, st asn1.Tag) (string, error) {
+// decodeString decodes the next data value of d as a character string of type typ.
+func decodeString(d *tlv.Decoder, typ asn1.Tag) (string, error) {
 	sr, err := NewStringReader(d)
 	if err != nil {
 		return "", err
 	}
 	h := sr.Header()
-	typ := stringType(cmp.Or(st, h.Tag))
 	switch typ {
 	case asn1.TagUniversalString:
 		// The encoding is UTF-32.
@@ -1368,38 +1158,32 @@ func decodeString(d *tlv.Decoder, st asn1.Tag) (string, error) {
 
 //region [UNIVERSAL 13] RELATIVE-OID
 
-// makeRelativeOIDCodec returns the codec for the ASN.1 RELATIVE-OID type.
-func makeRelativeOIDCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			oid := valueOf[asn1.RelativeOID](v)
-			if !oid.IsValid() {
-				return &EncodeError{v, errors.New("invalid asn1.RelativeOID")}
-			}
-			b := p.reserveBuffer(vlqSize(oid))
-			for _, n := range oid {
-				b = vlq.Append(b, n)
-			}
-			p.addPrimitive(cmp.Or(tag, asn1.TagRelativeOID), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			if h.Constructed {
-				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
-			}
-			if r.Len() == 0 {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New("zero length RELATIVE-OID")}
-			}
-			oid := pointerTo[asn1.RelativeOID](v)
-			*oid, err = decodeRelativeOID(r, (*oid)[:0])
-			return err
-		},
-		match: matchTag(asn1.TagRelativeOID),
+// planRelativeOID plans the BER encoding of a RELATIVE-OID value.
+func planRelativeOID(p *encodePlan, oid asn1.RelativeOID, tag asn1.Tag) {
+	b := p.reserveBuffer(vlqSize(oid))
+	for _, n := range oid {
+		b = vlq.Append(b, n)
 	}
+	p.addPrimitive(tag, p.keepBuffer(b))
+}
+
+// decodeRelativeOIDValue decodes an ASN.1 RELATIVE-OID data value from d.
+func decodeRelativeOIDValue(d *tlv.Decoder) (binding.Value, error) {
+	h, r, err := d.ReadHeader()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errConstructed}
+	}
+	if r.Len() == 0 {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("zero length RELATIVE-OID")}
+	}
+	oid, err := decodeRelativeOID[asn1.RelativeOID](r, nil)
+	if err != nil {
+		return binding.Value{}, err
+	}
+	return binding.RelativeOIDValue(oid), nil
 }
 
 // vlqSize returns the number of bytes of the base-128 encoding of ns.
@@ -1443,118 +1227,86 @@ func decodeSubidentifier(r *tlv.ValueReader) (uint, error) {
 
 //region [UNIVERSAL 14] TIME
 
-// makeTimeCodec returns the codec for Go types with the underlying type
-// [time.Time] as ASN.1 time types. tt is the UNIVERSAL tag of the time type. If
-// tt is zero, the tag of the data value selects the type. Without a tag of a
-// time type, the value is encoded as TIME.
-//
-// Currently only a subset of representable dates can be decoded. Sub-nanosecond
-// precision is silently discarded.
-func makeTimeCodec(tt asn1.Tag) *codec {
-	if tt != 0 && timeType(tt) != tt {
-		panic("ber: " + tt.String() + " is not a time type")
+// planTime plans the BER encoding of an ASN.1 time value for builtin.
+func planTime(p *encodePlan, dv reflect.Value, builtin asn1.Builtin, t time.Time, tag asn1.Tag) error {
+	if (builtin == asn1.BuiltinUTCTime || builtin == asn1.BuiltinGeneralizedTime) && options.Test(p.opts, options.FlagBERCanonicalTimes) {
+		if loc := t.Location(); loc == time.Local || loc == asn1.LocalTime {
+			return &EncodeError{dv, errors.New("local time without time zone")}
+		}
+		t = t.UTC()
+		if builtin == asn1.BuiltinUTCTime && !asn1.UTCTime(t).IsValid() {
+			return &EncodeError{dv, errors.New("cannot represent time as UTCTime")}
+		}
+		if builtin == asn1.BuiltinGeneralizedTime && !asn1.GeneralizedTime(t).IsValid() {
+			return &EncodeError{dv, errors.New("cannot represent time as GeneralizedTime")}
+		}
 	}
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			typ := timeType(cmp.Or(tt, tag))
-			t := valueOf[time.Time](v)
-			if (typ == asn1.TagUTCTime || typ == asn1.TagGeneralizedTime) && options.Test(p.opts, options.FlagBERCanonicalTimes) {
-				if loc := t.Location(); loc == time.Local || loc == asn1.LocalTime {
-					return &EncodeError{v, errors.New("local time without time zone")}
-				}
-				t = t.UTC()
-			}
-			var s string
-			var err error
-			switch typ {
-			case asn1.TagUTCTime:
-				if !asn1.UTCTime(t).IsValid() {
-					err = errors.New("cannot represent time as UTCTime")
-				}
-				s = asn1.UTCTime(t).String()
-			case asn1.TagGeneralizedTime:
-				if !asn1.GeneralizedTime(t).IsValid() {
-					err = errors.New("cannot represent time as GeneralizedTime")
-				}
-				s = asn1.GeneralizedTime(t).String()
-			case asn1.TagDate:
-				if !asn1.Date(t).IsValid() {
-					err = errors.New("invalid Date")
-				}
-				s = t.Format("20060102")
-			case asn1.TagTimeOfDay:
-				if !asn1.TimeOfDay(t).IsValid() {
-					err = errors.New("invalid TimeOfDay")
-				}
-				s = t.Format("150405")
-			case asn1.TagDateTime:
-				if !asn1.DateTime(t).IsValid() {
-					err = errors.New("invalid DateTime")
-				}
-				s = t.Format("20060102150405")
-			default:
-				if !asn1.Time(t).IsValid() {
-					err = errors.New("cannot represent time as TIME")
-				}
-				s = asn1.Time(t).String()
-			}
-			if err != nil {
-				return &EncodeError{v, err}
-			}
-			b := append(p.reserveBuffer(len(s)), s...)
-			p.addPrimitive(cmp.Or(tag, typ), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			sr, err := NewStringReader(d)
-			if err != nil {
-				return err
-			}
-			h := sr.Header()
-			typ := cmp.Or(tt, timeType(h.Tag))
-			// UTCTime and GeneralizedTime are VisibleStrings, which can be
-			// constructed.
-			if h.Constructed && typ != asn1.TagUTCTime && typ != asn1.TagGeneralizedTime {
-				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
-			}
-			s, err := sr.ReadString()
-			if err != nil {
-				return err
-			}
-			var t time.Time
-			var ok bool
-			var name string
-			switch typ {
-			case asn1.TagUTCTime:
-				t, ok = parseUTCTime(s)
-				name = "UTCTime"
-			case asn1.TagGeneralizedTime:
-				t, ok = parseGeneralizedTime(s)
-				name = "GeneralizedTime"
-			case asn1.TagDate:
-				t, ok = parseDate(s)
-				name = "DATE"
-			case asn1.TagTimeOfDay:
-				t, ok = parseTimeOfDay(s)
-				name = "TIME-OF-DAY"
-			case asn1.TagDateTime:
-				t, ok = parseDateTime(s)
-				name = "DATE-TIME"
-			default:
-				t, ok = parseTime(s)
-				name = "TIME"
-			}
-			if !ok {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New("invalid " + name)}
-			}
-			if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(typ, s) {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New(name + " is not in canonical form")}
-			}
-			*pointerTo[time.Time](v) = t
-			return nil
-		},
-		match: matchTag(cmp.Or(tt, asn1.TagTime)),
+	var s string
+	switch builtin {
+	case asn1.BuiltinUTCTime:
+		s = asn1.UTCTime(t).String()
+	case asn1.BuiltinGeneralizedTime:
+		s = asn1.GeneralizedTime(t).String()
+	case asn1.BuiltinDate:
+		s = t.Format("20060102")
+	case asn1.BuiltinTimeOfDay:
+		s = t.Format("150405")
+	case asn1.BuiltinDateTime:
+		s = t.Format("20060102150405")
+	default:
+		s = asn1.Time(t).String()
 	}
+	b := append(p.reserveBuffer(len(s)), s...)
+	p.addPrimitive(tag, p.keepBuffer(b))
+	return nil
+}
+
+// decodeTime decodes an ASN.1 time data value for builtin from d.
+func decodeTime(d *tlv.Decoder, builtin asn1.Builtin) (binding.Value, error) {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return binding.Value{}, err
+	}
+	h := sr.Header()
+	typ := builtin.Tag()
+	// UTCTime and GeneralizedTime are VisibleStrings, which can be constructed.
+	if h.Constructed && typ != asn1.TagUTCTime && typ != asn1.TagGeneralizedTime {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errConstructed}
+	}
+	s, err := sr.ReadString()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	var t time.Time
+	var ok bool
+	var name string
+	switch typ {
+	case asn1.TagUTCTime:
+		t, ok = parseUTCTime(s)
+		name = "UTCTime"
+	case asn1.TagGeneralizedTime:
+		t, ok = parseGeneralizedTime(s)
+		name = "GeneralizedTime"
+	case asn1.TagDate:
+		t, ok = parseDate(s)
+		name = "DATE"
+	case asn1.TagTimeOfDay:
+		t, ok = parseTimeOfDay(s)
+		name = "TIME-OF-DAY"
+	case asn1.TagDateTime:
+		t, ok = parseDateTime(s)
+		name = "DATE-TIME"
+	default:
+		t, ok = parseTime(s)
+		name = "TIME"
+	}
+	if !ok {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid " + name)}
+	}
+	if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(typ, s) {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New(name + " is not in canonical form")}
+	}
+	return binding.TimeValue(t), nil
 }
 
 // isCanonicalTime reports whether s, a valid value of the time type typ, has
@@ -1614,20 +1366,6 @@ func isCanonicalTime(typ asn1.Tag, s string) bool {
 		return true
 	}
 	panic("ber: " + typ.String() + " is not a time type")
-}
-
-// timeType returns tag if it is the tag of a time type. Otherwise, it returns
-// the tag of TIME.
-func timeType(tag asn1.Tag) asn1.Tag {
-	switch tag {
-	case asn1.TagUTCTime,
-		asn1.TagGeneralizedTime,
-		asn1.TagDate,
-		asn1.TagTimeOfDay,
-		asn1.TagDateTime:
-		return tag
-	}
-	return asn1.TagTime
 }
 
 // parseTime parses the value notation of a TIME value that is a date (Date=YMD,
@@ -1819,320 +1557,31 @@ func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 //region [UNIVERSAL 16] SEQUENCE
 
-// The SEQUENCE type is also implemented by Sequence.
-
-// makeSequenceCodec returns the codec for the slice or array type t as
-// SEQUENCE OF.
-func makeSequenceCodec(t reflect.Type) *codec {
-	elem := sync.OnceValue(func() *codec { return codecFor(t.Elem()) })
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))
-			defer p.endConstructed()
-			c := elem()
-			for j := range v.Len() {
-				if err := c.planValue(p, v.Index(j), fieldParameters{}); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-		// Decoding overwrites any previous contents of the slice or array.
-		// Decoding into an array requires exactly as many data values as the
-		// array has elements.
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, _, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			if !h.Constructed {
-				return &SyntaxError{Err: errPrimitive}
-			}
-			return elem().decodeElements(d, v, fieldParameters{})
-		},
-		match: func(_ reflect.Value, tag asn1.Tag) bool {
-			return tag == asn1.TagSequence || tag == asn1.TagSet
-		},
-	}
-}
-
-// makeStructCodec returns the codec for the struct type t. The fields are the
-// elements of a SEQUENCE.
-func makeStructCodec(t reflect.Type) *codec {
-	fields, err := structFields(t)
-	if err != nil {
-		msg := t.String() + ": " + err.Error()
-		return &codec{
-			marshal: func(*encodePlan, reflect.Value, asn1.Tag) error {
-				return &UnsupportedTypeError{Type: t, msg: "cannot encode " + msg}
-			},
-			unmarshal: func(_ *tlv.Decoder, v reflect.Value) error {
-				return &InvalidDecodeError{Value: v, msg: "cannot decode into " + msg}
-			},
-		}
-	}
-	// The field codecs are resolved on first use, so that recursive types do
-	// not recurse in codecFor.
-	codecs := sync.OnceValue(func() []*codec {
-		cs := make([]*codec, len(fields))
-		for i, f := range fields {
-			if f.Type != extensibleType && !f.Params.Group {
-				cs[i] = codecFor(f.Type)
-			}
-		}
-		return cs
-	})
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			p.beginConstructed(cmp.Or(tag, asn1.TagSequence))
-			defer p.endConstructed()
-			cs := codecs()
-			for i := 0; i < len(fields); i++ {
-				f := fields[i]
-				if f.Type == extensibleType {
-					continue
-				}
-				fv, err := v.FieldByIndexErr(f.Index)
-				if err != nil {
-					return &EncodeError{v, errors.New("nil embedded or inline struct pointer")}
-				}
-				if f.Params.Group {
-					if fv.IsNil() {
-						i += f.GroupLen
-					}
-					continue
-				}
-				if err = cs[i].planValue(p, fv, f.Params); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			h, _, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			if !h.Constructed {
-				return &SyntaxError{Err: errPrimitive}
-			}
-			// extension is true for the fields after the first extension
-			// marker and before the second one.
-			extension := false
-			cs := codecs()
-			for i := 0; i < len(fields); i++ {
-				f := fields[i]
-				if f.Type == extensibleType {
-					if extension {
-						if err = skipExtensions(d, v, fields[i+1:], cs[i+1:]); err != nil {
-							return err
-						}
-					}
-					extension = !extension
-					continue
-				}
-				if f.Params.Group {
-					if err = decodeExtensionAdditionGroup(d, v, f, fields[i+1:i+1+f.GroupLen], cs[i+1:i+1+f.GroupLen]); err != nil {
-						return err
-					}
-					i += f.GroupLen
-					continue
-				}
-				fv, err := ensureFieldByIndex(v, f.Index)
-				if err != nil {
-					return err
-				}
-				// Extension attributes are always optional
-				optional := f.Params.Optional || extension
-				next, err := d.PeekHeader()
-				if err != nil {
-					return err
-				}
-				if next.Tag == tlv.TagEndOfContents {
-					if !optional {
-						return &StructuralError{Type: t, Err: errors.New("not enough values")}
-					}
-					continue
-				}
-				offset := d.InputOffset()
-				err = cs[i].decodeValue(d, fv, f.Params)
-				if optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
-					continue
-				} else if err != nil {
-					return err
-				}
-			}
-			if extension {
-				if err = skipExtensions(d, v, nil, nil); err != nil {
-					return err
-				}
-			}
-			next, err := d.PeekHeader()
-			if err != nil {
-				return err
-			}
-			if next.Tag != tlv.TagEndOfContents {
-				return &StructuralError{Type: t, Err: errors.New("too many values")}
-			}
-			_, _, err = d.ReadHeader() // end-of-contents
-			return err
-		},
-		match: matchTag(asn1.TagSequence),
-	}
-}
-
-// decodeExtensionAdditionGroup decodes the extension addition group g of the
-// struct v. fields are the fields of the group and cs are their codecs. If a
-// field of the group is present, all fields that are not optional must be
-// present (Rec. ITU-T X.680, 25.13). If no field is present, the group is left
-// unmodified.
-func decodeExtensionAdditionGroup(d *tlv.Decoder, v reflect.Value, g structField, fields []structField, cs []*codec) error {
-	gp, err := ensureFieldByIndex(v, g.Index)
-	if err != nil {
-		return err
-	}
-	// A new group is set only if a field is present.
-	gv := gp
-	if gp.IsNil() {
-		gv = reflect.New(g.Type.Elem())
-	}
-	present, missing := false, false
-	for i, f := range fields {
-		fv, err := ensureFieldByIndex(gv.Elem(), f.Index[len(g.Index):])
-		if err != nil {
-			return err
-		}
-		h, err := d.PeekHeader()
-		if err != nil {
-			return err
-		}
-		if h.Tag == tlv.TagEndOfContents {
-			missing = missing || !f.Params.Optional
-			continue
-		}
-		offset := d.InputOffset()
-		err = cs[i].decodeValue(d, fv, f.Params)
-		if errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
-			missing = missing || !f.Params.Optional
-			continue
-		} else if err != nil {
-			return err
-		}
-		present = true
-	}
-	switch {
-	case !present:
-		return nil
-	case missing:
-		return &StructuralError{Type: g.Type, Err: errors.New("incomplete extension addition group")}
-	case gp.IsNil():
-		gp.Set(gv)
-	}
-	return nil
-}
-
-// skipExtensions skips the unknown extension additions at the extension
-// insertion point of the struct v. fields are the fields of v after the
-// insertion point and cs are their codecs. An unknown extension addition does
-// not match a field up to the first field that is not optional (Rec. ITU-T
-// X.680, 25.7).
-func skipExtensions(d *tlv.Decoder, v reflect.Value, fields []structField, cs []*codec) error {
-	for {
-		h, err := d.PeekHeader()
-		if err != nil || h.Tag == tlv.TagEndOfContents {
-			return err
-		}
-		for i, f := range fields {
-			fv, err := ensureFieldByIndex(v, f.Index)
-			if err != nil {
-				return err
-			}
-			if cs[i].matches(fv, f.Params, h.Tag) {
-				return nil
-			}
-			if !f.Params.Optional {
-				break
-			}
-		}
-		// h didn't match anything. Skip it.
-		if _, _, err = d.ReadHeader(); err != nil {
-			return err
-		}
-		if err = d.Skip(); err != nil {
-			return err
-		}
-	}
-}
-
-// makeSeqCodec returns the codec for iterator functions that yield values of
-// type elem, as SEQUENCE OF with indefinite length. A nil function is an empty
-// SEQUENCE OF.
-func makeSeqCodec(elem reflect.Type) *codec {
-	c := sync.OnceValue(func() *codec { return codecFor(elem) })
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			h := tlv.Header{Tag: cmp.Or(tag, asn1.TagSequence), Constructed: true, Length: tlv.LengthIndefinite}
-			p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v, c()}})
-			return nil
-		},
-	}
-}
-
 // seqDataValue is the [DataValue] for an iterator function. It encodes each
-// element with the codec c when the function yields it.
+// element yielded by b.Elems(v) using b.Elem.
 type seqDataValue struct {
 	v reflect.Value
-	c *codec
+	b *binding.Binding[*berCodec]
 }
 
 func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	if _, err := e.WriteHeader(h); err != nil {
 		return err
 	}
-	if !sv.v.IsNil() {
-		for x := range sv.v.Seq() {
-			if err := sv.c.encodeTo(e, x, fieldParameters{}); err != nil {
-				return err
-			}
+	s := newEncodeState(e.Options())
+	defer s.release()
+	for x := range sv.b.Elems(sv.v) {
+		s.depth = e.StackDepth() // for max nesting depth
+		if err := planValue(&s.encodePlan, sv.b.Elem, x); err != nil {
+			return err
+		}
+		s.finalize()
+		if err := s.write(e); err != nil {
+			return err
 		}
 	}
 	_, err := e.WriteHeader(tlv.EndOfContents)
 	return err
-}
-
-//endregion
-
-//region [UNIVERSAL 17] SET
-
-// makeSetCodec returns the codec for the [asn1.SetOf] type t.
-func makeSetCodec(t reflect.Type) *codec {
-	elem := sync.OnceValue(func() *codec { return codecFor(t.Elem()) })
-	c := makeSequenceCodec(t)
-	c.marshal = func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-		p.beginConstructed(cmp.Or(tag, asn1.TagSet))
-		defer p.endConstructed()
-		if !options.Test(p.opts, options.FlagBERSortedSetOf) {
-			for j := range v.Len() {
-				if err := elem().planValue(p, v.Index(j), fieldParameters{}); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-		// Sort the elements by their encodings.
-		start := len(p.values)
-		for j := range v.Len() {
-			h, b, err := elem().encodeToBytes(v.Index(j), fieldParameters{}, p.opts, p.depth)
-			if err != nil {
-				return err
-			}
-			p.values = append(p.values, planEntry{h: h, data: b, raw: true})
-		}
-		slices.SortFunc(p.values[start:], func(a, b planEntry) int { return bytes.Compare(a.data, b.data) })
-		return nil
-	}
-	c.match = matchTag(asn1.TagSet)
-	return c
 }
 
 //endregion
@@ -2261,45 +1710,36 @@ func parseDateTime(s string) (time.Time, bool) {
 
 //region [UNIVERSAL 34] DURATION
 
-// makeDurationCodec returns the codec for the ASN.1 DURATION type.
-func makeDurationCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			d := asn1.Duration(v.Int())
-			if !d.IsValid() {
-				return &EncodeError{v, errors.New("negative Duration")}
-			}
-			// The contents octets do not contain the "P".
-			str := d.String()[1:]
-			b := append(p.reserveBuffer(len(str)), str...)
-			p.addPrimitive(cmp.Or(tag, asn1.TagDuration), p.keepBuffer(b))
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			sr, err := NewStringReader(d)
-			if err != nil {
-				return err
-			}
-			h := sr.Header()
-			if h.Constructed {
-				return &SyntaxError{Tag: h.Tag, Err: errConstructed}
-			}
-			s, err := sr.ReadString()
-			if err != nil {
-				return err
-			}
-			val, ok := parseDuration(s)
-			if !ok {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New("invalid DURATION")}
-			}
-			if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(asn1.TagDuration, s) {
-				return &SyntaxError{Tag: h.Tag, Err: errors.New("DURATION is not in canonical form")}
-			}
-			v.SetInt(int64(val))
-			return nil
-		},
-		match: matchTag(asn1.TagDuration),
+// planDuration plans the BER encoding of a DURATION value.
+func planDuration(p *encodePlan, d time.Duration, tag asn1.Tag) {
+	// The contents octets do not contain the "P".
+	str := asn1.Duration(d).String()[1:]
+	b := append(p.reserveBuffer(len(str)), str...)
+	p.addPrimitive(tag, p.keepBuffer(b))
+}
+
+// decodeDuration decodes an ASN.1 DURATION data value from d.
+func decodeDuration(d *tlv.Decoder) (binding.Value, error) {
+	sr, err := NewStringReader(d)
+	if err != nil {
+		return binding.Value{}, err
 	}
+	h := sr.Header()
+	if h.Constructed {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errConstructed}
+	}
+	s, err := sr.ReadString()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	val, ok := parseDuration(s)
+	if !ok {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid DURATION")}
+	}
+	if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(asn1.TagDuration, s) {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("DURATION is not in canonical form")}
+	}
+	return binding.DurationValue(val), nil
 }
 
 // parseDuration parses the contents octets of a DURATION value (the value
@@ -2363,64 +1803,6 @@ func parseDuration(s string) (time.Duration, bool) {
 		}
 	}
 	return d, true
-}
-
-//endregion
-
-//region type Flag
-
-// makeFlagCodec returns the codec for the [Flag] type. Encoding a [Flag]
-// reports an error, because a Flag cannot be encoded.
-func makeFlagCodec() *codec {
-	return &codec{
-		marshal: func(_ *encodePlan, v reflect.Value, _ asn1.Tag) error {
-			return &EncodeError{v, errors.New("type Flag cannot be encoded")}
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			if _, _, err := d.ReadHeader(); err != nil {
-				return err
-			}
-			v.SetBool(true)
-			return d.Skip()
-		},
-	}
-}
-
-//endregion
-
-//region type RawValue
-
-// makeRawValueCodec returns the codec for the [RawValue] type.
-func makeRawValueCodec() *codec {
-	return &codec{
-		marshal: func(p *encodePlan, v reflect.Value, tag asn1.Tag) error {
-			rv := valueOf[RawValue](v)
-			var h tlv.Header
-			var err error
-			h.Tag, h.Constructed, h.Length, err = tlvinternal.ValidateRawValue(rv, p.opts)
-			if err != nil {
-				return &EncodeError{v, err}
-			}
-			if tag != 0 && tag != h.Tag {
-				return &EncodeError{v, fmt.Errorf("tag %s differs from IMPLICIT tag %s", h.Tag, tag)}
-			}
-			p.values = append(p.values, planEntry{h: h, data: rv, raw: true})
-			return nil
-		},
-		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
-			_, r, err := d.ReadRawValue()
-			if err != nil {
-				return err
-			}
-			rv := pointerTo[RawValue](v)
-			b, err := r.AppendTo((*rv)[:0])
-			if err != nil {
-				return err
-			}
-			*rv = b
-			return nil
-		},
-	}
 }
 
 //endregion

@@ -8,7 +8,6 @@ package binding
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -85,9 +84,8 @@ type (
 // Value holds a canonical scalar ASN.1 value without heap allocations.
 type Value struct {
 	kind Kind
-	num  uint64    // scalar bits, slice/string length, or BitString.BitLength
-	any  any       // *big.Int, *big.Float, bytesPtr, stringPtr, or oidPtr
-	t    time.Time // used when kind == KindTime
+	num  uint64 // scalar bits, slice/string length, BitString.BitLength, or UnixNano
+	any  any    // *big.Int, *big.Float, bytesPtr, stringPtr, oidPtr, *time.Location, or time.Time
 }
 
 // Kind returns the [Kind] of v.
@@ -143,9 +141,21 @@ func StringValue(s string) Value {
 	return Value{kind: KindString, num: uint64(len(s)), any: stringPtr(unsafe.StringData(s))} //nolint:gosec // Stores pointer and length separately to avoid boxing a string header in any, like log/slog.Value.
 }
 
+// Unix second bounds within which time.Time.UnixNano does not overflow int64.
+const (
+	minUnixNanoSec = math.MinInt64/1_000_000_000 + 1
+	maxUnixNanoSec = math.MaxInt64/1_000_000_000 - 1
+)
+
 // TimeValue returns a [Value] holding t.
 func TimeValue(t time.Time) Value {
-	return Value{kind: KindTime, t: t}
+	if t.IsZero() && t.Location() == time.UTC {
+		return Value{kind: KindTime}
+	}
+	if sec := t.Unix(); sec >= minUnixNanoSec && sec <= maxUnixNanoSec {
+		return Value{kind: KindTime, num: uint64(t.UnixNano()), any: t.Location()}
+	}
+	return Value{kind: KindTime, any: t}
 }
 
 // DurationValue returns a [Value] holding d.
@@ -248,7 +258,13 @@ func (v Value) Str() string {
 // Time returns v's value as a time.Time. It panics if v.Kind() != KindTime.
 func (v Value) Time() time.Time {
 	v.assertKind(KindTime)
-	return v.t
+	if v.any == nil {
+		return time.Time{}
+	}
+	if loc, ok := v.any.(*time.Location); ok {
+		return time.Unix(0, int64(v.num)).In(loc)
+	}
+	return v.any.(time.Time)
 }
 
 // Duration returns v's value as a time.Duration. It panics if v.Kind() != KindDuration.
@@ -507,29 +523,20 @@ func (b *Binding[C]) readScalar(v reflect.Value) (Value, error) {
 		return Value{}, err
 	}
 	if b.IsDeferred() {
-		if b, err = b.cache.BindType(dv.Type(), b.Schema); err != nil {
+		u, err := b.BindDeferred(dv.Type(), 0)
+		if err != nil {
 			return Value{}, err
 		}
+		b = u.Binding
 	}
 	if b.Valuer == nil {
 		return b.readNativeScalar(dv)
 	}
-	x, err := b.Valuer(dv)
+	u, rv, err := b.InvokeValuer(dv, 0)
 	if err != nil {
 		return Value{}, err
 	}
-	if x == nil {
-		return Value{}, errors.New("binding: ASN1Value returned nil")
-	}
-	rv := reflect.ValueOf(x)
-	vb, err := b.cache.BindType(rv.Type(), b.Schema)
-	if err != nil {
-		return Value{}, err
-	}
-	if vb.Valuer != nil || vb.IsDeferred() {
-		return Value{}, fmt.Errorf("binding: ASN1Value returned non-native type %s", vb.Type)
-	}
-	return vb.readNativeScalar(rv)
+	return u.Binding.readNativeScalar(rv)
 }
 
 // readNativeScalar dereferences pointers on v and reads its value using b.Get.
@@ -539,7 +546,7 @@ func (b *Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
 		return Value{}, err
 	}
 	if b.Get == nil {
-		return Value{}, fmt.Errorf("binding: type %s cannot read %s", b.Type, b.Schema.Builtin)
+		return Value{}, fmt.Errorf("type %s cannot read %s", b.Type, b.Schema.Builtin)
 	}
 	return b.Get(dv)
 }
@@ -548,66 +555,21 @@ func (b *Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
 // allocating pointers, handling interfaces, and invoking [asn1.ValueSetter] at
 // most once.
 func (b *Binding[C]) writeScalar(v reflect.Value, val Value) error {
+	if b.IsDeferred() {
+		return b.DecodeDeferred(v, func(u Use[C], target reflect.Value) error {
+			return u.Binding.writeScalar(target, val)
+		}, nil)
+	}
 	dv, err := Alloc(v)
 	if err != nil {
 		return err
 	}
-	if b.IsDeferred() && dv.Kind() == reflect.Interface {
-		// Interface values cannot be modified in place; write into an
-		// addressable concrete value and store it back.
-		e, err := b.allocInterface(dv)
-		if err != nil {
-			return err
-		}
-		tb, err := b.cache.BindType(e.Type(), b.Schema)
-		if err != nil {
-			return err
-		}
-		if err := tb.writeScalar(e, val); err != nil {
-			return err
-		}
-		dv.Set(e)
-		return nil
-	}
-	if b.IsDeferred() {
-		if b, err = b.cache.BindType(dv.Type(), b.Schema); err != nil {
-			return err
-		}
-	}
 	if b.ValueSetter == nil {
 		return b.writeNativeScalar(dv, val)
 	}
-	return b.ValueSetter(dv, func(target any) error {
-		rv := reflect.ValueOf(target)
-		if rv.Kind() != reflect.Pointer || rv.IsNil() {
-			return errors.New("binding: decode target must be a non-nil pointer")
-		}
-		tb, err := b.cache.BindType(rv.Elem().Type(), b.Schema)
-		if err != nil {
-			return err
-		}
-		if tb.ValueSetter != nil || tb.IsDeferred() {
-			return fmt.Errorf("binding: SetASN1Value target %s is not a native type", tb.Type)
-		}
-		return tb.writeNativeScalar(rv.Elem(), val)
+	return b.InvokeValueSetter(dv, func(u Use[C], tdv reflect.Value) error {
+		return u.Binding.writeNativeScalar(tdv, val)
 	})
-}
-
-// allocInterface returns an addressable concrete value to decode into for the
-// interface value dv (either the default Go type for b.Schema.Builtin if dv is
-// nil, or an addressable copy of dv's dynamic value).
-func (b *Binding[C]) allocInterface(dv reflect.Value) (reflect.Value, error) {
-	if !dv.IsNil() {
-		return addressable(dv.Elem()), nil
-	}
-	if dv.Type().NumMethod() > 0 {
-		return reflect.Value{}, fmt.Errorf("binding: cannot write into nil interface %s", dv.Type())
-	}
-	t := defaultGoType(b.Schema.Builtin)
-	if t == nil {
-		return reflect.Value{}, fmt.Errorf("binding: cannot write %s into any", b.Schema.Builtin)
-	}
-	return reflect.New(t).Elem(), nil
 }
 
 // writeNativeScalar allocates pointers on v and writes val using b.Set.
@@ -617,7 +579,7 @@ func (b *Binding[C]) writeNativeScalar(v reflect.Value, val Value) error {
 		return err
 	}
 	if b.Set == nil {
-		return fmt.Errorf("binding: type %s cannot write %s", b.Type, b.Schema.Builtin)
+		return fmt.Errorf("type %s cannot write %s", b.Type, b.Schema.Builtin)
 	}
 	return b.Set(dv, val)
 }
@@ -654,6 +616,10 @@ func defaultGoType(b asn1.Builtin) reflect.Type {
 		return reflect.TypeFor[time.Time]()
 	case asn1.BuiltinDuration:
 		return reflect.TypeFor[time.Duration]()
+	case asn1.BuiltinSequenceOf:
+		return reflect.TypeFor[[]any]()
+	case asn1.BuiltinSetOf:
+		return reflect.TypeFor[asn1.SetOf[any]]()
 	default:
 		return nil
 	}

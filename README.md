@@ -112,7 +112,7 @@ func main() {
 ```
 
 If you have a need to implement a custom encoding scheme for a type,
-you can implement the interfaces `ber.Marshaler`, `ber.Unmarshaler`, and `ber.Matcher`.
+you can implement the interfaces `ber.Marshaler`, `ber.Unmarshaler`, and `asn1.SchemaDefiner`.
 For example if you wanted a custom struct type `MyString` to encode as if it were a string,
 you could do this as follows:
 
@@ -144,11 +144,9 @@ func (s *MyString) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, err
 	return ber.MarshalPrimitive(asn1.ClassApplication|15, len(s.data), strings.NewReader(s.data))
 }
 
-// MatchBER is used to implement ASN.1 OPTIONAL types. It is called before
-// UnmarshalBER to find out, if a data value with the tag is compatible with
-// s. If MatchBER is not implemented, any tag is a match.
-func (s *MyString) MatchBER(tag asn1.Tag) bool {
-	return tag == asn1.ClassApplication|15
+// ASN1Schema defines the ASN.1 schema of MyString, including its tag.
+func (*MyString) ASN1Schema() *asn1.Schema {
+	return (&asn1.Schema{Builtin: asn1.BuiltinUTF8String}).With(asn1.Implicit(asn1.ClassApplication | 15))
 }
 
 // UnmarshalBER decodes exactly one data value from d into s, including its

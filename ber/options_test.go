@@ -310,6 +310,10 @@ type optionsMarshaler struct {
 	opts asn1.Options
 }
 
+func (*optionsMarshaler) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{Builtin: asn1.BuiltinNull}
+}
+
 func (m *optionsMarshaler) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
 	m.opts = opts
 	return tlv.Header{Tag: asn1.TagNull}, DataValueFunc(func(e *tlv.Encoder, h tlv.Header) error {

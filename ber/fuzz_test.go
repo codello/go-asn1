@@ -15,23 +15,23 @@ import (
 
 // fuzzStruct is a SEQUENCE with different kinds of components.
 type fuzzStruct struct {
-	A int    `asn1:"optional,omitzero"`
-	B string `asn1:"tag:0,optional,omitzero"`
-	C []byte `asn1:"tag:1,explicit,optional,omitzero"`
+	A *int    `asn1:"optional"`
+	B *string `asn1:"tag:0,optional"`
+	C []byte  `asn1:"tag:1,explicit,optional"`
 	_ asn1.Extensible
-	D asn1.ObjectIdentifier `asn1:"optional,omitzero"`
-	E time.Time
-	I *fuzzGroup `asn1:"group"`
+	D asn1.ObjectIdentifier `asn1:"optional"`
+	E *time.Time            `asn1:"optional"`
+	I *fuzzGroup            `asn1:"group"`
 	_ asn1.Extensible
-	F *bool          `asn1:"tag:2,explicit,nullable"`
-	G asn1.BitString `asn1:"optional,omitzero"`
-	H []int          `asn1:"optional,omitzero"`
+	F *bool           `asn1:"tag:2,explicit,optional"`
+	G *asn1.BitString `asn1:"optional"`
+	H []int           `asn1:"optional"`
 }
 
 // fuzzGroup is an extension addition group.
 type fuzzGroup struct {
 	X bool
-	Y int `asn1:"optional,omitzero"`
+	Y *int `asn1:"optional"`
 }
 
 // fuzzRoundTrip decodes data into a T. If this succeeds, the value is encoded,

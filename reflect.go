@@ -76,9 +76,11 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 		return &n.schema, nil
 	}
 	resolved := make(map[*schemaNode]bool)
-	validated := make(map[*Schema]bool)
-	if err := n.resolve(resolved, validated); err != nil {
+	if err := n.resolve(resolved); err != nil {
 		return nil, err
+	}
+	if err := n.schema.validate(nil); err != nil {
+		return nil, fmt.Errorf("type %s: %w", n.typ, err)
 	}
 	for node := range resolved {
 		node.resolved.Store(true)
@@ -187,45 +189,25 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 
 // reflectStructSchema returns the SEQUENCE schema of the struct type t.
 func reflectStructSchema(t reflect.Type) (*Schema, error) {
-	s := &Schema{Builtin: BuiltinSequence}
-	fs, err := fields.Struct[Tag](t)
+	layout, err := fields.Struct[Tag](t)
 	if err != nil {
 		return nil, err
 	}
-	if len(fs) > 0 {
-		s.Components = make([]Component, 0, len(fs))
+	s := &Schema{Builtin: BuiltinSequence, Extensible: layout.Extensible}
+	if len(layout.Fields) > 0 {
+		s.Components = make([]Component, len(layout.Fields))
 	}
-	addition := false
-	var group Extension
-	groupEnd := 0
-	for i, f := range fs {
-		switch {
-		case f.Type == fields.ExtensibleType:
-			s.Extensible = true
-			addition = !addition // a second marker ends the extension additions
-			continue
-		case f.Params.Group:
-			group++
-			groupEnd = i + 1 + f.GroupLen
-			continue
-		case f.Params.Nullable:
-			return nil, fmt.Errorf("struct field %s: nullable is not an ASN.1 type", t.FieldByIndex(f.Index).Name)
-		}
+	for i, f := range layout.Fields {
 		c := Component{
-			Name:     t.FieldByIndex(f.Index).Name,
-			Schema:   &Schema{ref: schemas.nodeFor(f.Type)},
-			Optional: f.Params.Optional,
+			Name:      f.Name,
+			Schema:    &Schema{ref: schemas.nodeFor(f.Type)},
+			Optional:  f.Optional,
+			Extension: Extension(f.Extension),
 		}
-		if f.Params.Tag != 0 {
-			c.Taggings = []Tagging{{Tag: f.Params.Tag, Explicit: f.Params.Explicit}}
+		if f.Tag != 0 {
+			c.Taggings = []Tagging{{Tag: f.Tag, Explicit: f.Explicit}}
 		}
-		switch {
-		case i < groupEnd:
-			c.Extension = group
-		case addition:
-			c.Extension = ExtensionAddition
-		}
-		s.Components = append(s.Components, c)
+		s.Components[i] = c
 	}
 	return s, nil
 }
@@ -253,11 +235,9 @@ type schemaCache struct {
 type schemaNode struct {
 	typ reflect.Type
 
-	resolved atomic.Bool // all nodes reachable from schema are built and valid
-	schema   Schema      // populated once by build
-
-	elemNode       *schemaNode   // non-nil if schema.Elem came from ComponentSchema
-	componentNodes []*schemaNode // parallel to schema.Components; nil entries are foreign schemas
+	resolved atomic.Bool   // all nodes reachable from schema are built and valid
+	schema   Schema        // populated once by build
+	deps     []*schemaNode // child nodes referenced via ComponentSchema
 
 	buildOnce sync.Once // runs build once
 	err       error
@@ -273,9 +253,8 @@ func (c *schemaCache) nodeFor(t reflect.Type) *schemaNode {
 	return v.(*schemaNode)
 }
 
-// resolve builds n and all nodes reachable from n, and validates any foreign
-// (non-reflected) child schemas.
-func (n *schemaNode) resolve(resolved map[*schemaNode]bool, validated map[*Schema]bool) error {
+// resolve builds n and all reflected schemaNodes reachable from n.
+func (n *schemaNode) resolve(resolved map[*schemaNode]bool) error {
 	if n.resolved.Load() || resolved[n] {
 		return nil
 	}
@@ -284,27 +263,9 @@ func (n *schemaNode) resolve(resolved map[*schemaNode]bool, validated map[*Schem
 	if n.err != nil {
 		return fmt.Errorf("type %s: %w", n.typ, n.err)
 	}
-	if n.schema.Elem != nil {
-		var err error
-		if n.elemNode != nil {
-			err = n.elemNode.resolve(resolved, validated)
-		} else {
-			err = n.schema.Elem.Schema.validate(validated)
-		}
-		if err != nil {
-			return fmt.Errorf("type %s: element: %w", n.typ, err)
-		}
-	}
-	for i := range n.schema.Components {
-		c := &n.schema.Components[i]
-		var err error
-		if i < len(n.componentNodes) && n.componentNodes[i] != nil {
-			err = n.componentNodes[i].resolve(resolved, validated)
-		} else {
-			err = c.Schema.validate(validated)
-		}
-		if err != nil {
-			return fmt.Errorf("type %s: component %s: %w", n.typ, c.Name, err)
+	for _, dep := range n.deps {
+		if err := dep.resolve(resolved); err != nil {
+			return fmt.Errorf("type %s: %w", n.typ, err)
 		}
 	}
 	return nil
@@ -337,46 +298,100 @@ func (n *schemaNode) build() {
 		n.err = errors.New("ASN1Schema cannot return ComponentSchema directly")
 		return
 	}
-	n.schema = *s
+	if err := n.cloneInto(&n.schema, s, make(map[*Schema]*Schema)); err != nil {
+		n.err = err
+		return
+	}
 	if n.schema.Name == "" && n.typ.PkgPath() != "" {
 		n.schema.Name = n.typ.Name()
 	}
-	// Clone slices/elem so shared data from ASN1Schema is not mutated.
-	if len(n.schema.Taggings) > 0 {
-		n.schema.Taggings = slices.Clone(n.schema.Taggings)
-	}
-	if len(n.schema.NamedNumbers) > 0 {
-		n.schema.NamedNumbers = slices.Clone(n.schema.NamedNumbers)
-	}
-	if n.schema.Elem != nil {
-		elem := *n.schema.Elem
-		if elem.Schema != nil && elem.Schema.ref != nil {
-			if elem.Schema.isModifiedRef() {
-				n.err = errors.New("element ComponentSchema must not be modified")
-				return
-			}
-			n.elemNode = elem.Schema.ref
-			elem.Schema = &n.elemNode.schema
-		}
-		n.schema.Elem = &elem
-	}
-	if len(n.schema.Components) > 0 {
-		n.schema.Components = slices.Clone(n.schema.Components)
-	}
-	for i := range n.schema.Components {
-		c := &n.schema.Components[i]
-		if c.Schema == nil || c.Schema.ref == nil {
-			continue
-		}
-		if c.Schema.isModifiedRef() {
-			n.err = fmt.Errorf("component %s: ComponentSchema must not be modified", c.Name)
-			return
-		}
-		if n.componentNodes == nil {
-			n.componentNodes = make([]*schemaNode, len(n.schema.Components))
-		}
-		n.componentNodes[i] = c.Schema.ref
-		c.Schema = &c.Schema.ref.schema
-	}
 	n.err = n.schema.validateLevel()
+}
+
+// cloneInto copies src into dst, cloning slice/element fields so shared data
+// from ASN1Schema is not mutated, and recursively resolves any nested
+// [ComponentSchema] references into n.deps.
+func (n *schemaNode) cloneInto(dst, src *Schema, seen map[*Schema]*Schema) error {
+	*dst = *src
+	seen[src] = dst
+	if len(dst.Taggings) > 0 {
+		dst.Taggings = slices.Clone(dst.Taggings)
+	}
+	if len(dst.NamedNumbers) > 0 {
+		dst.NamedNumbers = slices.Clone(dst.NamedNumbers)
+	}
+	if dst.Elem != nil {
+		elem := *dst.Elem
+		if err := n.resolveComponent(&elem, seen); err != nil {
+			return fmt.Errorf("element: %w", err)
+		}
+		dst.Elem = &elem
+	}
+	if len(dst.Components) > 0 {
+		dst.Components = slices.Clone(dst.Components)
+		for i := range dst.Components {
+			c := &dst.Components[i]
+			if err := n.resolveComponent(c, seen); err != nil {
+				return fmt.Errorf("component %s: %w", c.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// resolveComponent resolves c.Schema if it is or contains a [ComponentSchema]
+// reference, cloning inline anonymous schemas so caller-owned schemas are not
+// mutated. Foreign schemas without any [ComponentSchema] keep their pointer.
+func (n *schemaNode) resolveComponent(c *Component, seen map[*Schema]*Schema) error {
+	if c.Schema == nil {
+		return nil
+	}
+	if c.Schema.ref != nil {
+		if c.Schema.isModifiedRef() {
+			return errors.New("ComponentSchema must not be modified")
+		}
+		n.deps = append(n.deps, c.Schema.ref)
+		c.Schema = &c.Schema.ref.schema
+		return nil
+	}
+	if cloned, ok := seen[c.Schema]; ok {
+		c.Schema = cloned
+		return nil
+	}
+	if !containsRef(c.Schema, nil) {
+		return nil
+	}
+	cloned := new(Schema)
+	if err := n.cloneInto(cloned, c.Schema, seen); err != nil {
+		return err
+	}
+	c.Schema = cloned
+	return nil
+}
+
+// containsRef reports whether s or any schema reachable from it contains an
+// unresolved [ComponentSchema] reference.
+func containsRef(s *Schema, seen map[*Schema]bool) bool {
+	if s == nil || seen[s] {
+		return false
+	}
+	if s.ref != nil {
+		return true
+	}
+	if s.Elem == nil && len(s.Components) == 0 {
+		return false
+	}
+	if seen == nil {
+		seen = make(map[*Schema]bool)
+	}
+	seen[s] = true
+	if s.Elem != nil && containsRef(s.Elem.Schema, seen) {
+		return true
+	}
+	for i := range s.Components {
+		if containsRef(s.Components[i].Schema, seen) {
+			return true
+		}
+	}
+	return false
 }

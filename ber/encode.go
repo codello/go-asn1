@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
@@ -39,10 +40,11 @@ type Marshaler interface {
 // DataValue is a data value whose header was returned by
 // [Marshaler.MarshalBER]. It writes itself in the second step of encoding.
 //
-// WriteBER must write exactly one data value to e, including its header and, for a
-// constructed data value, the end-of-contents. The header of the data value
-// must be exactly h. This is the header from MarshalBER, with an IMPLICIT tag
-// if one is used. WriteBER must not retain e after it returns.
+// WriteBER is called at most once. It must write exactly one data value to e,
+// including its header and, for a constructed data value, the end-of-contents.
+// The header of the data value must be exactly h. This is the header from
+// MarshalBER, with an IMPLICIT tag if one is used. WriteBER must not retain e
+// after it returns.
 type DataValue interface {
 	WriteBER(e *tlv.Encoder, h tlv.Header) error
 }
@@ -125,23 +127,6 @@ func MarshalOctetString(tag asn1.Tag, n int, r io.Reader, segmentSize int) (tlv.
 
 //region error types
 
-// UnsupportedTypeError indicates that a value was passed to Marshal or an
-// Encode function that cannot be encoded to BER.
-type UnsupportedTypeError struct {
-	Type reflect.Type
-	msg  string
-}
-
-func (e *UnsupportedTypeError) Error() string {
-	if e.msg != "" {
-		return "ber: " + e.msg
-	}
-	if e.Type == nil {
-		return "ber: cannot encode or marshal nil value"
-	}
-	return "ber: cannot encode value of type " + e.Type.String() + ": unsupported Go type"
-}
-
 // EncodeError indicates that a value failed validation during encoding. Errors
 // returned from a [Marshaler] are wrapped in an EncodeError.
 type EncodeError struct {
@@ -187,21 +172,23 @@ type Sequence struct {
 	elements []sequenceElement
 }
 
+// ASN1Schema implements [asn1.SchemaDefiner]. A Sequence reports as an open
+// type because its tag is chosen dynamically via [Sequence.Tag].
+func (*Sequence) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
+
 // sequenceElement is an element of a [Sequence].
 type sequenceElement struct {
-	v      reflect.Value
-	params fieldParameters
-	err    error // invalid options
+	v    reflect.Value
+	opts options.TypeOptions
 }
 
 // Append adds v to the end of s. The options apply to v. Append does not encode
 // v. If v cannot be encoded or the options are invalid, [Sequence.MarshalBER]
 // returns the error.
 func (s *Sequence) Append(v any, opts ...asn1.TypeOption) {
-	e := sequenceElement{v: reflect.ValueOf(v)}
-	var err error
-	if e.params, err = newFieldParameters(opts...); err != nil {
-		e.err = errors.New("ber: invalid options: " + err.Error())
+	e := sequenceElement{
+		v:    reflect.ValueOf(v),
+		opts: options.NewTypeOptions(opts...),
 	}
 	if s.elements == nil {
 		// Most sequences have a few elements, so this saves allocations.
@@ -217,13 +204,11 @@ func (s *Sequence) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) 
 	p := &encodePlan{values: make([]planEntry, 0, len(s.elements)), opts: opts}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
-		if e.err != nil {
-			return tlv.Header{}, nil, e.err
+		u, err := bindings.BindEncode(e.v, e.opts)
+		if err != nil {
+			return tlv.Header{}, nil, err
 		}
-		if !e.v.IsValid() {
-			return tlv.Header{}, nil, &UnsupportedTypeError{}
-		}
-		if err := codecFor(e.v.Type()).planValue(p, e.v, e.params); err != nil {
+		if err = planValue(p, u, e.v); err != nil {
 			return tlv.Header{}, nil, err
 		}
 	}
@@ -247,26 +232,151 @@ type encodePlan struct {
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
 }
 
-// planValue adds the data value for v to p. c must be the codec for the type of
-// v. If v is omitted, planValue adds nothing to p.
-func (c *codec) planValue(p *encodePlan, v reflect.Value, params fieldParameters) error {
-	if p.depth >= maxDepth {
+// planValue adds the data value for v (at use site u) to p.
+func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
+	b := u.Binding
+	if p.depth+len(u.Wrappers) >= maxDepth {
 		return &EncodeError{v, errors.New("data value nested too deeply")}
 	}
-	marshal := c.marshal
-	if (params.OmitZero || params.Nullable) && c.isZero(v) {
-		if params.OmitZero {
-			return nil
+	for _, w := range u.Wrappers {
+		p.beginConstructed(w)
+	}
+	dv, err := binding.Deref(v)
+	if err != nil {
+		return &EncodeError{v, err}
+	}
+	if b.IsDeferred() {
+		err = planDeferred(p, b, dv, u.ValueTag)
+	} else {
+		err = planConcrete(p, b, dv, u.ValueTag)
+	}
+	if err != nil {
+		return err
+	}
+	for range u.Wrappers {
+		p.endConstructed()
+	}
+	return nil
+}
+
+// planDeferred binds the concrete value dv extracted from an interface and
+// plans its BER encoding.
+func planDeferred(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	u, err := b.BindDeferred(dv.Type(), valueTag)
+	if err != nil {
+		return &asn1.UnsupportedTypeError{Type: dv.Type(), Err: err}
+	}
+	return planValue(p, u, dv)
+}
+
+// planConcrete plans the BER encoding of a concrete dereferenced value dv using
+// binding b and valueTag.
+func planConcrete(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	if b.Codec != nil && b.Codec.marshal != nil {
+		return b.Codec.marshal(p, b, dv, valueTag)
+	}
+	if b.Valuer != nil {
+		return planValuer(p, b, dv, valueTag)
+	}
+	switch b.Schema.Builtin {
+	case asn1.BuiltinSequence, asn1.BuiltinSet:
+		return planStruct(p, b, dv, valueTag)
+	case asn1.BuiltinSequenceOf, asn1.BuiltinSetOf:
+		return planList(p, b, dv, valueTag)
+	}
+	if b.Get == nil {
+		return &asn1.UnsupportedTypeError{Type: b.Type}
+	}
+	return planScalar(p, b, dv, valueTag)
+}
+
+// planValuer invokes b.Valuer on dv and plans the returned native Go value.
+func planValuer(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	u, rv, err := b.InvokeValuer(dv, valueTag)
+	if err != nil {
+		return &EncodeError{dv, err}
+	}
+	return planValue(p, u, rv)
+}
+
+// planStruct plans the BER encoding of a SEQUENCE or SET struct value dv.
+func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	p.beginConstructed(valueTag)
+	for i := range b.Components {
+		comp := &b.Components[i]
+		present, err := comp.Present(dv)
+		if err != nil {
+			return &EncodeError{dv, err}
 		}
-		marshal = nullCodec.marshal
+		if !present {
+			continue
+		}
+		fv, err := comp.Field(dv, false)
+		if err != nil {
+			return &EncodeError{dv, err}
+		}
+		if err = planValue(p, comp.Use, fv); err != nil {
+			return err
+		}
 	}
-	tag := params.Tag
-	if params.Explicit {
-		p.beginConstructed(tag)
-		defer p.endConstructed()
-		tag = 0
+	p.endConstructed()
+	return nil
+}
+
+// planList plans the BER encoding of a SEQUENCE OF or SET OF value dv.
+func planList(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	if b.Index == nil && b.Elems == nil {
+		return &asn1.UnsupportedTypeError{Type: b.Type}
 	}
-	return marshal(p, v, tag)
+	if b.Schema.Builtin == asn1.BuiltinSetOf && options.Test(p.opts, options.FlagBERSortedSetOf) {
+		return planSortedSetOf(p, b, dv, valueTag)
+	}
+	if b.Index == nil {
+		h := tlv.Header{Tag: valueTag, Constructed: true, Length: tlv.LengthIndefinite}
+		p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v: dv, b: b}})
+		return nil
+	}
+	p.beginConstructed(valueTag)
+	for i := range b.Len(dv) {
+		if err := planValue(p, b.Elem, b.Index(dv, i)); err != nil {
+			return err
+		}
+	}
+	p.endConstructed()
+	return nil
+}
+
+// planSortedSetOf plans a sorted BER/DER SET OF by pre-encoding each element
+// and sorting the encoded byte slices lexicographically.
+func planSortedSetOf(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	p.beginConstructed(valueTag)
+	start := len(p.values)
+	s := newEncodeState(p.opts)
+	defer s.release()
+	encodeElem := func(ev reflect.Value) error {
+		h, data, err := s.encodeBytes(b.Elem, ev, p.depth)
+		if err != nil {
+			return err
+		}
+		p.values = append(p.values, planEntry{h: h, data: data, raw: true})
+		return nil
+	}
+	if b.Index != nil {
+		for i := range b.Len(dv) {
+			if err := encodeElem(b.Index(dv, i)); err != nil {
+				return err
+			}
+		}
+	} else {
+		for ev := range b.Elems(dv) {
+			if err := encodeElem(ev); err != nil {
+				return err
+			}
+		}
+	}
+	slices.SortFunc(p.values[start:], func(a, b planEntry) int { return bytes.Compare(a.data, b.data) })
+	p.endConstructed()
+	return nil
 }
 
 // initialBufSize is the capacity of the first shared buffer of an encodePlan.
@@ -351,14 +461,35 @@ func (p *encodePlan) measure(i int) (size, next int) {
 	return tlv.CombinedLength(tlv.HeaderSize(pe.h), pe.h.Length), next
 }
 
-// write writes the planned data values to e.
+// reset clears p for reuse. Large slices are dropped so a single large value
+// does not retain memory.
+func (p *encodePlan) reset() {
+	const maxSize = 64 << 10 // like fmt
+	if cap(p.values)*int(unsafe.Sizeof(planEntry{})) > maxSize {
+		p.values = nil
+	} else {
+		clear(p.values)
+		p.values = p.values[:0]
+	}
+	if cap(p.buf) > maxSize {
+		p.buf = nil
+	} else {
+		p.buf = p.buf[:0]
+	}
+	p.depth = 0
+}
+
+// write writes the planned data values to e, advances e past the last data
+// value, and resets p.
 func (p *encodePlan) write(e *tlv.Encoder) error {
+	defer p.reset()
 	for i := range p.values {
 		if err := p.values[i].write(e); err != nil {
 			return err
 		}
 	}
-	return nil
+	// The data value is complete, so e can advance past it.
+	return tlvinternal.FinishPrimitive(e)
 }
 
 // WriteBER writes a constructed data value with the header h. The planned data
@@ -454,21 +585,39 @@ func newEncodeState(opts asn1.Options) *encodeState {
 // release returns s to the pool. Large slices are not kept, so that the pool
 // does not hold memory that a single large value needed.
 func (s *encodeState) release() {
-	const maxSize = 64 << 10 // like fmt
-	if cap(s.values)*int(unsafe.Sizeof(planEntry{})) > maxSize {
-		s.values = nil
-	} else {
-		clear(s.values)
-		s.values = s.values[:0]
-	}
-	if cap(s.buf) > maxSize {
-		s.buf = nil
-	} else {
-		s.buf = s.buf[:0]
-	}
-	s.depth = 0
+	s.reset()
 	s.enc.Reset(nil)
 	encodeStatePool.Put(s)
+}
+
+// encodeBytes plans and encodes v at use site u to a fresh byte slice,
+// returning the header and encoded bytes. depth is the number of constructed
+// data values that contain v. s is reset before returning and can be reused.
+func (s *encodeState) encodeBytes(u binding.Use[*berCodec], v reflect.Value, depth int) (tlv.Header, []byte, error) {
+	s.depth = depth // for max nesting depth
+	if err := planValue(&s.encodePlan, u, v); err != nil {
+		return tlv.Header{}, nil, err
+	}
+	if n := s.finalize(); n != tlv.LengthIndefinite {
+		s.out.Grow(n)
+	}
+	var h tlv.Header
+	if len(s.values) > 0 {
+		h = s.values[0].h
+	}
+	s.enc.Reset(&s.out, &s.opts)
+	err := s.write(&s.enc)
+	data := s.out.Bytes()
+	// The caller owns data, so the buffer must not be reused.
+	s.out = bytes.Buffer{}
+	if err != nil {
+		return tlv.Header{}, nil, err
+	}
+	// The same conversion as in the tlv encoder.
+	if h.Constructed && options.Test(s.opts, options.FlagTLVIndefiniteLength) {
+		h.Length = tlv.LengthIndefinite
+	}
+	return h, data, nil
 }
 
 //endregion
@@ -479,71 +628,35 @@ func (s *encodeState) release() {
 //
 // Marshal uses the reflect package. See the package documentation of the asn1
 // package for how Go types translate to ASN.1 types. If a value cannot be
-// encoded, Marshal returns an [UnsupportedTypeError]. If a value is not valid
-// for its ASN.1 type, Marshal returns an [EncodeError].
+// encoded, Marshal returns an [asn1.UnsupportedTypeError]. If a value is not
+// valid for its ASN.1 type, Marshal returns an [EncodeError].
 //
 // Encoding consists of two phases. In the first phase, the data values are
 // planned (to compute the length of constructed elements). In the second phase
 // the planned values are written to the underlying writer. If an error occurs
 // during planning, nothing is written.
 func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
-	params, err := newFieldParameters(opts...)
-	if err != nil {
-		return nil, errors.New("ber: invalid options: " + err.Error())
-	}
 	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return nil, &UnsupportedTypeError{}
-	}
-	_, b, err := codecFor(rv.Type()).encodeToBytes(rv, params, options.New(opts...), 0)
-	return b, err
-}
-
-// encodeToBytes returns the header and the encoding of v with the options opts.
-// c must be the codec for the type of v. depth is the number of constructed data
-// values that contain v.
-func (c *codec) encodeToBytes(v reflect.Value, params fieldParameters, opts asn1.Options, depth int) (tlv.Header, []byte, error) {
-	s := newEncodeState(opts)
-	defer s.release()
-	s.depth = depth // for max nesting depth
-	if err := c.planValue(&s.encodePlan, v, params); err != nil {
-		return tlv.Header{}, nil, err
-	}
-	if n := s.finalize(); n != tlv.LengthIndefinite {
-		s.out.Grow(n)
-	}
-	s.enc.Reset(&s.out, &s.opts)
-	err := s.write(&s.enc)
-	b := s.out.Bytes()
-	// The caller owns b, so the buffer must not be reused.
-	s.out = bytes.Buffer{}
+	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
 	if err != nil {
-		return tlv.Header{}, nil, err
+		return nil, err
 	}
-	var h tlv.Header
-	if len(s.values) > 0 {
-		h = s.values[0].h
-	}
-	// The same conversion as in the tlv encoder.
-	if h.Constructed && options.Test(opts, options.FlagTLVIndefiniteLength) {
-		h.Length = tlv.LengthIndefinite
-	}
-	return h, b, nil
+	s := newEncodeState(options.New(opts...))
+	defer s.release()
+	_, data, err := s.encodeBytes(u, rv, 0)
+	return data, err
 }
 
 // MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.
 func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
+	rv := reflect.ValueOf(v)
+	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
+	if err != nil {
+		return err
+	}
 	s := newEncodeState(options.New(opts...))
 	defer s.release()
-	params, err := newFieldParameters(opts...)
-	if err != nil {
-		return errors.New("ber: invalid options: " + err.Error())
-	}
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return &UnsupportedTypeError{}
-	}
-	if err := codecFor(rv.Type()).planValue(&s.encodePlan, rv, params); err != nil {
+	if err := planValue(&s.encodePlan, u, rv); err != nil {
 		return err
 	}
 	s.finalize()
@@ -554,36 +667,23 @@ func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 // MarshalEncode writes the BER encoding of v to e. See [Marshal] for details.
 // opts are merged with existing options on e, with opts taking precedence.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
-	params, err := newFieldParameters(opts...)
+	rv := reflect.ValueOf(v)
+	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
 	if err != nil {
-		return errors.New("ber: invalid options: " + err.Error())
+		return err
 	}
 	if o := options.New(opts...); o != (asn1.Options{}) {
 		prev := tlvinternal.SetOptions(e, options.New(e.Options(), o))
 		defer tlvinternal.SetOptions(e, prev)
 	}
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return &UnsupportedTypeError{}
-	}
-	return codecFor(rv.Type()).encodeTo(e, rv, params)
-}
-
-// encodeTo plans and writes the data value for v to e. c must be the codec
-// for the type of v.
-func (c *codec) encodeTo(e *tlv.Encoder, v reflect.Value, params fieldParameters) error {
 	s := newEncodeState(e.Options())
 	defer s.release()
 	s.depth = e.StackDepth() // for max nesting depth
-	if err := c.planValue(&s.encodePlan, v, params); err != nil {
+	if err := planValue(&s.encodePlan, u, rv); err != nil {
 		return err
 	}
 	s.finalize()
-	if err := s.write(e); err != nil {
-		return err
-	}
-	// The data value is complete, so e can advance past it.
-	return tlvinternal.FinishPrimitive(e)
+	return s.write(e)
 }
 
 //endregion

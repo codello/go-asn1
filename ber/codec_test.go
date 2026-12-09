@@ -10,14 +10,13 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
-	"time"
 
 	"codello.dev/asn1"
 )
 
 type recursiveList struct {
 	Value int
-	Next  *recursiveList `asn1:"optional,omitzero"`
+	Next  *recursiveList `asn1:"optional"`
 }
 
 type recursiveTree struct {
@@ -174,7 +173,7 @@ func TestCodec_Interface(t *testing.T) {
 		t.Parallel()
 		var v struct{ A fmt.Stringer }
 		err := Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &v)
-		if _, ok := errors.AsType[*InvalidDecodeError](err); !ok {
+		if _, ok := errors.AsType[*asn1.InvalidDecodeError](err); !ok {
 			t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
 		}
 	})
@@ -182,37 +181,16 @@ func TestCodec_Interface(t *testing.T) {
 
 func TestCodec_InterfaceNull(t *testing.T) {
 	t.Parallel()
-	type nullable struct {
-		A any `asn1:"tag:0,explicit,nullable"`
+	got, err := Marshal(struct{ A any }{asn1.Null{}})
+	want := []byte{0x30, 0x02, 0x05, 0x00}
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, want)
 	}
-	tests := map[string]struct {
-		val  any
-		data []byte
-		want any // decoded value of val, if different
-	}{
-		"Null":        {struct{ A any }{asn1.Null{}}, []byte{0x30, 0x02, 0x05, 0x00}, nil},
-		"NullableNil": {nullable{}, []byte{0x30, 0x04, 0xA0, 0x02, 0x05, 0x00}, nil},
-		// Nil and NULL have the same encoding. A nullable value decodes as nil.
-		"NullableNull": {nullable{asn1.Null{}}, []byte{0x30, 0x04, 0xA0, 0x02, 0x05, 0x00}, nullable{}},
+	var v struct{ A any }
+	if err = Unmarshal(want, &v); err != nil || v.A != (asn1.Null{}) {
+		t.Errorf("Unmarshal() = (%v, %v), want (asn1.Null{}, nil)", v.A, err)
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			got, err := Marshal(tt.val)
-			if err != nil || !bytes.Equal(got, tt.data) {
-				t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.data)
-			}
-			want := tt.val
-			if tt.want != nil {
-				want = tt.want
-			}
-			v := reflect.New(reflect.TypeOf(tt.val))
-			if err = Unmarshal(tt.data, v.Interface()); err != nil || v.Elem().Interface() != want {
-				t.Errorf("Unmarshal() = (%v, %v), want (%v, nil)", v.Elem().Interface(), err, want)
-			}
-		})
-	}
-	t.Run("NilWithoutNullable", func(t *testing.T) {
+	t.Run("Nil", func(t *testing.T) {
 		t.Parallel()
 		if _, err := Marshal(struct{ A any }{}); !errors.As(err, new(*EncodeError)) {
 			t.Errorf("Marshal() error = %v, want EncodeError", err)
@@ -225,41 +203,10 @@ func TestCodec_SelfReference(t *testing.T) {
 	var v any
 	v = &v
 	_, err := Marshal(v)
-	if _, ok := errors.AsType[*UnsupportedTypeError](err); !ok {
-		t.Errorf("Marshal() error = %v, want UnsupportedTypeError", err)
+	if _, ok := errors.AsType[*EncodeError](err); !ok {
+		t.Errorf("Marshal() error = %v, want EncodeError", err)
 	}
 	if err = Unmarshal([]byte{0x02, 0x01, 0x05}, v); err != nil || v != 5 {
 		t.Errorf("Unmarshal() = %v, v = %v, want nil, 5", err, v)
-	}
-}
-
-func TestCodec_OmitZeroPointer(t *testing.T) {
-	t.Parallel()
-	type omit struct {
-		A *int       `asn1:"omitzero"`
-		B *time.Time `asn1:"omitzero"`
-		C any        `asn1:"omitzero"`
-	}
-	zero := 0
-	tests := map[string]struct {
-		val  omit
-		want []byte
-	}{
-		"Nil": {omit{}, []byte{0x30, 0x00}},
-		// A pointer to a zero value is not zero.
-		"PointerToZero": {omit{A: &zero}, []byte{0x30, 0x03, 0x02, 0x01, 0x00}},
-		// The IsZero method of the element type is used.
-		"IsZeroMethod": {omit{B: &time.Time{}}, []byte{0x30, 0x00}},
-		// An interface that holds a zero value is not zero.
-		"InterfaceWithZero": {omit{C: 0}, []byte{0x30, 0x03, 0x02, 0x01, 0x00}},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			got, err := Marshal(tt.val)
-			if err != nil || !bytes.Equal(got, tt.want) {
-				t.Errorf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.want)
-			}
-		})
 	}
 }

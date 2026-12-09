@@ -45,6 +45,9 @@ import (
 // encoded into BER. In most cases, a Flag should be used on an optional type.
 type Flag bool
 
+// ASN1Schema implements [asn1.SchemaDefiner]. A Flag is natively an open type.
+func (Flag) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
+
 // maxDepth is the maximum nesting depth of data values. It prevents a stack
 // overflow from recursive Go types and from cyclic values.
 const maxDepth = 10000
@@ -61,6 +64,9 @@ const maxDepth = 10000
 // values are not validated. For example, a RawValue can contain a BOOLEAN value
 // that [DER] does not permit.
 type RawValue []byte
+
+// ASN1Schema implements [asn1.SchemaDefiner]. A RawValue is natively an open type.
+func (RawValue) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
 
 // Header returns the header of the data value in v and the number of bytes of
 // the header. Header does not validate the rest of v.

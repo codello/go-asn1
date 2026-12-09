@@ -58,7 +58,7 @@ func TestStruct(t *testing.T) {
 				B int
 				_ asn1.Extensible
 				C int
-			}{}, 5,
+			}{}, 3,
 		},
 		"Group": {
 			struct {
@@ -67,14 +67,14 @@ func TestStruct(t *testing.T) {
 				G *Embedded `asn1:"group"`
 				_ asn1.Extensible
 				C int
-			}{}, 7,
+			}{}, 4,
 		},
 		"EmbeddedGroup": {
 			struct {
 				A int
 				asn1.Extensible
 				*Embedded `asn1:"group"`
-			}{}, 5,
+			}{}, 3,
 		},
 		"Inline": {
 			struct {
@@ -110,12 +110,12 @@ func TestStruct(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fs, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
+			layout, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
 			if err != nil {
 				t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
 			}
-			if got := len(fs); got != tt.want {
-				t.Errorf("len(fields.Struct[asn1.Tag]()) = %v, want %v", got, tt.want)
+			if got := len(layout.Fields); got != tt.want {
+				t.Errorf("len(fields.Struct[asn1.Tag]().Fields) = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -129,12 +129,12 @@ func TestStruct_Index(t *testing.T) {
 		Embedded
 	}
 	v := reflect.ValueOf(outer{"x", Embedded{1, 2}})
-	fs, err := fields.Struct[asn1.Tag](v.Type())
+	layout, err := fields.Struct[asn1.Tag](v.Type())
 	if err != nil {
 		t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
 	}
 	var got []any
-	for _, f := range fs {
+	for _, f := range layout.Fields {
 		got = append(got, v.FieldByIndex(f.Index).Interface())
 	}
 	if want := []any{"x", 1, 2}; !reflect.DeepEqual(got, want) {
@@ -156,8 +156,8 @@ func TestParse(t *testing.T) {
 		"ClassAfter":  {"tag:5,private", fields.Parameters[asn1.Tag]{Tag: asn1.ClassPrivate | 5}},
 		"Universal":   {"universal,tag:16", fields.Parameters[asn1.Tag]{Tag: asn1.ClassUniversal | 16}},
 		"Explicit":    {"explicit,tag:0", fields.Parameters[asn1.Tag]{Tag: asn1.ClassContextSpecific, Explicit: true}},
-		"All": {"tag:1,explicit,optional,omitzero,nullable", fields.Parameters[asn1.Tag]{
-			Tag: asn1.ClassContextSpecific | 1, Explicit: true, Optional: true, OmitZero: true, Nullable: true}},
+		"All": {"tag:1,explicit,optional", fields.Parameters[asn1.Tag]{
+			Tag: asn1.ClassContextSpecific | 1, Explicit: true, Optional: true}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -192,7 +192,6 @@ func TestParse_Errors(t *testing.T) {
 		"ClassWithoutTag":  {"application", "class without tag number"},
 		"ExplicitNoTag":    {"explicit", "explicit without tag number"},
 		"UniversalZero":    {"universal,tag:0", "reserved"},
-		"NullableImplicit": {"tag:0,nullable", "nullable with implicit tag"},
 		"IgnoreWithOthers": {"-,optional", `option "-"`},
 	}
 	for name, tt := range tests {
@@ -220,12 +219,9 @@ func TestStruct_Error(t *testing.T) {
 		"EmbeddedOptional": struct {
 			A `asn1:"optional"`
 		}{},
-		"EmbeddedNullable": struct {
-			A `asn1:"nullable"`
-		}{},
 		"Extensible": struct {
 			B int
-			A asn1.Extensible `asn1:"omitzero"`
+			A asn1.Extensible `asn1:"optional"`
 		}{},
 	}
 	for name, v := range tests {
@@ -329,22 +325,36 @@ func TestStruct_Group(t *testing.T) {
 	}
 }
 
-func TestStruct_GroupLen(t *testing.T) {
+func TestStruct_GroupLayout(t *testing.T) {
 	t.Parallel()
 	type G struct{ A, B int }
-	fs, err := fields.Struct[asn1.Tag](reflect.TypeFor[struct {
+	layout, err := fields.Struct[asn1.Tag](reflect.TypeFor[struct {
 		_ asn1.Extensible
 		G *G `asn1:"group"`
 		C int
+		_ asn1.Extensible
+		D int
 	}]())
 	if err != nil {
 		t.Fatalf("fields.Struct[asn1.Tag]() error = %v", err)
 	}
-	if g := fs[1]; !g.Params.Group || g.GroupLen != 2 {
-		t.Errorf("fields.Struct[asn1.Tag]()[1] = %+v, want group with Len 2", g)
+	if !layout.Extensible {
+		t.Error("layout.Extensible = false, want true")
 	}
-	if got, want := fs[3].Index, []int{1, 1}; !slices.Equal(got, want) {
-		t.Errorf("fields.Struct[asn1.Tag]()[3].Index = %v, want %v", got, want)
+	if len(layout.Fields) != 4 {
+		t.Fatalf("len(layout.Fields) = %d, want 4", len(layout.Fields))
+	}
+	if f := layout.Fields[0]; f.Name != "A" || f.Extension != 1 || f.GroupDepth != 1 || !slices.Equal(f.Index, []int{1, 0}) {
+		t.Errorf("Fields[0] = %+v, want A in group 1 depth 1 index [1 0]", f)
+	}
+	if f := layout.Fields[1]; f.Name != "B" || f.Extension != 1 || f.GroupDepth != 1 || !slices.Equal(f.Index, []int{1, 1}) {
+		t.Errorf("Fields[1] = %+v, want B in group 1 depth 1 index [1 1]", f)
+	}
+	if f := layout.Fields[2]; f.Name != "C" || f.Extension != int(asn1.ExtensionAddition) || f.GroupDepth != 0 {
+		t.Errorf("Fields[2] = %+v, want C standalone addition", f)
+	}
+	if f := layout.Fields[3]; f.Name != "D" || f.Extension != int(asn1.ExtensionRoot2) || f.GroupDepth != 0 {
+		t.Errorf("Fields[3] = %+v, want D root2", f)
 	}
 }
 
@@ -448,15 +458,15 @@ func TestStruct_Unexported(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			fs, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
+			layout, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
 			if tt.want < 0 {
 				if err == nil {
 					t.Errorf("fields.Struct[asn1.Tag]() returned no error")
 				}
 				return
 			}
-			if err != nil || len(fs) != tt.want {
-				t.Errorf("fields.Struct[asn1.Tag]() = (%d fs, %v), want (%d fs, nil)", len(fs), err, tt.want)
+			if err != nil || len(layout.Fields) != tt.want {
+				t.Errorf("fields.Struct[asn1.Tag]() = (%d fs, %v), want (%d fs, nil)", len(layout.Fields), err, tt.want)
 			}
 		})
 	}

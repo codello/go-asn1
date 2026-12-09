@@ -18,6 +18,14 @@ const startDetectingCyclesAfter = 8
 // concrete non-pointer, non-interface value. It returns an error if v contains
 // a nil pointer, a nil interface, or a pointer cycle.
 func Deref(v reflect.Value) (reflect.Value, error) {
+	if k := v.Kind(); k != reflect.Pointer && k != reflect.Interface && k != reflect.Invalid {
+		return v, nil
+	}
+	return derefSlow(v)
+}
+
+// derefSlow handles invalid, pointer, and interface values for [Deref].
+func derefSlow(v reflect.Value) (reflect.Value, error) {
 	if !v.IsValid() {
 		return reflect.Value{}, errors.New("invalid value")
 	}
@@ -50,6 +58,14 @@ func Deref(v reflect.Value) (reflect.Value, error) {
 // Reference cycles are broken by zeroing the interface value that closes the
 // cycle.
 func Alloc(v reflect.Value) (reflect.Value, error) {
+	if k := v.Kind(); k != reflect.Pointer && k != reflect.Interface && v.CanSet() {
+		return v, nil
+	}
+	return allocSlow(v)
+}
+
+// allocSlow handles pointer, interface, and unsettable values for [Alloc].
+func allocSlow(v reflect.Value) (reflect.Value, error) {
 	if !v.IsValid() {
 		return reflect.Value{}, errors.New("invalid value")
 	}
@@ -102,6 +118,40 @@ loop:
 		return reflect.Value{}, fmt.Errorf("value of type %s is not settable", v.Type())
 	}
 	return v, nil
+}
+
+// DynamicType inspects v without modifying it and returns the dereferenced
+// concrete type held inside v, or nil if v is nil, holds a nil interface, or
+// exceeds the indirection limit.
+func DynamicType(v reflect.Value) reflect.Type {
+	for range startDetectingCyclesAfter {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+		case reflect.Interface:
+			if v.IsNil() {
+				return nil
+			}
+			v = v.Elem()
+			if v.Kind() == reflect.Pointer && v.IsNil() {
+				// Non-nil interface holding a typed nil pointer (e.g. any((*int)(nil))).
+				t := v.Type()
+				for t.Kind() == reflect.Pointer {
+					t = t.Elem()
+				}
+				if t.Kind() == reflect.Interface {
+					return nil
+				}
+				return t
+			}
+		default:
+			return v.Type()
+		}
+	}
+	return nil
 }
 
 // visitPtr records v's pointer address in *seen and reports whether it was

@@ -57,10 +57,6 @@ func WithSchema(s *Schema) TypeOption {
 	return options.WithSchema(s)
 }
 
-// Nullable returns a TypeOption that allows the data value to be NULL. A
-// nullable data value cannot have an IMPLICIT tag.
-func Nullable() TypeOption { return options.Nullable }
-
 // GetOption returns the value of an option in opts, and reports whether the
 // option is set in opts. setter is the function that sets the corresponding
 // option, for example [codello.dev/asn1/tlv.RequireMinimalLength]. If setter

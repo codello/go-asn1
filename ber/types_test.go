@@ -88,9 +88,6 @@ func paramsOptions(params string) []asn1.Option {
 	} else if p.Tag != 0 {
 		opts = append(opts, asn1.Implicit(p.Tag))
 	}
-	if p.Nullable {
-		opts = append(opts, asn1.Nullable())
-	}
 	return opts
 }
 
@@ -343,23 +340,11 @@ func TestBytesCodec_NonNilSlice(t *testing.T) {
 
 func TestNullCodec(t *testing.T) {
 	t.Parallel()
-	testCodec(t, nil, map[string]testCase[any]{
-		// Marshal
-		"AnyPointer":       {val: (*any)(nil), params: "nullable", data: []byte{0x05, 0x00}},
-		"IntPointer":       {val: (*int)(nil), params: "nullable", data: []byte{0x05, 0x00}},
-		"InterfacePointer": {val: (*Marshaler)(nil), params: "nullable", data: []byte{0x05, 0x00}},
-		"Null":             {val: new(asn1.Null), data: []byte{0x05, 0x00}},
-	}, nil)
-	// Unmarshal
-	testCodec(t, nil, nil, map[string]testCase[*any]{
-		"AnyPointer":   {data: []byte{0x05, 0x00}, val: nil, params: "nullable"},
-		"ContentBytes": {data: []byte{0x05, 0x01, 0x01}, params: "nullable", wantErr: &SyntaxError{}},
-	})
-	testCodec(t, nil, nil, map[string]testCase[*int]{"IntPointer": {data: []byte{0x05, 0x00}, val: nil, params: "nullable"}})
-	testCodec(t, nil, nil, map[string]testCase[*Unmarshaler]{"InterfacePointer": {data: []byte{0x05, 0x00}, val: nil, params: "nullable"}})
-	testCodec(t, nil, nil, map[string]testCase[asn1.Null]{
-		"Null":        {data: []byte{0x05, 0x00}, val: asn1.Null{}},
-		"Constructed": {data: []byte{0x25, 0x00}, wantErr: &SyntaxError{}},
+	testCodec(t, map[string]testCase[asn1.Null]{
+		"Null": {val: asn1.Null{}, data: []byte{0x05, 0x00}},
+	}, nil, map[string]testCase[asn1.Null]{
+		"ContentBytes": {data: []byte{0x05, 0x01, 0x01}, wantErr: &SyntaxError{}},
+		"Constructed":  {data: []byte{0x25, 0x00}, wantErr: &SyntaxError{}},
 	})
 }
 
@@ -1117,17 +1102,34 @@ func TestRawValue(t *testing.T) {
 		"Constructed":      {val: RawValue{0x66, 0x03, 0x02, 0x01, 0x02}, data: []byte{0x66, 0x03, 0x02, 0x01, 0x02}},
 		"Indefinite": {val: RawValue{0x66, 0x80, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00},
 			data: []byte{0x66, 0x80, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00}},
-		"Implicit": {val: RawValue{0x81, 0x01, 0x05}, params: "tag:1", data: []byte{0x81, 0x01, 0x05}},
 		"Explicit": {val: RawValue{0x02, 0x01, 0x05}, params: "tag:1,explicit", data: []byte{0xA1, 0x03, 0x02, 0x01, 0x05}},
 	}, map[string]testCase[RawValue]{
-		"Nil":              {val: nil, wantErr: &EncodeError{}},
-		"Truncated":        {val: RawValue{0x04, 0x03, 0x01}, wantErr: &EncodeError{}},
-		"TrailingData":     {val: RawValue{0x04, 0x01, 0x01, 0x00}, wantErr: &EncodeError{}},
-		"InvalidChild":     {val: RawValue{0x66, 0x02, 0x01, 0x02}, wantErr: &EncodeError{}},
-		"EndOfContents":    {val: RawValue{0x00, 0x00}, wantErr: &EncodeError{}},
-		"ImplicitMismatch": {val: RawValue{0x02, 0x01, 0x05}, params: "tag:1", wantErr: &EncodeError{}},
+		"Nil":           {val: nil, wantErr: &EncodeError{}},
+		"Truncated":     {val: RawValue{0x04, 0x03, 0x01}, wantErr: &EncodeError{}},
+		"TrailingData":  {val: RawValue{0x04, 0x01, 0x01, 0x00}, wantErr: &EncodeError{}},
+		"InvalidChild":  {val: RawValue{0x66, 0x02, 0x01, 0x02}, wantErr: &EncodeError{}},
+		"EndOfContents": {val: RawValue{0x00, 0x00}, wantErr: &EncodeError{}},
 	}, map[string]testCase[RawValue]{
 		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: &tlv.SyntaxError{}},
+	})
+	t.Run("ImplicitWithSchema", func(t *testing.T) {
+		t.Parallel()
+		s := (&asn1.Schema{Builtin: asn1.BuiltinInteger}).With(asn1.Implicit(asn1.ClassContextSpecific | 1))
+		want := RawValue{0x81, 0x01, 0x05}
+		got, err := Marshal(want, asn1.WithSchema(s))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, want)
+		}
+		var dec RawValue
+		if err := Unmarshal(want, &dec, asn1.WithSchema(s)); err != nil || !bytes.Equal(dec, want) {
+			t.Fatalf("Unmarshal() = (% X, %v), want (% X, nil)", dec, err, want)
+		}
+		if _, err := Marshal(RawValue{0x02, 0x01, 0x05}, asn1.WithSchema(s)); !errors.As(err, new(*EncodeError)) {
+			t.Errorf("Marshal() with mismatched tag error = %v, want EncodeError", err)
+		}
+		if err := Unmarshal([]byte{0x02, 0x01, 0x05}, &dec, asn1.WithSchema(s)); !errors.As(err, new(*StructuralError)) {
+			t.Errorf("Unmarshal() with mismatched tag error = %v, want StructuralError", err)
+		}
 	})
 }
 
@@ -1213,7 +1215,7 @@ func TestRawValue_IsValid(t *testing.T) {
 
 func TestMarshal_Map(t *testing.T) {
 	t.Parallel()
-	if _, err := Marshal(map[int]struct{}{1: {}}); !errors.As(err, new(*UnsupportedTypeError)) {
+	if _, err := Marshal(map[int]struct{}{1: {}}); !errors.As(err, new(*asn1.UnsupportedTypeError)) {
 		t.Errorf("Marshal() error = %v, want UnsupportedTypeError", err)
 	}
 }

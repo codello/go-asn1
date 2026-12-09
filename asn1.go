@@ -31,13 +31,11 @@
 //     REAL type. The supported size is limited by the Go type.
 //   - Go types with an underlying integer type correspond to the ASN.1 ENUMERATED
 //     type.
-//   - The Go string type corresponds to ASN.1 UTF8String type. A string can be
-//     decoded from any ASN.1 string type defined in this package.
+//   - The Go string type corresponds to the ASN.1 UTF8String type.
 //   - A byte slice or byte array corresponds to the ASN.1 OCTET STRING.
 //   - Types that implement [encoding.BinaryMarshaler] or
 //     [encoding.BinaryUnmarshaler] correspond to the ASN.1 OCTET STRING.
-//   - The type [time.Time] corresponds to the ASN.1 TIME type. A [time.Time]
-//     value can be decoded from any ASN.1 time type defined in this package.
+//   - The type [time.Time] corresponds to the ASN.1 TIME type.
 //   - Go slices and arrays correspond to the ASN.1 SEQUENCE type. Their
 //     elements define the contents of the SEQUENCE.
 //   - Go structs correspond to the ASN.1 SEQUENCE type. The struct fields define
@@ -91,8 +89,6 @@
 //	universal   specifies that a UNIVERSAL tag is used
 //	explicit    mark the field as explicit
 //	optional    marks the field as ASN.1 OPTIONAL
-//	omitzero    omit this field if it is a zero value
-//	nullable    allows ASN.1 NULL for this data value
 //	group       marks the field as an extension addition group
 //	inline      treats the fields of the field as fields of the surrounding struct
 //
@@ -110,18 +106,9 @@
 //
 // ASN.1 OPTIONAL types can be marked with an `asn1:"optional"` tag. If a value
 // for an optional type is absent during decoding, no error is generated and the
-// field is left unmodified. Optionality during encoding is controlled via the
-// `asn1:"omitzero"` tag. If "omitzero" is present and the value for a field is
-// the zero value, the field will be omitted during encoding. If a type
-// implements IsZero() bool, that method is consulted, otherwise the zero value
-// for its type will be used. Usually this should be paired with "optional" to
-// ensure consistent encodes and decodes for a type.
-//
-// The `asn1:"nullable"` struct tag indicates that the type may contain an ASN.1
-// NULL instead of an actual value for the type. If NULL is encountered for a
-// "nullable" field, the field is set to its zero value. During encoding NULL is
-// written if the field contains the zero value for its type. Usually "nullable"
-// is used with pointer types.
+// field is left unmodified. During encoding, a nil pointer, interface, slice,
+// map, or function field marked as optional is omitted. Non-nilable optional
+// fields are always encoded. Default values can be configured via a [Schema].
 //
 // The `asn1:"group"` struct tag marks an ASN.1 extension addition group. The
 // field must be a pointer to a struct. It cannot have other options. The fields

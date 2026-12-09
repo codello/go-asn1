@@ -38,21 +38,27 @@ type certificate struct {
 }
 
 type tbsCertificate struct {
-	Version              int `asn1:"explicit,tag:0,optional,omitzero"` // DEFAULT v1
+	Version              int `asn1:"explicit,tag:0"` // DEFAULT v1
 	SerialNumber         *big.Int
 	Signature            algorithmIdentifier
 	Issuer               name
 	Validity             validity
 	Subject              name
 	SubjectPublicKeyInfo subjectPublicKeyInfo
-	IssuerUniqueID       asn1.BitString `asn1:"tag:1,optional,omitzero"`
-	SubjectUniqueID      asn1.BitString `asn1:"tag:2,optional,omitzero"`
-	Extensions           []extension    `asn1:"explicit,tag:3,optional,omitzero"`
+	IssuerUniqueID       *asn1.BitString `asn1:"tag:1,optional"`
+	SubjectUniqueID      *asn1.BitString `asn1:"tag:2,optional"`
+	Extensions           []extension     `asn1:"explicit,tag:3,optional"`
+}
+
+func (tbsCertificate) ASN1Schema() *asn1.Schema {
+	s := asn1.ReflectSchema[tbsCertificate]()
+	s.Components[0].Default = 0
+	return s
 }
 
 type algorithmIdentifier struct {
 	Algorithm  asn1.ObjectIdentifier
-	Parameters ber.RawValue `asn1:"optional,omitzero"`
+	Parameters ber.RawValue `asn1:"optional"`
 }
 
 type name []asn1.SetOf[attributeTypeAndValue]
@@ -74,8 +80,14 @@ type subjectPublicKeyInfo struct {
 
 type extension struct {
 	ExtnID    asn1.ObjectIdentifier
-	Critical  bool `asn1:"optional,omitzero"` // DEFAULT FALSE
+	Critical  bool // DEFAULT FALSE
 	ExtnValue []byte
+}
+
+func (extension) ASN1Schema() *asn1.Schema {
+	s := asn1.ReflectSchema[extension]()
+	s.Components[1].Default = false
+	return s
 }
 
 // testCertificates returns certificates that crypto/x509 creates.

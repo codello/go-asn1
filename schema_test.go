@@ -140,14 +140,20 @@ func TestTagging(t *testing.T) {
 
 func TestExtension(t *testing.T) {
 	t.Parallel()
-	if asn1.ExtensionRoot.IsAddition() || asn1.ExtensionRoot.IsGroup() {
-		t.Error("ExtensionRoot should be neither addition nor group")
+	if !asn1.ExtensionRoot.IsValid() || asn1.ExtensionRoot.IsAddition() || asn1.ExtensionRoot.IsGroup() {
+		t.Error("ExtensionRoot should be valid and neither addition nor group")
 	}
-	if !asn1.ExtensionAddition.IsAddition() || asn1.ExtensionAddition.IsGroup() {
-		t.Error("ExtensionAddition should be addition and not group")
+	if !asn1.ExtensionRoot2.IsValid() || asn1.ExtensionRoot2.IsAddition() || asn1.ExtensionRoot2.IsGroup() {
+		t.Error("ExtensionRoot2 should be valid and neither addition nor group")
 	}
-	if g := asn1.Extension(1); !g.IsAddition() || !g.IsGroup() {
-		t.Error("Extension(1) should be both addition and group")
+	if !asn1.ExtensionAddition.IsValid() || !asn1.ExtensionAddition.IsAddition() || asn1.ExtensionAddition.IsGroup() {
+		t.Error("ExtensionAddition should be valid addition and not group")
+	}
+	if g := asn1.Extension(1); !g.IsValid() || !g.IsAddition() || !g.IsGroup() {
+		t.Error("Extension(1) should be valid, addition, and group")
+	}
+	if bad := asn1.Extension(-3); bad.IsValid() || bad.IsAddition() || bad.IsGroup() {
+		t.Error("Extension(-3) should be invalid")
 	}
 }
 
@@ -240,7 +246,7 @@ func TestSchemaFor_Components(t *testing.T) {
 		Implicit dnsName `asn1:"tag:1"`
 		Explicit dnsName `asn1:"explicit,tag:1"`
 		Onto     myTime  `asn1:"tag:2"`
-		Open     any     `asn1:"tag:1"`
+		Open     any     `asn1:"explicit,tag:1"`
 		Untagged myTime
 		Optional *int `asn1:"optional"`
 		_        asn1.Extensible
@@ -258,13 +264,13 @@ func TestSchemaFor_Components(t *testing.T) {
 		{asn1.Component{Name: "Implicit", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: schemaFor[dnsName](t)}, []asn1.Tag{ctx1}},
 		{asn1.Component{Name: "Explicit", Taggings: []asn1.Tagging{{Tag: ctx1, Explicit: true}}, Schema: schemaFor[dnsName](t)}, []asn1.Tag{ctx1, ctx2}},
 		{asn1.Component{Name: "Onto", Taggings: []asn1.Tagging{{Tag: ctx2}}, Schema: schemaFor[myTime](t)}, []asn1.Tag{ctx2, asn1.TagUTCTime}},
-		{asn1.Component{Name: "Open", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: schemaFor[any](t)}, []asn1.Tag{ctx1}},
+		{asn1.Component{Name: "Open", Taggings: []asn1.Tagging{{Tag: ctx1, Explicit: true}}, Schema: schemaFor[any](t)}, []asn1.Tag{ctx1}},
 		{asn1.Component{Name: "Untagged", Schema: schemaFor[myTime](t)}, []asn1.Tag{ctx1, asn1.TagUTCTime}},
 		{asn1.Component{Name: "Optional", Schema: schemaFor[int](t), Optional: true}, []asn1.Tag{asn1.TagInteger}},
 		{asn1.Component{Name: "Added", Schema: schemaFor[int](t), Extension: asn1.ExtensionAddition}, []asn1.Tag{asn1.TagInteger}},
 		{asn1.Component{Name: "G1", Schema: schemaFor[int](t), Extension: 1}, []asn1.Tag{asn1.TagInteger}},
 		{asn1.Component{Name: "G2", Schema: schemaFor[int](t), Extension: 1}, []asn1.Tag{asn1.TagInteger}},
-		{asn1.Component{Name: "Root", Schema: schemaFor[int](t)}, []asn1.Tag{asn1.TagInteger}},
+		{asn1.Component{Name: "Root", Schema: schemaFor[int](t), Extension: asn1.ExtensionRoot2}, []asn1.Tag{asn1.TagInteger}},
 	}
 	s := schemaFor[T](t)
 	if !s.Extensible {
@@ -326,9 +332,7 @@ func TestSchema_With(t *testing.T) {
 		"Nil":             func() { nilSchema.With(asn1.Explicit(ctx1)) },
 		"ComponentSchema": func() { asn1.ComponentSchema[int]().With(asn1.Explicit(ctx1)) },
 		"ImplicitOnOpen":  func() { open.With(asn1.Implicit(ctx1)) },
-		"Nullable":        func() { base.With(asn1.Nullable()) },
 		"ComponentOpen":   func() { (asn1.Component{Schema: open}).With(asn1.Implicit(ctx1)) },
-		"ComponentNull":   func() { (asn1.Component{Schema: base}).With(asn1.Nullable()) },
 		"Derive":          func() { asn1.ReflectSchema[chan int]() },
 		"DeriveOpt":       func() { asn1.ReflectSchema[any](asn1.Implicit(ctx1)) },
 		"DeriveTag": func() {
@@ -522,13 +526,13 @@ func TestSchemaFor_Error(t *testing.T) {
 		"Chan":    {schemaError[chan int](), "type chan int: has no ASN.1 type"},
 		"Map":     {schemaError[map[string]int](), "has no ASN.1 type"},
 		"Func":    {schemaError[func()](), "has no ASN.1 type"},
-		"Path":    {schemaError[outer](), "outer: component List: type []asn1_test.inner: element: type asn1_test.inner: component Bad: type chan int"},
+		"Path":    {schemaError[outer](), "outer: type []asn1_test.inner: type asn1_test.inner: type chan int"},
 		"StructTag": {schemaError[struct {
 			A int `asn1:"bad"`
 		}](), "invalid asn1 tag"},
-		"Nullable": {schemaError[struct {
-			A *int `asn1:"nullable"`
-		}](), "struct field A: nullable is not an ASN.1 type"},
+		"ImplicitOnOpen": {schemaError[struct {
+			A any `asn1:"tag:0"`
+		}](), "IMPLICIT tag for an untagged CHOICE or open type"},
 		"SelfPointer":       {schemaError[selfPointer](), "the type points to itself"},
 		"NilDefiner":        {schemaError[nilDefiner](), "ASN1Schema returned nil"},
 		"DirectRef":         {schemaError[directRef](), "ASN1Schema cannot return ComponentSchema directly"},
@@ -540,7 +544,7 @@ func TestSchemaFor_Error(t *testing.T) {
 		"ComponentsType":    {schemaError[badChoiceType](), "is not a SEQUENCE, SET, or CHOICE"},
 		"NoSchema":          {schemaError[noSchema](), "component c has no schema"},
 		"ModifiedCompRef":   {schemaError[modifiedCompRef](), "component a: ComponentSchema must not be modified"},
-		"ModifiedElemRef":   {schemaError[modifiedElemRef](), "element ComponentSchema must not be modified"},
+		"ModifiedElemRef":   {schemaError[modifiedElemRef](), "element: ComponentSchema must not be modified"},
 		"ForeignInvalid":    {schemaError[badForeignChild](), "component bad: invalid built-in type"},
 	}
 	for name, tt := range tests {
@@ -607,8 +611,37 @@ func TestSchema_Validate(t *testing.T) {
 		"BadExtVal": {&asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Extensible: true,
-			Components: []asn1.Component{{Name: "a", Schema: intSchema, Extension: -2}},
+			Components: []asn1.Component{{Name: "a", Schema: intSchema, Extension: -3}},
 		}, "invalid extension"},
+		"ChoiceRoot2": {&asn1.Schema{
+			Builtin:    asn1.BuiltinChoice,
+			Extensible: true,
+			Components: []asn1.Component{{Name: "a", Schema: intSchema, Extension: asn1.ExtensionRoot2}},
+		}, "CHOICE cannot have root components after extension marker"},
+		"Root2BeforeAdd": {&asn1.Schema{
+			Builtin:    asn1.BuiltinSequence,
+			Extensible: true,
+			Components: []asn1.Component{
+				{Name: "a", Schema: intSchema, Extension: asn1.ExtensionRoot2},
+				{Name: "b", Schema: intSchema, Extension: asn1.ExtensionAddition},
+			},
+		}, "invalid extension section order"},
+		"Root2BeforeRoot": {&asn1.Schema{
+			Builtin:    asn1.BuiltinSequence,
+			Extensible: true,
+			Components: []asn1.Component{
+				{Name: "a", Schema: intSchema, Extension: asn1.ExtensionRoot2},
+				{Name: "b", Schema: intSchema, Extension: asn1.ExtensionRoot},
+			},
+		}, "invalid extension section order"},
+		"RootAfterAdd": {&asn1.Schema{
+			Builtin:    asn1.BuiltinSequence,
+			Extensible: true,
+			Components: []asn1.Component{
+				{Name: "a", Schema: intSchema, Extension: asn1.ExtensionAddition},
+				{Name: "b", Schema: intSchema, Extension: asn1.ExtensionRoot},
+			},
+		}, "invalid extension section order"},
 		"NonContigGroup": {&asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Extensible: true,
@@ -622,6 +655,30 @@ func TestSchema_Validate(t *testing.T) {
 			Builtin:    asn1.BuiltinChoice,
 			Components: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true}},
 		}, "CHOICE alternative cannot be optional"},
+		"ImplicitOpen": {&asn1.Schema{
+			Builtin:  asn1.BuiltinOpen,
+			Taggings: []asn1.Tagging{{Tag: ctx1}},
+		}, "IMPLICIT tag for an untagged CHOICE or open type"},
+		"ImplicitChoice": {&asn1.Schema{
+			Builtin:    asn1.BuiltinChoice,
+			Taggings:   []asn1.Tagging{{Tag: ctx1}},
+			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
+		}, "IMPLICIT tag for an untagged CHOICE or open type"},
+		"ImplicitCompOpen": {&asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{{
+				Name:     "a",
+				Taggings: []asn1.Tagging{{Tag: ctx1}},
+				Schema:   &asn1.Schema{Builtin: asn1.BuiltinOpen},
+			}},
+		}, "IMPLICIT tag for an untagged CHOICE or open type"},
+		"ImplicitElemOpen": {&asn1.Schema{
+			Builtin: asn1.BuiltinSequenceOf,
+			Elem: &asn1.Component{
+				Taggings: []asn1.Tagging{{Tag: ctx1}},
+				Schema:   &asn1.Schema{Builtin: asn1.BuiltinOpen},
+			},
+		}, "IMPLICIT tag for an untagged CHOICE or open type"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -685,6 +742,98 @@ func TestSchemaFor_SharedComponents(t *testing.T) {
 	}
 	if sharedComponents[0].Taggings != nil {
 		t.Errorf("SchemaFor() modified the components of the method: %v", sharedComponents[0].Taggings)
+	}
+}
+
+type (
+	nestedChoice            struct{}
+	nestedChoiceBadRef      struct{}
+	nestedChoiceModifiedRef struct{}
+)
+
+var nestedChoiceElem = asn1.Component{Schema: asn1.ComponentSchema[dnsName]()}
+
+func (nestedChoice) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{
+				Name: "names",
+				Schema: &asn1.Schema{
+					Builtin: asn1.BuiltinSequenceOf,
+					Elem:    &nestedChoiceElem,
+				},
+			},
+			{
+				Name: "pair",
+				Schema: &asn1.Schema{
+					Builtin: asn1.BuiltinSequence,
+					Components: []asn1.Component{
+						{Name: "name", Schema: asn1.ComponentSchema[dnsName]()},
+						{Name: "child", Schema: asn1.ComponentSchema[nestedChoice]()},
+					},
+				},
+			},
+		},
+	}
+}
+
+func (nestedChoiceBadRef) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{
+				Name: "badList",
+				Schema: &asn1.Schema{
+					Builtin: asn1.BuiltinSequenceOf,
+					Elem:    &asn1.Component{Schema: asn1.ComponentSchema[chan int]()},
+				},
+			},
+		},
+	}
+}
+
+func (nestedChoiceModifiedRef) ASN1Schema() *asn1.Schema {
+	r := asn1.ComponentSchema[int]()
+	r.Name = "mutated"
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{
+				Name: "items",
+				Schema: &asn1.Schema{
+					Builtin: asn1.BuiltinSequenceOf,
+					Elem:    &asn1.Component{Schema: r},
+				},
+			},
+		},
+	}
+}
+
+// ComponentSchema references inside nested anonymous schemas are resolved
+// recursively without mutating the caller's schema values.
+func TestSchemaFor_NestedComponentSchema(t *testing.T) {
+	t.Parallel()
+	s := schemaFor[nestedChoice](t)
+	dns := schemaFor[dnsName](t)
+	if got := s.Components[0].Schema.Elem.Schema; got != dns {
+		t.Errorf("names.Elem.Schema = %p, want %p", got, dns)
+	}
+	if nestedChoiceElem.Schema.Builtin != 0 {
+		t.Errorf("SchemaFor() mutated caller's nested ComponentSchema: Builtin = %v", nestedChoiceElem.Schema.Builtin)
+	}
+	pair := s.Components[1].Schema
+	if got := pair.Components[0].Schema; got != dns {
+		t.Errorf("pair.name.Schema = %p, want %p", got, dns)
+	}
+	if got := pair.Components[1].Schema; got != s {
+		t.Errorf("pair.child.Schema = %p, want recursive %p", got, s)
+	}
+	if err := schemaError[nestedChoiceBadRef](); err == nil || !strings.Contains(err.Error(), "nestedChoiceBadRef: type chan int") {
+		t.Errorf("nestedChoiceBadRef error = %v, want type path", err)
+	}
+	if err := schemaError[nestedChoiceModifiedRef](); err == nil || !strings.Contains(err.Error(), "component items: element: ComponentSchema must not be modified") {
+		t.Errorf("nestedChoiceModifiedRef error = %v, want modified error", err)
 	}
 }
 
