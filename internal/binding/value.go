@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// Package binding maps Go types to ASN.1 [asn1.Schema] definitions for encoding
-// rules.
 package binding
 
 import (
@@ -32,7 +30,7 @@ const (
 	KindInt64            // int64
 	KindUint64           // uint64
 	KindBigInt           // *big.Int
-	KindFloat32          // float32 target hint on Binding.ValueKind; Value stores KindFloat64
+	KindFloat32          // float32 target hint on Binding.Kind; Value stores KindFloat64
 	KindFloat64          // float64
 	KindBigFloat         // *big.Float
 	KindBytes            // []byte
@@ -81,7 +79,10 @@ type (
 	oidPtr    *uint
 )
 
-// Value holds a canonical scalar ASN.1 value without heap allocations.
+// Value holds a canonical scalar ASN.1 value, avoiding heap allocations in the
+// common case.
+//
+// Values of time.Time outside the int64 UnixNano range may allocate.
 type Value struct {
 	kind Kind
 	num  uint64 // scalar bits, slice/string length, BitString.BitLength, or UnixNano
@@ -326,7 +327,7 @@ func (v Value) Equal(other Value) bool {
 
 // EqualFor reports whether v and other represent the same abstract ASN.1 value
 // under schema s. If s is a BIT STRING with named bits, trailing zero bits are
-// ignored (Rec. ITU-T X.680, 22.6).
+// ignored (Rec. ITU-T X.680, section 22.6).
 func (v Value) EqualFor(other Value, s *asn1.Schema) bool {
 	switch v.kind {
 	case KindInt64, KindUint64, KindBigInt:
@@ -415,7 +416,7 @@ func equalReals(a, b Value) bool {
 			if math.IsNaN(af) || math.IsNaN(bf) {
 				return math.IsNaN(af) && math.IsNaN(bf)
 			}
-			// In ASN.1 REAL, -0 and +0 are distinct values (X.680, 21.1).
+			// In ASN.1 REAL, -0 and +0 are distinct values (Rec. ITU-T X.680, section 21.1).
 			if af == 0 && bf == 0 {
 				return math.Signbit(af) == math.Signbit(bf)
 			}

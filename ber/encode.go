@@ -26,13 +26,13 @@ import (
 // Marshaler is the interface implemented by types that can encode themselves
 // into BER. Encoding has two steps, because the headers of all data values are
 // needed before the first byte is written. MarshalBER returns the header of the
-// data value and a [DataValue]. Later, the DataValue writes itself.
+// data value and a [DataValue] to be written in the second phase.
 //
 // The length in the header indicates the length of the contents. A constructed
 // data value can use [tlv.LengthIndefinite] if the length is not known.
 //
-// If only *T implements Marshaler, values of type T also use its method. If
-// such a value is not addressable, the method is called on a copy.
+// MarshalBER must return a header that matches the tag of the type's schema.
+// Implement [asn1.SchemaDefiner] to define a custom schema for a type.
 type Marshaler interface {
 	MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error)
 }
@@ -83,8 +83,8 @@ func MarshalPrimitive(tag asn1.Tag, n int, r io.Reader) (tlv.Header, DataValue, 
 //
 // If n is greater than segmentSize, the value uses the constructed form, with
 // segments of segmentSize octets. Only the last segment can be shorter. If
-// segmentSize is 0, the value uses the primitive form. Rec. ITU-T X.690, 9.2
-// requires a segment size of 1000 for CER (see [WithSegmentSize]).
+// segmentSize is 0, the value uses the primitive form. Rec. ITU-T X.690,
+// section 9.2 requires a segment size of 1000 for CER (see [WithSegmentSize]).
 func MarshalOctetString(tag asn1.Tag, n int, r io.Reader, segmentSize int) (tlv.Header, DataValue, error) {
 	if segmentSize < 0 {
 		return tlv.Header{}, nil, errors.New("ber: negative segment size")
@@ -128,7 +128,7 @@ func MarshalOctetString(tag asn1.Tag, n int, r io.Reader, segmentSize int) (tlv.
 //region error types
 
 // EncodeError indicates that a value failed validation during encoding. Errors
-// returned from a [Marshaler] are wrapped in an EncodeError.
+// returned from a [Marshaler] are wrapped in an [EncodeError].
 type EncodeError struct {
 	Value reflect.Value
 	Err   error
@@ -182,9 +182,8 @@ type sequenceElement struct {
 	opts options.TypeOptions
 }
 
-// Append adds v to the end of s. The options apply to v. Append does not encode
-// v. If v cannot be encoded or the options are invalid, [Sequence.MarshalBER]
-// returns the error.
+// Append adds v to the end of s. The options apply to v. If v cannot be encoded
+// or the options are invalid, [Sequence.MarshalBER] returns the error.
 func (s *Sequence) Append(v any, opts ...asn1.TypeOption) {
 	e := sequenceElement{
 		v:    reflect.ValueOf(v),
@@ -235,11 +234,11 @@ type encodePlan struct {
 // planValue adds the data value for v (at use site u) to p.
 func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
 	b := u.Binding
-	if p.depth+len(u.Wrappers) >= maxDepth {
+	if p.depth+len(u.ExplicitTags) >= maxDepth {
 		return &EncodeError{v, errors.New("data value nested too deeply")}
 	}
-	for _, w := range u.Wrappers {
-		p.beginConstructed(w)
+	for _, tag := range u.ExplicitTags {
+		p.beginConstructed(tag)
 	}
 	dv, err := binding.Deref(v)
 	if err != nil {
@@ -253,7 +252,7 @@ func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
 	if err != nil {
 		return err
 	}
-	for range u.Wrappers {
+	for range u.ExplicitTags {
 		p.endConstructed()
 	}
 	return nil
@@ -302,21 +301,23 @@ func planValuer(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 // planStruct plans the BER encoding of a SEQUENCE or SET struct value dv.
 func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
 	p.beginConstructed(valueTag)
-	for i := range b.Components {
-		comp := &b.Components[i]
-		present, err := comp.Present(dv)
-		if err != nil {
-			return &EncodeError{dv, err}
-		}
-		if !present {
-			continue
-		}
-		fv, err := comp.Field(dv, false)
-		if err != nil {
-			return &EncodeError{dv, err}
-		}
-		if err = planValue(p, comp.Use, fv); err != nil {
-			return err
+	for _, list := range [3][]binding.Component[*berCodec]{b.Components, b.Extensions, b.Components2} {
+		for i := range list {
+			comp := &list[i]
+			present, err := comp.Present(dv)
+			if err != nil {
+				return &EncodeError{dv, err}
+			}
+			if !present {
+				continue
+			}
+			fv, err := comp.Field(dv, false)
+			if err != nil {
+				return &EncodeError{dv, err}
+			}
+			if err = planValue(p, comp.Use, fv); err != nil {
+				return err
+			}
 		}
 	}
 	p.endConstructed()
@@ -382,9 +383,9 @@ func planSortedSetOf(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Va
 // initialBufSize is the capacity of the first shared buffer of an encodePlan.
 const initialBufSize = 64
 
-// reserveBuffer returns an empty slice with at least n bytes of free capacity in the
-// shared buffer. Append the contents of a primitive data value to it, then call
-// [encodePlan.keepBuffer].
+// reserveBuffer returns an empty slice with at least n bytes of free capacity
+// in the shared buffer. Append the contents of a primitive data value to it,
+// then call [encodePlan.keepBuffer].
 func (p *encodePlan) reserveBuffer(n int) []byte {
 	if cap(p.buf)-len(p.buf) < n {
 		// The contents in the old buffer stay referenced by their data values,
@@ -394,9 +395,9 @@ func (p *encodePlan) reserveBuffer(n int) []byte {
 	return p.buf[len(p.buf):]
 }
 
-// keepBuffer marks b as used, so that later data values do not overwrite it. b must
-// be the result of appending to the slice returned by [encodePlan.reserveBuffer].
-// keepBuffer returns b.
+// keepBuffer marks b as used, so that later data values do not overwrite it. b
+// must be the result of appending to the slice returned by
+// [encodePlan.reserveBuffer]. keepBuffer returns b.
 func (p *encodePlan) keepBuffer(b []byte) []byte {
 	if len(b) <= cap(p.buf)-len(p.buf) {
 		// append used the free capacity of the shared buffer
@@ -420,7 +421,7 @@ func (p *encodePlan) beginConstructed(tag asn1.Tag) {
 }
 
 // endConstructed ends the innermost constructed data value that is not ended
-// yet. It adds the end-of-contents.
+// yet. It adds the end-of-contents to the plan.
 func (p *encodePlan) endConstructed() {
 	p.depth--
 	p.values = append(p.values, planEntry{})
@@ -439,9 +440,9 @@ func (p *encodePlan) finalize() int {
 	return size
 }
 
-// measure sets the length of the data value at index i, if it is constructed and
-// its elements are in p. measure returns the size of the data value (header and
-// contents) and the index after it.
+// measure sets the length of the data value at index i, if it is constructed
+// and its elements are in p. measure returns the size of the data value (header
+// and contents) and the index after it.
 func (p *encodePlan) measure(i int) (size, next int) {
 	pe := &p.values[i]
 	next = i + 1
@@ -509,10 +510,10 @@ func (p *encodePlan) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 
 //region type planEntry
 
-// planEntry is a data value in an encodePlan. If dv is not nil, dv writes the
-// data value. Otherwise, the data value is written from h and its contents. If
-// raw is true, data is the complete encoding of the data value including the
-// header bytes.
+// planEntry is a data value in an [encodePlan]. If dv is not nil, dv writes the
+// data value. Otherwise, the data value is written from h and data. If raw is
+// true, data is the complete encoding of the data value including the header
+// bytes.
 type planEntry struct {
 	h    tlv.Header
 	data []byte // primitive: contents; raw: complete encoding
@@ -549,12 +550,16 @@ func (pe *planEntry) write(e *tlv.Encoder) error {
 		return err
 	}
 	// Exactly one data value must have been written completely.
-	single := tlvinternal.FinishPrimitive(e) == nil && e.StackDepth() == depth
-	if single {
-		_, n := e.StackIndex(depth)
-		single = n == count+1
+	if err := tlvinternal.FinishPrimitive(e); err != nil {
+		return fmt.Errorf("ber: %T.WriteBER: %w", pe.dv, err)
 	}
-	if !single {
+	if e.StackDepth() > depth {
+		return fmt.Errorf("ber: %T.WriteBER: unclosed constructed data value (missing EndOfContents)", pe.dv)
+	}
+	if e.StackDepth() != depth {
+		return fmt.Errorf("ber: %T.WriteBER: must write exactly one data value", pe.dv)
+	}
+	if _, n := e.StackIndex(depth); n != count+1 {
 		return fmt.Errorf("ber: %T.WriteBER: must write exactly one data value", pe.dv)
 	}
 	return nil
@@ -564,8 +569,8 @@ func (pe *planEntry) write(e *tlv.Encoder) error {
 
 //region type encodeState
 
-// encodeState holds the state of one call of Marshal, MarshalWrite or
-// MarshalEncode. It is reused through a [sync.Pool] to save allocations.
+// encodeState holds the state of one call of [Marshal], [MarshalWrite] or
+// [MarshalEncode]. It is reused through a [sync.Pool] to save allocations.
 type encodeState struct {
 	encodePlan
 	enc tlv.Encoder  // used by Marshal and MarshalWrite
@@ -626,10 +631,10 @@ func (s *encodeState) encodeBytes(u binding.Use[*berCodec], v reflect.Value, dep
 
 // Marshal returns the BER encoding of v. The options apply to the data value.
 //
-// Marshal uses the reflect package. See the package documentation of the asn1
-// package for how Go types translate to ASN.1 types. If a value cannot be
-// encoded, Marshal returns an [asn1.UnsupportedTypeError]. If a value is not
-// valid for its ASN.1 type, Marshal returns an [EncodeError].
+// See [codello.dev/asn1] for how ASN.1 schemas and Go values map to each other.
+// If v cannot be encoded for its schema, Marshal returns an
+// [asn1.UnsupportedTypeError]. If a value is not valid for its ASN.1 type,
+// Marshal returns an [EncodeError].
 //
 // Encoding consists of two phases. In the first phase, the data values are
 // planned (to compute the length of constructed elements). In the second phase

@@ -196,8 +196,8 @@ func TestForScalarTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("For[bool] error = %v", err)
 		}
-		if b.ValueKind != KindBool {
-			t.Errorf("ValueKind = %v, want KindBool", b.ValueKind)
+		if b.Kind != KindBool {
+			t.Errorf("Kind = %v, want KindBool", b.Kind)
 		}
 		var x bool
 		if err := b.Set(reflect.ValueOf(&x).Elem(), BoolValue(true)); err != nil {
@@ -233,8 +233,8 @@ func TestForScalarTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
-		if b.ValueKind != KindInt64 {
-			t.Errorf("ValueKind = %v, want KindInt64", b.ValueKind)
+		if b.Kind != KindInt64 {
+			t.Errorf("Kind = %v, want KindInt64", b.Kind)
 		}
 		var x int8
 		rv := reflect.ValueOf(&x).Elem()
@@ -268,8 +268,8 @@ func TestForScalarTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
-		if b.ValueKind != KindUint64 {
-			t.Errorf("ValueKind = %v, want KindUint64", b.ValueKind)
+		if b.Kind != KindUint64 {
+			t.Errorf("Kind = %v, want KindUint64", b.Kind)
 		}
 		var x uint8
 		rv := reflect.ValueOf(&x).Elem()
@@ -335,8 +335,8 @@ func TestForScalarTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("error = %v", err)
 		}
-		if b.ValueKind != KindBigInt {
-			t.Fatalf("ValueKind = %v, want KindBigInt", b.ValueKind)
+		if b.Kind != KindBigInt {
+			t.Fatalf("Kind = %v, want KindBigInt", b.Kind)
 		}
 		var p *big.Int
 		dv, err := Alloc(reflect.ValueOf(&p).Elem())
@@ -364,7 +364,7 @@ func TestForScalarTypes(t *testing.T) {
 	t.Run("float32 float64 big.Float", func(t *testing.T) {
 		t.Parallel()
 		b32, err := testFor[float32](nil)
-		if err != nil || b32.ValueKind != KindFloat32 {
+		if err != nil || b32.Kind != KindFloat32 {
 			t.Fatalf("For[float32] = %v, %v", b32, err)
 		}
 		var f32 float32
@@ -383,7 +383,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 
 		b64, err := testFor[float64](nil)
-		if err != nil || b64.ValueKind != KindFloat64 {
+		if err != nil || b64.Kind != KindFloat64 {
 			t.Fatalf("For[float64] = %v, %v", b64, err)
 		}
 		var f64 float64
@@ -397,7 +397,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 
 		bbf, err := testFor[big.Float](nil)
-		if err != nil || bbf.ValueKind != KindBigFloat {
+		if err != nil || bbf.Kind != KindBigFloat {
 			t.Fatalf("For[big.Float] = %v, %v", bbf, err)
 		}
 		var bf big.Float
@@ -417,7 +417,7 @@ func TestForScalarTypes(t *testing.T) {
 		t.Parallel()
 		// []byte
 		bs, err := testFor[[]byte](nil)
-		if err != nil || bs.ValueKind != KindBytes {
+		if err != nil || bs.Kind != KindBytes {
 			t.Fatalf("For[[]byte] = %v, %v", bs, err)
 		}
 		var dst []byte
@@ -520,7 +520,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 		for _, tc := range stringCases {
 			b, err := testFor[customString](&asn1.Schema{Builtin: tc.builtin})
-			if err != nil || b.ValueKind != KindString {
+			if err != nil || b.Kind != KindString {
 				t.Fatalf("For[customString](%s) = %v, %v", tc.builtin, b, err)
 			}
 			var s customString
@@ -556,7 +556,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 		for _, tc := range timeCases {
 			b, err := testFor[customTime](&asn1.Schema{Builtin: tc.builtin})
-			if err != nil || b.ValueKind != KindTime {
+			if err != nil || b.Kind != KindTime {
 				t.Fatalf("For[customTime](%s) = %v, %v", tc.builtin, b, err)
 			}
 			var ct customTime
@@ -575,7 +575,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 
 		bd, err := testFor[customDuration](&asn1.Schema{Builtin: asn1.BuiltinDuration})
-		if err != nil || bd.ValueKind != KindDuration {
+		if err != nil || bd.Kind != KindDuration {
 			t.Fatalf("For[customDuration] = %v, %v", bd, err)
 		}
 		var d customDuration
@@ -591,7 +591,7 @@ func TestForScalarTypes(t *testing.T) {
 		if err := bd.Set(reflect.ValueOf(&d).Elem(), DurationValue(-time.Second)); err == nil {
 			t.Error("expected error setting negative duration")
 		}
-		if bInt64, err := testFor[int64](&asn1.Schema{Builtin: asn1.BuiltinDuration}); err != nil || bInt64.ValueKind != KindDuration {
+		if bInt64, err := testFor[int64](&asn1.Schema{Builtin: asn1.BuiltinDuration}); err != nil || bInt64.Kind != KindDuration {
 			t.Errorf("Bind[int64](DURATION) = %v, %v; want KindDuration", bInt64, err)
 		}
 		if _, err := testFor[int32](&asn1.Schema{Builtin: asn1.BuiltinDuration}); err == nil {
@@ -602,7 +602,7 @@ func TestForScalarTypes(t *testing.T) {
 	t.Run("BitString OID RelativeOID Null", func(t *testing.T) {
 		t.Parallel()
 		bbs, err := testFor[customBitString](&asn1.Schema{Builtin: asn1.BuiltinBitString})
-		if err != nil || bbs.ValueKind != KindBitString {
+		if err != nil || bbs.Kind != KindBitString {
 			t.Fatalf("For[customBitString] = %v, %v", bbs, err)
 		}
 		var cbs customBitString
@@ -618,7 +618,7 @@ func TestForScalarTypes(t *testing.T) {
 		}
 
 		boid, err := testFor[customOID](&asn1.Schema{Builtin: asn1.BuiltinOID})
-		if err != nil || boid.ValueKind != KindOID {
+		if err != nil || boid.Kind != KindOID {
 			t.Fatalf("For[customOID] = %v, %v", boid, err)
 		}
 		var coid customOID
@@ -634,12 +634,9 @@ func TestForScalarTypes(t *testing.T) {
 		if err := boid.Set(reflect.ValueOf(&coid).Elem(), OIDValue(asn1.ObjectIdentifier{3, 0})); err == nil {
 			t.Error("expected error setting invalid ObjectIdentifier")
 		}
-		if _, err := testFor[asn1.RelativeOID](&asn1.Schema{Builtin: asn1.BuiltinOID}); err == nil {
-			t.Error("expected RelativeOID to fail binding to OID")
-		}
 
 		broid, err := testFor[customRelativeOID](&asn1.Schema{Builtin: asn1.BuiltinRelativeOID})
-		if err != nil || broid.ValueKind != KindRelativeOID {
+		if err != nil || broid.Kind != KindRelativeOID {
 			t.Fatalf("For[customRelativeOID] = %v, %v", broid, err)
 		}
 		var croid customRelativeOID
@@ -655,12 +652,9 @@ func TestForScalarTypes(t *testing.T) {
 		if err := broid.Set(reflect.ValueOf(&croid).Elem(), RelativeOIDValue(asn1.RelativeOID{})); err == nil {
 			t.Error("expected error setting empty RelativeOID")
 		}
-		if _, err := testFor[asn1.ObjectIdentifier](&asn1.Schema{Builtin: asn1.BuiltinRelativeOID}); err == nil {
-			t.Error("expected ObjectIdentifier to fail binding to RELATIVE-OID")
-		}
 
 		bnull, err := testFor[customEmpty](&asn1.Schema{Builtin: asn1.BuiltinNull})
-		if err != nil || bnull.ValueKind != KindNull {
+		if err != nil || bnull.Kind != KindNull {
 			t.Fatalf("For[customEmpty] = %v, %v", bnull, err)
 		}
 		var ce customEmpty
@@ -684,8 +678,8 @@ func TestPointersAndOpen(t *testing.T) {
 	if err != nil || b != bInt {
 		t.Fatalf("For[**int] = %p, want For[int] = %p, err = %v", b, bInt, err)
 	}
-	if b.ValueKind != KindInt64 {
-		t.Fatalf("ValueKind = %v, want KindInt64", b.ValueKind)
+	if b.Kind != KindInt64 {
+		t.Fatalf("Kind = %v, want KindInt64", b.Kind)
 	}
 	var pp **int
 	if _, err := Deref(reflect.ValueOf(pp)); err == nil {
@@ -978,10 +972,11 @@ func TestStructOptionalDefaultGroupsAndEmbedded(t *testing.T) {
 			t.Fatalf("For[S] error = %v", err)
 		}
 
-		// Present returns false when matching default (across int/uint16, nil ptr, Valuer)
+		// Present returns false when matching default (across int/uint16, ptr, Valuer)
+		seven := 7
 		s := S{
 			Num:    42,
-			Ptr:    nil,
+			Ptr:    &seven,
 			Custom: valuerSetterMap{"v": 9},
 			Bytes:  []byte{1, 2, 3},
 			Open:   "hi",
@@ -990,6 +985,14 @@ func TestStructOptionalDefaultGroupsAndEmbedded(t *testing.T) {
 			if p, err := b.Components[i].Present(reflect.ValueOf(s)); err != nil || p {
 				t.Errorf("component %d matching default: Present = %v, %v; want false, nil", i, p, err)
 			}
+		}
+
+		// Present returns an error for a nil pointer or nil interface on a DEFAULT component.
+		if _, err := b.Components[1].Present(reflect.ValueOf(S{})); err == nil {
+			t.Error("component 1 nil pointer on DEFAULT: Present error = nil, want error")
+		}
+		if _, err := b.Components[4].Present(reflect.ValueOf(S{})); err == nil {
+			t.Error("component 4 nil interface on DEFAULT: Present error = nil, want error")
 		}
 
 		// Present returns true when differing from default
@@ -1132,31 +1135,31 @@ func TestStructOptionalDefaultGroupsAndEmbedded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("For[S] error = %v", err)
 		}
-		if len(b.Components) != 3 {
-			t.Fatalf("len(Components) = %d, want 3", len(b.Components))
+		if len(b.Components) != 1 || len(b.Extensions) != 2 || len(b.Components2) != 0 {
+			t.Fatalf("lens = (%d, %d, %d), want (1, 2, 0)", len(b.Components), len(b.Extensions), len(b.Components2))
 		}
 
 		// Nil group pointer -> group fields absent
 		var s S
-		if p, err := b.Components[1].Present(reflect.ValueOf(s)); err != nil || p {
+		if p, err := b.Extensions[0].Present(reflect.ValueOf(s)); err != nil || p {
 			t.Errorf("nil group B Present = %v, %v", p, err)
 		}
-		if p, err := b.Components[2].Present(reflect.ValueOf(s)); err != nil || p {
+		if p, err := b.Extensions[1].Present(reflect.ValueOf(s)); err != nil || p {
 			t.Errorf("nil group C Present = %v, %v", p, err)
 		}
 
 		// Non-nil group pointer -> mandatory B present, optional nil C absent
 		s.G = &extGroup{B: 5}
-		if p, err := b.Components[1].Present(reflect.ValueOf(s)); err != nil || !p {
+		if p, err := b.Extensions[0].Present(reflect.ValueOf(s)); err != nil || !p {
 			t.Errorf("present group B Present = %v, %v", p, err)
 		}
-		if p, err := b.Components[2].Present(reflect.ValueOf(s)); err != nil || p {
+		if p, err := b.Extensions[1].Present(reflect.ValueOf(s)); err != nil || p {
 			t.Errorf("present group nil C Present = %v, %v", p, err)
 		}
 
 		// Decode lazily allocates group pointer
 		var dst S
-		fv, err := b.Components[1].Field(reflect.ValueOf(&dst).Elem(), true)
+		fv, err := b.Extensions[0].Field(reflect.ValueOf(&dst).Elem(), true)
 		if err != nil || dst.G == nil {
 			t.Fatalf("group Field(true) failed: %v", err)
 		}
@@ -1171,16 +1174,21 @@ func TestStructOptionalDefaultGroupsAndEmbedded(t *testing.T) {
 			asn1.Extensible
 			L []int
 			M *int `asn1:"optional"`
+			_ asn1.Extensible
+			Z int
 		}
 		bExt, err := testFor[standaloneExt](nil)
 		if err != nil {
 			t.Fatalf("Bind[standaloneExt] error = %v", err)
 		}
+		if len(bExt.Components) != 1 || len(bExt.Extensions) != 2 || len(bExt.Components2) != 1 {
+			t.Fatalf("standaloneExt lens = (%d, %d, %d), want (1, 2, 1)", len(bExt.Components), len(bExt.Extensions), len(bExt.Components2))
+		}
 		var se standaloneExt
-		if p, err := bExt.Components[1].Present(reflect.ValueOf(se)); err != nil || !p {
+		if p, err := bExt.Extensions[0].Present(reflect.ValueOf(se)); err != nil || !p {
 			t.Errorf("mandatory extension addition nil slice L Present = %v, %v; want true, nil", p, err)
 		}
-		if p, err := bExt.Components[2].Present(reflect.ValueOf(se)); err != nil || p {
+		if p, err := bExt.Extensions[1].Present(reflect.ValueOf(se)); err != nil || p {
 			t.Errorf("optional extension addition nil M Present = %v, %v; want false, nil", p, err)
 		}
 	})
@@ -1195,7 +1203,7 @@ func TestLists(t *testing.T) {
 		if err != nil {
 			t.Fatalf("For[SetOf[int]] error = %v", err)
 		}
-		if b.Schema.Builtin != asn1.BuiltinSetOf || b.Elem.Binding == nil || b.Elem.Binding.ValueKind != KindInt64 {
+		if b.Schema.Builtin != asn1.BuiltinSetOf || b.Elem.Binding == nil || b.Elem.Binding.Kind != KindInt64 {
 			t.Fatalf("unexpected SetOf binding: %+v", b)
 		}
 
@@ -1315,7 +1323,7 @@ func TestLists(t *testing.T) {
 			Elem:    &asn1.Component{Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
 		}
 		b, err := testFor[[]byte](s)
-		if err != nil || b.Elem.Binding == nil || b.Elem.Binding.ValueKind != KindUint64 {
+		if err != nil || b.Elem.Binding == nil || b.Elem.Binding.Kind != KindUint64 {
 			t.Fatalf("For[[]byte](SequenceOf Integer) = %+v, %v", b, err)
 		}
 	})
@@ -1554,7 +1562,7 @@ func TestCacheCodec(t *testing.T) {
 	}
 	// customDecodeInt has a decode-only codec, so fallback Get is still bound alongside Codec.
 	bNum := bEnv.Components[2].Binding
-	if bNum.Codec != "custom-int" || bNum.Get == nil || bNum.ValueKind != KindInt64 {
+	if bNum.Codec != "custom-int" || bNum.Get == nil || bNum.Kind != KindInt64 {
 		t.Errorf("customDecodeInt binding = %+v, want Codec and fallback Get", bNum)
 	}
 	if v, err := bNum.Get(reflect.ValueOf(customDecodeInt(7))); err != nil || v.Int64() != 7 {
@@ -1670,11 +1678,11 @@ func TestTags(t *testing.T) {
 	}
 
 	uInt, err := bInt.Use(options.TypeOptions{})
-	if err != nil || uInt.Binding != bInt || uInt.Schema != nil {
+	if err != nil || uInt.Binding != bInt {
 		t.Fatalf("bInt.Use(none) = (%+v, %v), want ({Binding:bInt}, nil)", uInt, err)
 	}
-	if len(uInt.Wrappers) != 0 || uInt.ValueTag != asn1.TagInteger {
-		t.Errorf("uInt tags = (%v, %v), want ([], %v)", uInt.Wrappers, uInt.ValueTag, asn1.TagInteger)
+	if len(uInt.ExplicitTags) != 0 || uInt.ValueTag != asn1.TagInteger {
+		t.Errorf("uInt tags = (%v, %v), want ([], %v)", uInt.ExplicitTags, uInt.ValueTag, asn1.TagInteger)
 	}
 	if got := uInt.Tag(); got != asn1.TagInteger {
 		t.Errorf("uInt.Tag() = %v, want %v", got, asn1.TagInteger)
@@ -1684,8 +1692,8 @@ func TestTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bInt.Use(IMPLICIT) error = %v", err)
 	}
-	if len(uIntImp.Wrappers) != 0 || uIntImp.ValueTag != ctx1 || uIntImp.Tag() != ctx1 {
-		t.Errorf("uIntImp tags = (%v, %v, %v), want ([], %v, %v)", uIntImp.Wrappers, uIntImp.ValueTag, uIntImp.Tag(), ctx1, ctx1)
+	if len(uIntImp.ExplicitTags) != 0 || uIntImp.ValueTag != ctx1 || uIntImp.Tag() != ctx1 {
+		t.Errorf("uIntImp tags = (%v, %v, %v), want ([], %v, %v)", uIntImp.ExplicitTags, uIntImp.ValueTag, uIntImp.Tag(), ctx1, ctx1)
 	}
 
 	if _, err := bOpen.Use(options.TypeOptions{Tag: uint16(ctx1)}); err == nil {
@@ -1695,8 +1703,8 @@ func TestTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bTaggedOpen.Use(IMPLICIT) error = %v", err)
 	}
-	if !slices.Equal(uOpen.Wrappers, []asn1.Tag{ctx1}) || uOpen.ValueTag != 0 {
-		t.Errorf("uOpen tags = (%v, %v), want ([%v], 0)", uOpen.Wrappers, uOpen.ValueTag, ctx1)
+	if !slices.Equal(uOpen.ExplicitTags, []asn1.Tag{ctx1}) || uOpen.ValueTag != 0 {
+		t.Errorf("uOpen tags = (%v, %v), want ([%v], 0)", uOpen.ExplicitTags, uOpen.ValueTag, ctx1)
 	}
 	if got := uOpen.Tag(); got != ctx1 {
 		t.Errorf("uOpen.Tag() = %v, want %v", got, ctx1)
@@ -1711,8 +1719,8 @@ func TestTags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bStacked.Use(EXPLICIT) error = %v", err)
 	}
-	if !slices.Equal(uStacked.Wrappers, []asn1.Tag{ctx0, ctx2}) || uStacked.ValueTag != ctx1 {
-		t.Errorf("uStacked tags = (%v, %v), want ([%v %v], %v)", uStacked.Wrappers, uStacked.ValueTag, ctx0, ctx2, ctx1)
+	if !slices.Equal(uStacked.ExplicitTags, []asn1.Tag{ctx0, ctx2}) || uStacked.ValueTag != ctx1 {
+		t.Errorf("uStacked tags = (%v, %v), want ([%v %v], %v)", uStacked.ExplicitTags, uStacked.ValueTag, ctx0, ctx2, ctx1)
 	}
 	if got := uStacked.Tag(); got != ctx0 {
 		t.Errorf("uStacked.Tag() = %v, want %v", got, ctx0)

@@ -18,32 +18,43 @@ import (
 	"codello.dev/asn1/internal/fields"
 )
 
-// SchemaDefiner is implemented by Go types that define their ASN.1 type.
+// Extensible corresponds to the ASN.1 extension marker. A struct field of type
+// Extensible is an extension marker at the position of the field. The field can
+// be embedded or have the name "_". For details see Rec. ITU-T X.680, sections
+// 25 and 52.
 //
-// ASN1Schema is called on a zero value (or a pointer to a zero value for
-// pointer receivers). The result must always be the same and must not be nil.
-// It describes the type itself; use [ReflectSchema] to derive from the Go type
-// and [ComponentSchema] to reference other Go types as components. ASN1Schema
-// must not call [SchemaFor] or [SchemaForType].
+// During decoding, an extension addition can be absent, also if it is not
+// marked as optional. An embedded or inlined struct must not have an extension
+// marker.
+type Extensible struct{}
+
+// SchemaDefiner is implemented by types that define their own ASN.1 [Schema].
+// The ASN1Schema method is called on a zero value (or a pointer to a zero value
+// for pointer receivers). The result must always be the same and must not be
+// nil.
+//
+// ASN1Schema must not call [SchemaFor] or [SchemaForType]. Use [ReflectSchema]
+// to start from the schema derived by reflection and [ComponentSchema] to
+// reference other Go types as components.
 type SchemaDefiner interface {
 	ASN1Schema() *Schema
 }
 
 // Valuer is implemented by Go types that convert themselves to another Go value
-// for ASN.1 encoding. The returned value must be directly supported by the
-// type's [Schema] and must not itself implement Valuer.
+// for ASN.1 encoding. The type of the value returned from ASN1Value must be a
+// native type for the [Builtin] of the receiver's [Schema]. See [Builtin] for
+// an exhaustive list of native types.
 //
-// ASN1Value must not have side effects, because encoding rules may call it
-// before writing the value (for example to compare against a DEFAULT value or
-// to determine component presence).
+// ASN1Value must not have side effects.
 type Valuer interface {
 	ASN1Value() (any, error)
 }
 
 // ValueSetter is implemented by Go types that decode themselves from an ASN.1
-// value by supplying a target Go value directly supported by the type's
-// [Schema]. SetASN1Value creates the target and passes a pointer to it to
-// decode. The target must not itself implement ValueSetter.
+// value. Implementations must call the decode function exactly once with a
+// non-nil pointer to a target Go value to decode into. The target value must be
+// a native type for the [Builtin] of the receiver's [Schema]. See [Builtin] for
+// an exhaustive list of native types.
 //
 // If a component with a DEFAULT value is absent during decoding, decode
 // populates the target from the default value instead of reading from the
@@ -52,21 +63,21 @@ type ValueSetter interface {
 	SetASN1Value(decode func(v any) error) error
 }
 
-// SchemaFor returns the complete, cached [Schema] of the Go type T. It is a
-// generic wrapper around [SchemaForType].
+// SchemaFor returns the resolved [Schema] of the Go type T. If T implements
+// [SchemaDefiner], its ASN1Schema method defines the schema. Otherwise, the
+// schema is derived by reflection as documented on [ReflectSchema].
 //
+// Calling SchemaFor multiple times on the same type returns the same pointer.
 // The returned schema must not be modified.
 func SchemaFor[T any]() (*Schema, error) {
 	return SchemaForType(reflect.TypeFor[T]())
 }
 
-// SchemaForType returns the complete, cached [Schema] of the Go type t. If t or
-// the type of a component has no ASN.1 type, SchemaForType returns an error.
+// SchemaForType returns the resolved [Schema] of the Go type t. See [SchemaFor]
+// for details.
 //
-// If t implements [SchemaDefiner], its ASN1Schema method defines the schema.
-// Otherwise, [ReflectSchema] defines it.
-//
-// The returned schema must not be modified.
+// Calling SchemaForType multiple times on the same type returns the same
+// pointer. The returned schema must not be modified.
 func SchemaForType(t reflect.Type) (*Schema, error) {
 	if t == nil {
 		return nil, errors.New("asn1: nil type")
@@ -88,23 +99,58 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 	return &n.schema, nil
 }
 
-// ReflectSchema returns the [Schema] derived from the Go type T, ignoring any
-// [SchemaDefiner] implementation on T itself, with opts applied in order. The
-// types of components still honor their [SchemaDefiner] methods once resolved
-// by [SchemaFor] or [SchemaForType].
-//
-// A struct is a SEQUENCE, and its struct tags apply. A slice, an array, or an
-// iter.Seq is a SEQUENCE OF (except byte slices and byte arrays, which are
-// OCTET STRING). An interface is an open type. For other types see the package
-// documentation.
-//
-// ReflectSchema panics if T has no ASN.1 type or an option does not apply. It
-// is intended for ASN1Schema methods:
+// ReflectSchema derives an unresolved [Schema] from the Go type T via
+// reflection, using the rules below. Use this function in the ASN1Schema method
+// of a [SchemaDefiner] implementation to conveniently define a schema using Go
+// types:
 //
 //	// BindRequest ::= [APPLICATION 0] IMPLICIT SEQUENCE { ... }
 //	func (BindRequest) ASN1Schema() *asn1.Schema {
 //		return asn1.ReflectSchema[BindRequest](asn1.Implicit(asn1.ClassApplication | 0))
 //	}
+//
+// The Schema returned by this function may be unresolved. Use [SchemaFor] or
+// [SchemaForType] outside a [SchemaDefiner] implementation to get a fully
+// resolved Schema. ReflectSchema panics if T has no ASN.1 type or an option
+// does not apply.
+//
+// ReflectSchema uses the following type mappings to determine the [Builtin] for
+// a Go type. The mapping is applied recursively to struct fields and elements
+// of slices, arrays and iter.Seq. Pointer types are dereferenced before mapping:
+//
+//   - bool maps to [BuiltinBoolean] (BOOLEAN).
+//   - Predeclared integer types (except uintptr) and [math/big.Int] map to
+//     [BuiltinInteger] (INTEGER).
+//   - Defined types with an underlying integer type map to [BuiltinEnumerated]
+//     (ENUMERATED).
+//   - float32, float64, and [math/big.Float] map to [BuiltinReal] (REAL).
+//   - string maps to [BuiltinUTF8String] (UTF8String).
+//   - [time.Time] maps to [BuiltinTime] (TIME).
+//   - [time.Duration] maps to [BuiltinDuration] (DURATION).
+//   - Interface types map to [BuiltinOpen] (open type).
+//   - Byte slices, byte arrays, and types implementing
+//     [encoding.BinaryMarshaler] or [encoding.BinaryUnmarshaler] map to
+//     [BuiltinOctetString] (OCTET STRING).
+//   - Other slices, arrays, and [iter.Seq] functions map to [BuiltinSequenceOf]
+//     (SEQUENCE OF).
+//   - Structs map to [BuiltinSequence] (SEQUENCE).
+//
+// Exported struct fields define the components of the SEQUENCE in order of
+// definition, following the struct layout rules described in the package
+// documentation. Fields of type [Extensible] place an ASN.1 extension marker at
+// that position.
+//
+// Struct fields may carry an `asn1` struct tag with comma-separated options:
+//
+//	tag:x       tag number x; defaults to CONTEXT SPECIFIC class and IMPLICIT tagging
+//	application use APPLICATION tag class (requires tag:x)
+//	private     use PRIVATE tag class (requires tag:x)
+//	universal   use UNIVERSAL tag class (requires tag:x)
+//	explicit    use EXPLICIT tagging (requires tag:x)
+//	optional    mark the component as ASN.1 OPTIONAL
+//	group       mark a pointer-to-struct field as an extension addition group
+//	inline      flatten a struct field's components into the surrounding SEQUENCE
+//	-           ignore the field
 func ReflectSchema[T any](opts ...TypeOption) *Schema {
 	s, err := reflectSchema(reflect.TypeFor[T]())
 	if err != nil {
@@ -117,12 +163,9 @@ func ReflectSchema[T any](opts ...TypeOption) *Schema {
 }
 
 // ComponentSchema returns an unresolved [*Schema] referencing the ASN.1 schema
-// of the Go type T. T's [SchemaDefiner] method is honored once the containing
-// schema is resolved by [SchemaFor] or [SchemaForType].
-//
-// ComponentSchema is intended for defining element and component schemas inside
-// ASN1Schema methods, including recursive types. The returned schema must not
-// be modified and must only be used in [Component.Schema]:
+// of the Go type T. The returned schema must not be modified and must only be
+// used in [Component.Schema] inside a [SchemaDefiner] implementation, for
+// example to reference element, component, or recursive types:
 //
 //	func (SetOf[T]) ASN1Schema() *asn1.Schema {
 //		return &asn1.Schema{Builtin: asn1.BuiltinSetOf, Elem: &asn1.Component{Schema: asn1.ComponentSchema[T]()}}
@@ -130,8 +173,6 @@ func ReflectSchema[T any](opts ...TypeOption) *Schema {
 func ComponentSchema[T any]() *Schema {
 	return &Schema{ref: schemas.nodeFor(reflect.TypeFor[T]())}
 }
-
-var schemas schemaCache
 
 func init() { fields.ExtensibleType = reflect.TypeFor[Extensible]() }
 
@@ -182,34 +223,41 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 			return &Schema{Builtin: BuiltinSequenceOf, Elem: &Component{Schema: &Schema{ref: schemas.nodeFor(t.In(0).In(0))}}}, nil
 		}
 	case reflect.Struct:
-		return reflectStructSchema(t)
+		layout, err := fields.Of[Tag](t)
+		if err != nil {
+			return nil, err
+		}
+		return &Schema{
+			Builtin:     BuiltinSequence,
+			Components:  reflectComponents(layout.Fields[:layout.ExtStart]),
+			Extensible:  layout.Extensible,
+			Extensions:  reflectComponents(layout.Fields[layout.ExtStart:layout.ExtEnd]),
+			Components2: reflectComponents(layout.Fields[layout.ExtEnd:]),
+		}, nil
+	default:
 	}
 	return nil, errors.New("has no ASN.1 type")
 }
 
-// reflectStructSchema returns the SEQUENCE schema of the struct type t.
-func reflectStructSchema(t reflect.Type) (*Schema, error) {
-	layout, err := fields.Struct[Tag](t)
-	if err != nil {
-		return nil, err
+// reflectComponents converts struct fields into ASN.1 schema components.
+func reflectComponents(fs []fields.Field[Tag]) []Component {
+	if len(fs) == 0 {
+		return nil
 	}
-	s := &Schema{Builtin: BuiltinSequence, Extensible: layout.Extensible}
-	if len(layout.Fields) > 0 {
-		s.Components = make([]Component, len(layout.Fields))
-	}
-	for i, f := range layout.Fields {
+	out := make([]Component, len(fs))
+	for i, f := range fs {
 		c := Component{
-			Name:      f.Name,
-			Schema:    &Schema{ref: schemas.nodeFor(f.Type)},
-			Optional:  f.Optional,
-			Extension: Extension(f.Extension),
+			Name:           f.Name,
+			Schema:         &Schema{ref: schemas.nodeFor(f.Type)},
+			Optional:       f.Optional,
+			ExtensionGroup: f.Group,
 		}
 		if f.Tag != 0 {
 			c.Taggings = []Tagging{{Tag: f.Tag, Explicit: f.Explicit}}
 		}
-		s.Components[i] = c
+		out[i] = c
 	}
-	return s, nil
+	return out
 }
 
 // derefType returns the type that the pointer type t points to. A type that
@@ -222,16 +270,31 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
-// A schemaCache maps dereferenced Go types to their [schemaNode].
+// schemas is the shared cache for [Schema] values.
+var schemas schemaCache
+
+// A schemaCache maps dereferenced Go types to their [schemaNode]. It can be
+// used by multiple goroutines concurrently.
 type schemaCache struct {
 	m sync.Map // reflect.Type -> *schemaNode
 }
 
-// A schemaNode holds the cached schema of one Go type. Each Go type has one
-// node so recursive types refer to themselves.
+// nodeFor returns the [schemaNode] of t, creating it if necessary.
+func (c *schemaCache) nodeFor(t reflect.Type) *schemaNode {
+	t = derefType(t)
+	if n, ok := c.m.Load(t); ok {
+		return n.(*schemaNode)
+	}
+	v, _ := c.m.LoadOrStore(t, &schemaNode{typ: t})
+	return v.(*schemaNode)
+}
+
+// A schemaNode holds the cached [Schema] of one Go type. Each Go type has
+// exactly one node so recursive types can refer to themselves.
 //
-// build writes schema once inside buildOnce.Do and resolves [ComponentSchema]
-// references to &child.schema.
+// A schemaNode can hold an unresolved [ComponentSchema]. Schemas are resolved
+// by [schemaNode.build] and [schemaNode.resolve], which recursively builds
+// component schemas in deps as well.
 type schemaNode struct {
 	typ reflect.Type
 
@@ -243,17 +306,8 @@ type schemaNode struct {
 	err       error
 }
 
-// nodeFor returns the node of t, creating it if necessary.
-func (c *schemaCache) nodeFor(t reflect.Type) *schemaNode {
-	t = derefType(t)
-	if n, ok := c.m.Load(t); ok {
-		return n.(*schemaNode)
-	}
-	v, _ := c.m.LoadOrStore(t, &schemaNode{typ: t})
-	return v.(*schemaNode)
-}
-
-// resolve builds n and all reflected schemaNodes reachable from n.
+// resolve builds n and all schemaNodes reachable from n. If resolve returns
+// nil, then n.schema and all reachable schemas are valid.
 func (n *schemaNode) resolve(resolved map[*schemaNode]bool) error {
 	if n.resolved.Load() || resolved[n] {
 		return nil
@@ -271,7 +325,8 @@ func (n *schemaNode) resolve(resolved map[*schemaNode]bool) error {
 	return nil
 }
 
-// build computes, validates, and stores n.schema.
+// build computes n.schema by either calling ASN1Schema on n.typ or deriving the
+// schema via [ReflectSchema]. Any error is recorded in n.err.
 func (n *schemaNode) build() {
 	var s *Schema
 	if reflect.PointerTo(n.typ).Implements(reflect.TypeFor[SchemaDefiner]()) {
@@ -298,7 +353,7 @@ func (n *schemaNode) build() {
 		n.err = errors.New("ASN1Schema cannot return ComponentSchema directly")
 		return
 	}
-	if err := n.cloneInto(&n.schema, s, make(map[*Schema]*Schema)); err != nil {
+	if err := n.buildComponents(&n.schema, s, make(map[*Schema]*Schema)); err != nil {
 		n.err = err
 		return
 	}
@@ -308,10 +363,9 @@ func (n *schemaNode) build() {
 	n.err = n.schema.validateLevel()
 }
 
-// cloneInto copies src into dst, cloning slice/element fields so shared data
-// from ASN1Schema is not mutated, and recursively resolves any nested
+// buildComponents copies src into dst and recursively resolves any nested
 // [ComponentSchema] references into n.deps.
-func (n *schemaNode) cloneInto(dst, src *Schema, seen map[*Schema]*Schema) error {
+func (n *schemaNode) buildComponents(dst, src *Schema, seen map[*Schema]*Schema) error {
 	*dst = *src
 	seen[src] = dst
 	if len(dst.Taggings) > 0 {
@@ -322,16 +376,19 @@ func (n *schemaNode) cloneInto(dst, src *Schema, seen map[*Schema]*Schema) error
 	}
 	if dst.Elem != nil {
 		elem := *dst.Elem
-		if err := n.resolveComponent(&elem, seen); err != nil {
+		if err := n.buildComponent(&elem, seen); err != nil {
 			return fmt.Errorf("element: %w", err)
 		}
 		dst.Elem = &elem
 	}
-	if len(dst.Components) > 0 {
-		dst.Components = slices.Clone(dst.Components)
-		for i := range dst.Components {
-			c := &dst.Components[i]
-			if err := n.resolveComponent(c, seen); err != nil {
+	for _, list := range [3]*[]Component{&dst.Components, &dst.Extensions, &dst.Components2} {
+		if len(*list) == 0 {
+			continue
+		}
+		*list = slices.Clone(*list)
+		for i := range *list {
+			c := &(*list)[i]
+			if err := n.buildComponent(c, seen); err != nil {
 				return fmt.Errorf("component %s: %w", c.Name, err)
 			}
 		}
@@ -339,19 +396,20 @@ func (n *schemaNode) cloneInto(dst, src *Schema, seen map[*Schema]*Schema) error
 	return nil
 }
 
-// resolveComponent resolves c.Schema if it is or contains a [ComponentSchema]
-// reference, cloning inline anonymous schemas so caller-owned schemas are not
-// mutated. Foreign schemas without any [ComponentSchema] keep their pointer.
-func (n *schemaNode) resolveComponent(c *Component, seen map[*Schema]*Schema) error {
+// buildComponent resolves c.Schema from a [ComponentSchema] reference. Foreign
+// schemas without any [ComponentSchema] are not mutated and keep their pointer.
+func (n *schemaNode) buildComponent(c *Component, seen map[*Schema]*Schema) error {
 	if c.Schema == nil {
 		return nil
 	}
-	if c.Schema.ref != nil {
-		if c.Schema.isModifiedRef() {
+	if s := c.Schema; s.ref != nil {
+		if s.Name != "" || s.Builtin != 0 || len(s.Taggings) > 0 ||
+			s.Elem != nil || len(s.Components) > 0 || s.Extensible ||
+			len(s.Extensions) > 0 || len(s.Components2) > 0 || len(s.NamedNumbers) > 0 {
 			return errors.New("ComponentSchema must not be modified")
 		}
-		n.deps = append(n.deps, c.Schema.ref)
-		c.Schema = &c.Schema.ref.schema
+		n.deps = append(n.deps, s.ref)
+		c.Schema = &s.ref.schema
 		return nil
 	}
 	if cloned, ok := seen[c.Schema]; ok {
@@ -362,7 +420,7 @@ func (n *schemaNode) resolveComponent(c *Component, seen map[*Schema]*Schema) er
 		return nil
 	}
 	cloned := new(Schema)
-	if err := n.cloneInto(cloned, c.Schema, seen); err != nil {
+	if err := n.buildComponents(cloned, c.Schema, seen); err != nil {
 		return err
 	}
 	c.Schema = cloned
@@ -378,18 +436,15 @@ func containsRef(s *Schema, seen map[*Schema]bool) bool {
 	if s.ref != nil {
 		return true
 	}
-	if s.Elem == nil && len(s.Components) == 0 {
+	if s.Elem == nil && len(s.Components) == 0 && len(s.Extensions) == 0 && len(s.Components2) == 0 {
 		return false
 	}
 	if seen == nil {
 		seen = make(map[*Schema]bool)
 	}
 	seen[s] = true
-	if s.Elem != nil && containsRef(s.Elem.Schema, seen) {
-		return true
-	}
-	for i := range s.Components {
-		if containsRef(s.Components[i].Schema, seen) {
+	for c := range s.components() {
+		if containsRef(c.Schema, seen) {
 			return true
 		}
 	}

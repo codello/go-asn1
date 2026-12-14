@@ -17,11 +17,11 @@ import (
 
 //region ValueReader
 
-// ValueReader reads the contents of a primitive TLV value. At the end of the
+// ValueReader reads the bytes of a primitive TLV value. At the end of the
 // value, ValueReader returns [io.EOF]. This only indicates the end of a single
 // value, not the end of the corresponding [Decoder] stream. If the underlying
 // reader returns [io.EOF] before the value has been read completely,
-// [io.ErrUnexpectedEOF] is returned.
+// ValueReader returns [io.ErrUnexpectedEOF] instead.
 //
 // Errors from the underlying reader may be wrapped before being returned.
 type ValueReader struct {
@@ -308,9 +308,11 @@ func (r *RawReader) Discard(n int) (discarded int, err error) {
 // rules such as BER, DER or CER. It is used to read a stream of top-level
 // tag-length-value (TLV) constructs.
 //
-// Decoder can be used in presence of transient errors from the underlying
-// reader. If an error occurs, the decoder is - in effect - reset to the state
-// before the last ReadHeader call.
+// Decoder can be used in the presence of transient errors from the underlying
+// reader. A failed call can be retried to resume where it left off. This
+// includes the [ValueReader] and [RawReader] returned by [Decoder.ReadHeader]
+// and [Decoder.ReadRawValue]. Errors from the underlying reader may be wrapped
+// before being returned.
 type Decoder struct {
 	state
 	br interface {
@@ -340,11 +342,11 @@ type Decoder struct {
 	peeked  Header // last successful peek, or zero value if none
 }
 
-// NewDecoder creates a new Decoder reading from r. If r does not implement
-// [io.ByteReader], Decoder will do its own buffering. The buffering mechanism
-// of Decoder attempts to buffer at most the number of bytes that belong to the
-// current top-level TLV. However, if a top-level TLV uses the indefinite length
-// format, the Decoder may buffer past the end of the value.
+// NewDecoder creates a new Decoder reading from r. Decoder buffers reads from
+// r, unless r implements [io.ByteReader]. The buffering mechanism of Decoder
+// attempts to buffer at most the number of bytes that belong to the current
+// top-level TLV. However, if a top-level TLV uses the indefinite length format,
+// the Decoder may buffer past the end of the value.
 func NewDecoder(r io.Reader, opts ...asn1.Option) *Decoder {
 	d := new(Decoder)
 	d.Reset(r, opts...)
@@ -390,15 +392,10 @@ func (d *Decoder) Options() asn1.Options { return d.opt }
 //
 // The second return value is non-nil iff the decoded Header indicates the use
 // of the primitive encoding. The [ValueReader] reads the contents of the
-// primitive TLV. It is only valid until the next call to [Decoder.ReadHeader],
-// [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of the value must be
-// read or discarded before the next call to [Decoder.ReadHeader],
-// [Decoder.ReadRawValue] or [Decoder.PeekHeader].
-//
-// ReadHeader can be used in presence of transient errors. If the underlying
-// reader returns an error during the read operation, ReadHeader will return
-// that error (potentially wrapped). If errors in the underlying reader are
-// non-fatal, you can retry ReadHeader to resume the previous, erroneous call.
+// primitive TLV. It is only valid until the next call to [Decoder.PeekHeader],
+// [Decoder.ReadHeader], [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of
+// the value must be read or discarded before the next call to
+// [Decoder.ReadHeader], [Decoder.ReadRawValue] or [Decoder.PeekHeader].
 func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 	h, err := d.PeekHeader()
 	if err != nil {
@@ -412,13 +409,10 @@ func (d *Decoder) ReadHeader() (Header, *ValueReader, error) {
 // value. If the next header is an end-of-contents marker, ReadRawValue returns
 // an error.
 //
-// The RawReader is only valid until the next call to [Decoder.ReadHeader],
-// [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of the data value must
-// be read or discarded before the next call to [Decoder.ReadHeader],
-// [Decoder.ReadRawValue] or [Decoder.PeekHeader].
-//
-// Errors are returned in the same way as by [Decoder.ReadHeader]. If an error
-// occurs, you can retry ReadRawValue.
+// The RawReader is only valid until the next call to [Decoder.PeekHeader],
+// [Decoder.ReadHeader], [Decoder.ReadRawValue], or [Decoder.Skip]. All bytes of
+// the data value must be read or discarded before the next call to
+// [Decoder.ReadHeader], [Decoder.ReadRawValue] or [Decoder.PeekHeader].
 func (d *Decoder) ReadRawValue() (Header, *RawReader, error) {
 	h, err := d.PeekHeader()
 	if err != nil {
@@ -462,14 +456,15 @@ func (d *Decoder) consumeHeader(h Header) *ValueReader {
 	return &d.val
 }
 
-// PeekHeader reads the next TLV header from the input without advancing d. You
-// can consume the peeked header using the ReadHeader method. If d is at the end
-// of a primitive value, PeekHeader advances past that value.
+// PeekHeader reads the next TLV header from the input without consuming it. A
+// subsequent call to [Decoder.ReadHeader] or [Decoder.ReadRawValue] returns the
+// same header. If the previous primitive value has been completely read,
+// PeekHeader closes it, invalidating its [ValueReader] and popping it from the
+// decoder stack.
 //
-// PeekHeader shares the same semantics as ReadHeader. In particular at the end
-// of constructed data values there is always an EndOfContents (even for
-// definite-length data values) and transient errors from the underlying reader
-// can be retried.
+// PeekHeader shares the same semantics as [Decoder.ReadHeader]. In particular,
+// at the end of constructed data values there is always a [TagEndOfContents]
+// header (even for definite-length data values).
 func (d *Decoder) PeekHeader() (Header, error) {
 	if d.raw.isValid() {
 		if !d.raw.done() {
@@ -640,12 +635,11 @@ func (d *Decoder) readByte() (byte, error) {
 	return b, nil
 }
 
-// Skip discards the remainder of the current data value. If it uses the primitive
-// encoding, only that value is discarded. If it is constructed, everything until
-// the matching end-of-contents is skipped.
+// Skip discards the remainder of the current data value. If it uses the
+// primitive encoding, only that value is discarded. If it is constructed,
+// everything until the matching end-of-contents is skipped.
 //
-// If at any point an error is encountered, the skipping will be stopped and the
-// error returned.
+// If an error is encountered, the skipping is stopped and the error returned.
 func (d *Decoder) Skip() error {
 	depth := d.StackDepth() - 1
 	if d.raw.isValid() {
@@ -686,10 +680,10 @@ func (d *Decoder) DataValueOffset() int64 {
 // due to internal buffering effects.
 //
 //   - If the current TLV uses the primitive encoding, it gives the number of
-//     bytes that have been read from the input, including any bytes read from the
-//     current value.
-//   - If the current TLV uses the constructed encoding, it gives the location of
-//     the first byte of the next TLV header in the input.
+//     bytes that have been read from the input, including any bytes read from
+//     the corresponding [ValueReader].
+//   - If the current TLV uses the constructed encoding, it gives the location
+//     of the first byte of the next TLV header in the input.
 //   - If a [RawReader] is being read, it gives the location of the next byte
 //     that the RawReader returns.
 func (d *Decoder) InputOffset() int64 {
@@ -705,15 +699,15 @@ func (d *Decoder) InputOffset() int64 {
 	return offset
 }
 
-// StackDepth returns the number of nested constructed TLVs of the current
-// location of d. Each level represents a constructed TLV. It is incremented
-// whenever a constructed TLV is encountered and decremented whenever a
-// constructed TLV ends. The depth is zero-indexed, where zero represents the
-// (virtual) top-level TLV.
+// StackDepth returns the number of nested TLVs of the current location of d. It
+// is incremented whenever a constructed TLV is encountered and decremented
+// whenever a constructed TLV ends. The depth is zero-indexed, where zero
+// represents the (virtual) top-level TLV. At the top of the stack is the
+// current TLV, which may be primitive or constructed.
 func (d *Decoder) StackDepth() int { return len(d.stack) }
 
 // StackIndex returns the header of the level and the number of data values that
-// have been read within the value of that level. It must be a number between 0
+// have been read within the value of that level. i must be a number between 0
 // and [Decoder.StackDepth], inclusive.
 //
 // The TLV header at level 0 represents the top level and is not present in the

@@ -11,19 +11,17 @@ import (
 	"codello.dev/asn1/ber"
 )
 
-func ExampleEnumerated() {
-	type Option int
-	type MyType struct {
-		I int    // ASN.1 INTEGER
-		J Option // ASN.1 ENUMERATED
-	}
-	b, err := ber.Marshal(MyType{I: 1, J: 2})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("% X\n", b)
+func ExampleTag_String() {
+	t1 := asn1.ClassApplication | 17
+	t2 := asn1.ClassContextSpecific | 8
+	t3 := asn1.ClassUniversal | 2
+	fmt.Println(t1.String())
+	fmt.Println(t2.String())
+	fmt.Println(t3.String())
 	// Output:
-	// 30 06 02 01 01 0A 01 02
+	// [APPLICATION 17]
+	// [8]
+	// [UNIVERSAL 2]
 }
 
 func ExampleExtensible() {

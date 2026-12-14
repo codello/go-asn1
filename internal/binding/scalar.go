@@ -63,7 +63,7 @@ func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to BOOLEAN", t)
 	}
 	return Binding[C]{
-		ValueKind: KindBool,
+		Kind: KindBool,
 		Get: func(v reflect.Value) (Value, error) {
 			return BoolValue(v.Bool()), nil
 		},
@@ -82,7 +82,7 @@ func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
 func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
 	if t == reflect.TypeFor[big.Int]() {
 		return Binding[C]{
-			ValueKind: KindBigInt,
+			Kind: KindBigInt,
 			Get: func(v reflect.Value) (Value, error) {
 				return BigIntValue(pointerTo[big.Int](v)), nil
 			},
@@ -111,7 +111,7 @@ func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 	switch t.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return Binding[C]{
-			ValueKind: KindInt64,
+			Kind: KindInt64,
 			Get: func(v reflect.Value) (Value, error) {
 				if validate && !receiver(v, needAddr).(validator).IsValid() {
 					return Value{}, fmt.Errorf("invalid value for type %s", t)
@@ -151,7 +151,7 @@ func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		return Binding[C]{
-			ValueKind: KindUint64,
+			Kind: KindUint64,
 			Get: func(v reflect.Value) (Value, error) {
 				if validate && !receiver(v, needAddr).(validator).IsValid() {
 					return Value{}, fmt.Errorf("invalid value for type %s", t)
@@ -199,7 +199,7 @@ func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 	if t == reflect.TypeFor[big.Float]() {
 		return Binding[C]{
-			ValueKind: KindBigFloat,
+			Kind: KindBigFloat,
 			Get: func(v reflect.Value) (Value, error) {
 				return BigFloatValue(pointerTo[big.Float](v)), nil
 			},
@@ -232,7 +232,7 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to REAL", t)
 	}
 	return Binding[C]{
-		ValueKind: kind,
+		Kind: kind,
 		Get: func(v reflect.Value) (Value, error) {
 			return Float64Value(v.Float()), nil
 		},
@@ -270,7 +270,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to OCTET STRING", t)
 	}
 
-	b := Binding[C]{ValueKind: KindBytes}
+	b := Binding[C]{Kind: KindBytes}
 	switch {
 	case isByteSlice:
 		b.Get = func(v reflect.Value) (Value, error) {
@@ -342,7 +342,7 @@ func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to NULL", t)
 	}
 	return Binding[C]{
-		ValueKind: KindNull,
+		Kind: KindNull,
 		Get: func(reflect.Value) (Value, error) {
 			return NullValue(), nil
 		},
@@ -362,7 +362,7 @@ func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to BIT STRING", t)
 	}
 	return Binding[C]{
-		ValueKind: KindBitString,
+		Kind: KindBitString,
 		Get: func(v reflect.Value) (Value, error) {
 			bs := valueOf[asn1.BitString](v)
 			if !bs.IsValid() {
@@ -391,11 +391,8 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
 	}
 	if b == asn1.BuiltinOID {
-		if t == reflect.TypeFor[asn1.RelativeOID]() {
-			return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
-		}
 		return Binding[C]{
-			ValueKind: KindOID,
+			Kind: KindOID,
 			Get: func(v reflect.Value) (Value, error) {
 				oid := valueOf[asn1.ObjectIdentifier](v)
 				if !oid.IsValid() {
@@ -416,11 +413,8 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 			},
 		}, nil
 	}
-	if t == reflect.TypeFor[asn1.ObjectIdentifier]() {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
-	}
 	return Binding[C]{
-		ValueKind: KindRelativeOID,
+		Kind: KindRelativeOID,
 		Get: func(v reflect.Value) (Value, error) {
 			oid := valueOf[asn1.RelativeOID](v)
 			if !oid.IsValid() {
@@ -466,7 +460,7 @@ func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], e
 		validate = func(s string) bool { return asn1.BMPString(s).IsValid() }
 	}
 	return Binding[C]{
-		ValueKind: KindString,
+		Kind: KindString,
 		Get: func(v reflect.Value) (Value, error) {
 			s := v.String()
 			if validate != nil && !validate(s) {
@@ -509,7 +503,7 @@ func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], err
 		validate = func(tm time.Time) bool { return asn1.DateTime(tm).IsValid() }
 	}
 	return Binding[C]{
-		ValueKind: KindTime,
+		Kind: KindTime,
 		Get: func(v reflect.Value) (Value, error) {
 			tm := valueOf[time.Time](v)
 			if validate != nil && !validate(tm) {
@@ -538,7 +532,7 @@ func (*Cache[C]) newDurationBinding(t reflect.Type) (Binding[C], error) {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to DURATION", t)
 	}
 	return Binding[C]{
-		ValueKind: KindDuration,
+		Kind: KindDuration,
 		Get: func(v reflect.Value) (Value, error) {
 			d := time.Duration(v.Int())
 			if !asn1.Duration(d).IsValid() {

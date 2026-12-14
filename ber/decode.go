@@ -26,11 +26,11 @@ import (
 // Unmarshaler is the interface implemented by types that can decode themselves
 // from BER.
 //
-// UnmarshalBER decodes exactly one data value from d, including its header.
-// It must not reject the data value because of its tag: the data value can use
-// an IMPLICIT tag. If the data value does not fit the type, UnmarshalBER
-// returns an error, usually a [SyntaxError] or a [StructuralError].
-// UnmarshalBER must not retain d after it returns.
+// UnmarshalBER decodes exactly one data value from d, including its header. It
+// must not reject the data value because of its tag (the data value can use an
+// IMPLICIT tag). If the data value does not fit the type, UnmarshalBER returns
+// an error, usually a [SyntaxError] or a [StructuralError]. UnmarshalBER must
+// not retain d after it returns.
 type Unmarshaler interface {
 	UnmarshalBER(d *tlv.Decoder) error
 }
@@ -59,9 +59,9 @@ var (
 // encoding of its ASN.1 type, for example an INTEGER that is not minimally
 // encoded. Errors in the TLV structure are reported as [tlv.SyntaxError].
 //
-// Custom decoders can return a SyntaxError. If Tag or ByteOffset is zero, the
-// decoding functions of this package set it to the tag or offset of the data
-// value that the custom decoder was called for.
+// [Unmarshaler] implementations can return a SyntaxError. If Tag or ByteOffset
+// is zero, the decoding functions of this package set it to the tag or offset
+// of the data value that UnmarshalBER was called for.
 //
 // For data that is valid but does not fit the Go type, see [StructuralError].
 type SyntaxError struct {
@@ -136,12 +136,9 @@ func (e *StructuralError) Unwrap() error {
 
 //region decoding of data values
 
-// decodeValue decodes the next data value of d into v at use site u. If v does
-// not match the data value, decodeValue returns an error wrapping
-// errTagMismatch before reading any part of the data value.
-//
-// A zero Tag or ByteOffset of a SyntaxError or StructuralError is set to the
-// tag or offset of the data value.
+// decodeValue decodes the next data value of d into v at use site u. If the
+// schema of u does not match the data value, decodeValue returns an error
+// wrapping errTagMismatch before reading any part of the data value.
 func decodeValue(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value) error {
 	h, err := d.PeekHeader()
 	if err != nil {
@@ -160,20 +157,20 @@ func decodeValueHeader(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value
 	if d.StackDepth() >= maxDepth {
 		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
 	}
-	if len(u.Wrappers) > 0 {
-		if h.Tag != u.Wrappers[0] {
+	if len(u.ExplicitTags) > 0 {
+		if h.Tag != u.ExplicitTags[0] {
 			return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s: %w", u.Wrappers[0], errTagMismatch)}
+				Err: fmt.Errorf("expected %s: %w", u.ExplicitTags[0], errTagMismatch)}
 		}
-		return decodeExplicit(d, b, v, h, u.Wrappers, u.ValueTag)
+		return decodeExplicit(d, b, v, h, u.ExplicitTags, u.ValueTag)
 	}
 	return decodeUnwrapped(d, b, v, h, u.ValueTag)
 }
 
-// decodeExplicit unwraps the EXPLICIT constructed wrapper tags in wrappers
-// (whose outermost already-peeked header is h) and decodes the inner value into
-// v with valueTag.
-func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, wrappers []asn1.Tag, valueTag asn1.Tag) error {
+// decodeExplicit unwraps the outer EXPLICIT tags in explicitTags (whose
+// outermost already-peeked header is h) and decodes the inner value into v
+// with valueTag.
+func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, explicitTags []asn1.Tag, valueTag asn1.Tag) error {
 	if d.StackDepth() >= maxDepth {
 		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
 	}
@@ -191,7 +188,7 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 	switch {
 	case inner.Tag == tlv.TagEndOfContents:
 		// An empty innermost EXPLICIT data value can only be decoded into a Flag.
-		if len(wrappers) != 1 || b.Codec == nil || !b.Codec.isFlag {
+		if len(explicitTags) != 1 || b.Codec == nil || !b.Codec.isFlag {
 			return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: offset, Err: errors.New("empty EXPLICIT tag")}
 		}
 		dv, err := binding.Alloc(v)
@@ -199,12 +196,12 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 			return &asn1.InvalidDecodeError{Value: v, Err: err}
 		}
 		dv.SetBool(true)
-	case len(wrappers) > 1:
-		if inner.Tag != wrappers[1] {
+	case len(explicitTags) > 1:
+		if inner.Tag != explicitTags[1] {
 			return &StructuralError{Tag: inner.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s: %w", wrappers[1], errTagMismatch)}
+				Err: fmt.Errorf("expected %s: %w", explicitTags[1], errTagMismatch)}
 		}
-		if err = decodeExplicit(d, b, v, inner, wrappers[1:], valueTag); err != nil {
+		if err = decodeExplicit(d, b, v, inner, explicitTags[1:], valueTag); err != nil {
 			return err
 		}
 	default:
@@ -222,7 +219,7 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 	return nil
 }
 
-// decodeUnwrapped decodes the innermost data value (after all EXPLICIT wrappers
+// decodeUnwrapped decodes the innermost data value (after all EXPLICIT tags
 // have been unwrapped, with already-peeked non-EOC header h) into v using
 // binding b and expected tag valueTag (0 for untagged open types).
 func decodeUnwrapped(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, valueTag asn1.Tag) error {
@@ -368,40 +365,62 @@ func decodeStruct(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 		return &SyntaxError{Err: errPrimitive}
 	}
 
-	skipped := false
-	for i := 0; i < len(b.Components); {
-		comp := &b.Components[i]
-		sc := comp.Schema
-		if !skipped && sc.Extension == asn1.ExtensionRoot2 {
-			if err = skipExtensions(d, dv, b.Components[i:]); err != nil {
-				return err
-			}
-			skipped = true
+	if err = decodeComponents(d, b.Type, dv, b.Components, false); err != nil {
+		return err
+	}
+	if b.Schema.Extensible {
+		if err = decodeComponents(d, b.Type, dv, b.Extensions, true); err != nil {
+			return err
 		}
-		if group := sc.Extension; group.IsGroup() {
+		if err = skipExtensions(d, dv, b.Components2); err != nil {
+			return err
+		}
+		if err = decodeComponents(d, b.Type, dv, b.Components2, false); err != nil {
+			return err
+		}
+	}
+	next, err := d.PeekHeader()
+	if err != nil {
+		return err
+	}
+	if next.Tag != tlv.TagEndOfContents {
+		return &StructuralError{Type: b.Type, Err: errors.New("too many values")}
+	}
+	_, _, err = d.ReadHeader() // end-of-contents
+	return err
+}
+
+// decodeComponents decodes a sequence of Schema components into the struct
+// value dv. If extension is true, components are decoded as optional schema
+// extensions.
+func decodeComponents(d *tlv.Decoder, typ reflect.Type, dv reflect.Value, comps []binding.Component[*berCodec], extension bool) error {
+	for i := 0; i < len(comps); {
+		comp := &comps[i]
+		if extension && comp.Schema.ExtensionGroup > 0 {
+			group := comp.Schema.ExtensionGroup
 			end := i + 1
-			for end < len(b.Components) && b.Components[end].Schema.Extension == group {
+			for end < len(comps) && comps[end].Schema.ExtensionGroup == group {
 				end++
 			}
-			if err = decodeGroup(d, dv, b.Components[i:end]); err != nil {
+			if err := decodeGroup(d, dv, comps[i:end]); err != nil {
 				return err
 			}
 			i = end
 			continue
 		}
 
-		optional := sc.Optional || sc.Default != nil || sc.Extension.IsAddition()
+		optional := extension || comp.Schema.Optional || comp.Schema.Default != nil
 		next, err := d.PeekHeader()
 		if err != nil {
 			return err
 		}
 		if next.Tag == tlv.TagEndOfContents {
 			if !optional {
-				return &StructuralError{Type: b.Type, Err: errors.New("not enough values")}
+				return &StructuralError{Type: typ, Err: errors.New("not enough values")}
 			}
 			if comp.SetDefault != nil {
 				if err = comp.SetDefault(dv); err != nil {
-					return &StructuralError{Type: b.Type, Err: err}
+					return &StructuralError{Type: typ, Err: err}
 				}
 			}
 			i++
@@ -417,7 +436,7 @@ func decodeStruct(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 		if optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
 			if comp.SetDefault != nil {
 				if err = comp.SetDefault(dv); err != nil {
-					return &StructuralError{Type: b.Type, Err: err}
+					return &StructuralError{Type: typ, Err: err}
 				}
 			}
 			i++
@@ -427,27 +446,14 @@ func decodeStruct(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 		}
 		i++
 	}
-	if b.Schema.Extensible && !skipped {
-		if err = skipExtensions(d, dv, nil); err != nil {
-			return err
-		}
-	}
-	next, err := d.PeekHeader()
-	if err != nil {
-		return err
-	}
-	if next.Tag != tlv.TagEndOfContents {
-		return &StructuralError{Type: b.Type, Err: errors.New("too many values")}
-	}
-	_, _, err = d.ReadHeader() // end-of-contents
-	return err
+	return nil
 }
 
-// decodeGroup decodes the extension addition group components into dv. If any
-// component of the group is present, all mandatory components in the group must
-// be present (Rec. ITU-T X.680, 25.13), and absent components with DEFAULT
-// receive their default value. If no component is present, the group pointer is
-// left unmodified.
+// decodeGroup decodes the extension addition group components into the struct
+// value dv. If any component of the group is present, all mandatory components
+// in the group must be present (Rec. ITU-T X.680, section 25.13). Absent
+// components with DEFAULT receive their default value. If no component is
+// present, the group pointer is left unmodified.
 func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*berCodec]) error {
 	present, missing := false, false
 	decoded := make([]bool, len(group))
@@ -495,8 +501,9 @@ func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*be
 	return nil
 }
 
-// matchesComponent reports whether a data value with tag matches comp on
-// struct dv without allocating nil group pointers.
+// matchesComponent reports whether a data value with the given tag matches the
+// component comp in a struct value dv. This function does not allocate nil
+// pointers.
 func matchesComponent(comp *binding.Component[*berCodec], dv reflect.Value, tag asn1.Tag) bool {
 	if want := comp.Tag(); want != 0 {
 		return tag == want
@@ -505,7 +512,7 @@ func matchesComponent(comp *binding.Component[*berCodec], dv reflect.Value, tag 
 		return true
 	}
 	fv, err := comp.Field(dv, false)
-	if err != nil {
+	if err != nil || !fv.IsValid() {
 		return true
 	}
 	ct := binding.DynamicType(fv)
@@ -523,7 +530,7 @@ func matchesComponent(comp *binding.Component[*berCodec], dv reflect.Value, tag 
 // skipExtensions skips unknown extension additions at the extension insertion
 // point, stopping at end-of-contents or when a tag matches a component in
 // remaining up to and including the first mandatory component (Rec. ITU-T
-// X.680, 25.7).
+// X.680, section 25.7).
 func skipExtensions(d *tlv.Decoder, dv reflect.Value, remaining []binding.Component[*berCodec]) error {
 	for {
 		h, err := d.PeekHeader()
@@ -636,9 +643,10 @@ func (s *decodeState) release() {
 // Unmarshal decodes the BER-encoded data value in b into the value pointed to
 // by v. If b contains more data after the data value, an error is returned.
 //
-// Unmarshal uses the reflect package. The struct types being written to must
-// use exported (upper case) field names. If v is nil or not a pointer,
-// Unmarshal returns an [asn1.InvalidDecodeError].
+// See [codello.dev/asn1] for how ASN.1 schemas and Go values map to each other.
+// If v is nil, not a pointer, or incompatible with its schema, Unmarshal
+// returns an [asn1.InvalidDecodeError]. Invalid encodings return a
+// [tlv.SyntaxError], [SyntaxError], or [StructuralError].
 func Unmarshal(b []byte, v any, opts ...asn1.Option) error {
 	s := newDecodeState()
 	defer s.release()
@@ -693,12 +701,10 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 }
 
 // UnmarshalDecodeAll decodes the remaining data values of the current
-// constructed data value of d into the slice or array pointed to by v, in the
-// same way as the elements of a SEQUENCE OF. opts are merged with existing
-// options on d, with opts taking precedence. Options apply to each data value.
-// At the top level, UnmarshalDecodeAll reads until the end of the input. When d
-// is not at the top level, UnmarshalDecodeAll also reads the end-of-contents of
-// the current constructed data value.
+// constructed data value of d into the slice or array pointed to by v. opts are
+// merged with existing options on d, with opts taking precedence. Options apply
+// to each top-level data value. UnmarshalDecodeAll reads until the end of the
+// current data value of d (or the end of input at the top level).
 func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 	b, target, err := bindings.BindDecodeAll(reflect.ValueOf(v), options.NewTypeOptions(opts...))
 	if err != nil {

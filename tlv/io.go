@@ -72,7 +72,7 @@ func (b *bufferedReader) SetLimit(n int) { b.lim = n }
 // b may read arbitrarily far.
 //
 // Note that the value returned by this method is always relative to the current
-// read position. The value may differ from the limit set via
+// read position. The value may differ from the limit last set via
 // [bufferedReader.SetLimit].
 func (b *bufferedReader) Limit() int { return b.lim }
 
@@ -182,7 +182,7 @@ func (b *bufferedReader) ReadByte() (byte, error) {
 	return c, nil
 }
 
-// Discard discards up to n bytes from v. It returns the number of bytes
+// Discard discards up to n bytes from b. It returns the number of bytes
 // discarded. An error is returned iff discarded < n.
 //
 // If the underlying reader of r implements its own Discard method it will be
@@ -287,6 +287,8 @@ func (w *encoderByteWriter) WriteByte(b byte) error { return (*Encoder)(w).write
 
 //region bufferedWriter
 
+// bufferedWriter works similar to [bufio.Writer] but supports a flush
+// checkpoint set by [bufferedWriter.Flushable].
 type bufferedWriter struct {
 	wr  io.Writer
 	buf []byte
@@ -294,6 +296,8 @@ type bufferedWriter struct {
 	cp  int // flushable checkpoint
 }
 
+// Reset resets b to write to w. The buffer of b is reused, and any buffered
+// data is discarded.
 func (b *bufferedWriter) Reset(w io.Writer) {
 	b.wr = w
 	if b.buf == nil && w != nil {
@@ -303,10 +307,13 @@ func (b *bufferedWriter) Reset(w io.Writer) {
 	b.cp = 0
 }
 
+// Flushable marks the current buffer position as a checkpoint for subsequent
+// calls to [bufferedWriter.flush].
 func (b *bufferedWriter) Flushable() {
 	b.cp = b.n
 }
 
+// Flush writes all buffered data to the underlying writer.
 func (b *bufferedWriter) Flush() error {
 	// Flush should flush the entire buffer, so we implicitly accept the current
 	// position as flushable
@@ -314,6 +321,9 @@ func (b *bufferedWriter) Flush() error {
 	return b.flush()
 }
 
+// flush writes buffered data up to the checkpoint (or all buffered data if no
+// checkpoint is set) to the underlying writer. Any unwritten bytes remain in
+// the buffer.
 func (b *bufferedWriter) flush() error {
 	if b.n == 0 {
 		return nil
@@ -337,10 +347,13 @@ func (b *bufferedWriter) flush() error {
 	return err
 }
 
+// Available returns the number of unused bytes in the buffer.
 func (b *bufferedWriter) Available() int { return len(b.buf) - b.n }
 
+// Buffered returns the number of bytes that are currently in the buffer.
 func (b *bufferedWriter) Buffered() int { return b.n }
 
+// Write implements [io.Writer].
 func (b *bufferedWriter) Write(p []byte) (nn int, err error) {
 	for len(p) > b.Available() && err == nil {
 		var n int
@@ -365,6 +378,7 @@ func (b *bufferedWriter) Write(p []byte) (nn int, err error) {
 	return nn, nil
 }
 
+// WriteByte implements [io.ByteWriter].
 func (b *bufferedWriter) WriteByte(c byte) error {
 	if b.Available() <= 0 {
 		if err := b.flush(); err != nil {

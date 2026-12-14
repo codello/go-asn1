@@ -36,23 +36,23 @@ var (
 )
 
 // DER is an option that sets the options for the Distinguished Encoding Rules
-// of Rec. ITU-T X.690, clause 10 and 11. Options after DER override it.
+// of Rec. ITU-T X.690, sections 10 and 11.
 var DER asn1.Option = &derOptions
 
 // CER is an option that sets the options for the Canonical Encoding Rules of
-// Rec. ITU-T X.690, clause 9 and 11. Options after CER override it.
+// Rec. ITU-T X.690, sections 9 and 11.
 var CER asn1.Option = &cerOptions
 
 // WithTrueByte returns an option that sets the contents octet for the BOOLEAN
-// value TRUE. Rec. ITU-T X.690, 11.1 requires 0xFF for DER and CER.
+// value TRUE. Rec. ITU-T X.690, section 11.1 requires 0xFF for DER and CER.
 //
 // During encoding, TRUE is written as b. During decoding, values other than
 // 0x00 and b are rejected. If b is 0, all non-zero values are valid TRUE
 // values.
 func WithTrueByte(b byte) asn1.Option { return options.WithTrueByte(b) }
 
-// RequireSortedSetOf returns an option that requires the elements of an
-// [asn1.SetOf] in ascending order of their encodings. Rec. ITU-T X.690, 11.6
+// RequireSortedSetOf returns an option that requires the elements of a SET OF
+// value in ascending order of their encodings. Rec. ITU-T X.690, section 11.6
 // requires this for DER and CER.
 //
 // During encoding, all elements are buffered in memory and sorted. During
@@ -65,8 +65,8 @@ func RequireSortedSetOf(v bool) asn1.Option {
 }
 
 // RequireCanonicalTimes returns an option that requires the canonical form of
-// Rec. ITU-T X.690, 11.7 to 11.9 for the time types. DER and CER require this.
-// UTCTime and GeneralizedTime values use UTC.
+// Rec. ITU-T X.690, sections 11.7 to 11.9 for the time types. DER and CER
+// require this. UTCTime and GeneralizedTime values use UTC.
 //
 // During encoding, values are converted to UTC. Values in local time produce an
 // error. During decoding non-canonical values are rejected.
@@ -78,8 +78,8 @@ func RequireCanonicalTimes(v bool) asn1.Option {
 }
 
 // RequireZeroUnusedBits returns an option that requires zeros in the unused
-// bits of the final octet of a BIT STRING. Rec. ITU-T X.690, 11.2.1 requires
-// this for DER and CER.
+// bits of the final octet of a BIT STRING. Rec. ITU-T X.690, section 11.2.1
+// requires this for DER and CER.
 //
 // During encoding, padding bits are always set to zero. During decoding,
 // non-zero padding bits are rejected.
@@ -91,9 +91,10 @@ func RequireZeroUnusedBits(v bool) asn1.Option {
 }
 
 // RequireNormalizedReals returns an option that requires the form of Rec.
-// ITU-T X.690, 11.3 for REAL values. DER and CER require this. A binary encoding
-// uses base 2, a scaling factor of 0, an odd mantissa, and the fewest octets for
-// the mantissa and the exponent. A decimal encoding uses the NR3 form of 11.3.2.
+// ITU-T X.690, section 11.3 for REAL values. DER and CER require this. A binary
+// encoding uses base 2, a scaling factor of 0, an odd mantissa, and the fewest
+// octets for the mantissa and the exponent. A decimal encoding uses the NR3
+// form of section 11.3.2.
 //
 // During encoding, REAL values are always written in the normalized binary
 // form. During decoding, other forms are rejected.
@@ -106,8 +107,8 @@ func RequireNormalizedReals(v bool) asn1.Option {
 
 // RequirePrimitiveStrings returns an option that requires the primitive form
 // for BIT STRING, OCTET STRING and restricted character string values. Rec.
-// ITU-T X.690, 10.2 requires this for DER. If v is true, the option replaces
-// [WithSegmentSize].
+// ITU-T X.690, section 10.2 requires this for DER. If v is true, the option
+// replaces [WithSegmentSize].
 //
 // During encoding, the primitive form is used. During decoding, the
 // constructed form is rejected.
@@ -117,9 +118,9 @@ func RequirePrimitiveStrings(v bool) asn1.Option { return options.PrimitiveStrin
 // STRING, OCTET STRING and restricted character string values. A value of at
 // most n octets uses the primitive form. A longer value uses the constructed
 // form, with primitive segments of n octets. Only the last segment can be
-// shorter. Rec. ITU-T X.690, 9.2 requires a segment size of 1000 for CER.
-// The option replaces [RequirePrimitiveStrings]. If n is 0, strings can use all
-// forms.
+// shorter. Rec. ITU-T X.690, section 9.2 requires a segment size of 1000 for
+// CER. The option replaces [RequirePrimitiveStrings]. If n is 0, strings can
+// use all forms.
 //
 // During encoding, longer values are split into segments. During decoding,
 // other forms are rejected.

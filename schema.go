@@ -14,65 +14,73 @@ import (
 	"codello.dev/asn1/internal/options"
 )
 
-// Builtin identifies a built-in or useful ASN.1 type (Rec. ITU-T X.680,
-// clauses 17.2 and 45 to 48). The zero value is not a valid type.
+// Builtin identifies a built-in or useful ASN.1 type (Rec. ITU-T X.680, sections
+// 17.2 and 45 to 48). The zero value is not a valid type. Every ASN.1 type has
+// a single underlying built-in type. Encoding rules use the built-in type to
+// determine how a value is encoded on the wire.
+//
+// Each [Builtin] is represented by a set of "native" Go types. All encoding
+// rules represent ASN.1 data values using these native types. Custom types can
+// be mapped to native types by implementing [Valuer] and [ValueSetter].
+// Supported native types are listed in the documentation of each [Builtin]
+// constant. Any type convertible to one of the listed types is a native type,
+// as are pointers to them.
 type Builtin uint8
 
 // Predefined [Builtin] constants for ASN.1 built-in and useful types.
 const (
-	BuiltinBoolean Builtin = iota + 1
-	BuiltinInteger
-	BuiltinBitString
-	BuiltinOctetString
-	BuiltinNull
-	BuiltinOID
-	BuiltinObjectDescriptor
-	BuiltinExternal
-	BuiltinReal
-	BuiltinEnumerated
-	BuiltinEmbeddedPDV
-	BuiltinUTF8String
-	BuiltinRelativeOID
-	BuiltinTime
-	BuiltinSequence
-	BuiltinSequenceOf
-	BuiltinSet
-	BuiltinSetOf
-	BuiltinNumericString
-	BuiltinPrintableString
-	BuiltinTeletexString
-	BuiltinVideotexString
-	BuiltinIA5String
-	BuiltinUTCTime
-	BuiltinGeneralizedTime
-	BuiltinGraphicString
-	BuiltinVisibleString
-	BuiltinGeneralString
-	BuiltinUniversalString
-	BuiltinCharacterString
-	BuiltinBMPString
-	BuiltinDate
-	BuiltinTimeOfDay
-	BuiltinDateTime
-	BuiltinDuration
-	BuiltinChoice
-	BuiltinOpen
+	BuiltinBoolean          Builtin = iota + 1 // bool
+	BuiltinInteger                             // signed/unsigned integers (except uintptr), math/big.Int
+	BuiltinBitString                           // BitString
+	BuiltinOctetString                         // []byte, [N]byte, encoding.BinaryMarshaler, encoding.BinaryUnmarshaler
+	BuiltinNull                                // struct{}
+	BuiltinOID                                 // []uint
+	BuiltinObjectDescriptor                    // not natively supported
+	BuiltinExternal                            // not natively supported
+	BuiltinReal                                // float32, float64, math/big.Float
+	BuiltinEnumerated                          // signed/unsigned integers (except uintptr), math/big.Int
+	BuiltinEmbeddedPDV                         // not natively supported
+	BuiltinUTF8String                          // string
+	BuiltinRelativeOID                         // []uint
+	BuiltinTime                                // time.Time
+	BuiltinSequence                            // struct
+	BuiltinSequenceOf                          // slice, array, iter.Seq (encoding only)
+	BuiltinSet                                 // struct
+	BuiltinSetOf                               // slice, array, iter.Seq (encoding only)
+	BuiltinNumericString                       // string
+	BuiltinPrintableString                     // string
+	BuiltinTeletexString                       // string (no character set validation)
+	BuiltinVideotexString                      // string (no character set validation)
+	BuiltinIA5String                           // string
+	BuiltinUTCTime                             // time.Time
+	BuiltinGeneralizedTime                     // time.Time
+	BuiltinGraphicString                       // string (no character set validation)
+	BuiltinVisibleString                       // string
+	BuiltinGeneralString                       // string (no character set validation)
+	BuiltinUniversalString                     // string
+	BuiltinCharacterString                     // not natively supported
+	BuiltinBMPString                           // string
+	BuiltinDate                                // time.Time
+	BuiltinTimeOfDay                           // time.Time
+	BuiltinDateTime                            // time.Time
+	BuiltinDuration                            // time.Duration
+	BuiltinChoice                              // not natively supported
+	BuiltinOpen                                // any
 
 	builtinEnd // sentinel for validation
 )
 
-// Alias constants matching the alternative names in Rec. ITU-T X.680.
+// Alias constants matching the legacy names in Rec. ITU-T X.680.
 const (
-	BuiltinT61String    = BuiltinTeletexString
-	BuiltinISO646String = BuiltinVisibleString
+	BuiltinT61String    = BuiltinTeletexString // string (no character set validation)
+	BuiltinISO646String = BuiltinVisibleString // string
 )
 
-type builtinInfo struct {
+// builtins maps [Builtin] values to their universal [Tag] and ASN.1 notation name.
+var builtins = [builtinEnd]struct {
 	tag  Tag
 	name string
-}
-
-var builtins = [builtinEnd]builtinInfo{
+}{
 	BuiltinBoolean:          {TagBoolean, "BOOLEAN"},
 	BuiltinInteger:          {TagInteger, "INTEGER"},
 	BuiltinBitString:        {TagBitString, "BIT STRING"},
@@ -134,51 +142,29 @@ func (b Builtin) String() string {
 	return builtins[b].name
 }
 
-// Extension describes whether a [Component] is part of the extension root, a
-// standalone extension addition, or an extension addition group.
+// A Schema represents an ASN.1 type as defined in Rec. ITU-T X.680, sections 17
+// and 31. Encoding rules use schemas to determine how Go values are validated,
+// tagged, and encoded on the wire.
 //
-// The zero value is [ExtensionRoot]. Positive values (1, 2, ...) identify
-// extension addition groups; components in the same group must be adjacent in
-// [Schema.Components].
+// The fields of a Schema mirror the ASN.1 type notation (see the example
+// below): a Schema is valid if and only if it describes a valid ASN.1 type
+// definition. Use [Schema.Validate] to validate a hand-constructed Schema.
+// Recursive ASN.1 types are represented as cyclic Schema graphs.
 //
-// For details see clauses 25, 29 and 52 of Rec. ITU-T X.680.
-type Extension int
-
-// Predefined [Extension] values for non-grouped components.
+// A Schema can be resolved or unresolved. A resolved Schema is a complete and
+// self-contained description of an ASN.1 type that can be used with encoding
+// rules. An unresolved Schema is, or contains, a reference to another Go type's
+// schema. It is only valid inside a [SchemaDefiner] implementation and is
+// resolved by [SchemaFor] or [SchemaForType].
 //
-// In an extensible SEQUENCE or SET with a pair of extension markers (Rec. ITU-T
-// X.680, 25.1), root components before the first marker use [ExtensionRoot]
-// (RootComponentTypeList) and root components after the second marker use
-// [ExtensionRoot2] (RootComponentTypeList2). This preserves the extension
-// insertion point even when there are no extension additions between the
-// markers.
-const (
-	ExtensionRoot     Extension = 0  // root component before the extension marker
-	ExtensionAddition Extension = -1 // standalone extension addition
-	ExtensionRoot2    Extension = -2 // root component after the second extension marker
-)
-
-// IsValid reports whether e is a valid [Extension] value.
-func (e Extension) IsValid() bool { return e >= ExtensionRoot2 }
-
-// IsAddition reports whether e is an extension addition (standalone or part of
-// a group).
-func (e Extension) IsAddition() bool { return e == ExtensionAddition || e > 0 }
-
-// IsGroup reports whether e is part of an extension addition group.
-func (e Extension) IsGroup() bool { return e > 0 }
-
-// A Schema is the definition of an ASN.1 type. The fields hold what the type
-// notation states. For example, the type
-//
+//	// ASN.1 type definition
 //	Msg ::= [APPLICATION 1] IMPLICIT SEQUENCE {
 //		id   INTEGER,
 //		name [0] IMPLICIT UTF8String OPTIONAL,
 //		...
 //	}
 //
-// has this schema:
-//
+//	// Corresponding Schema value
 //	&Schema{
 //		Name:     "Msg",
 //		Builtin:  BuiltinSequence,
@@ -194,8 +180,6 @@ func (e Extension) IsGroup() bool { return e > 0 }
 //		},
 //		Extensible: true,
 //	}
-//
-// For details see clauses 17 and 31 of Rec. ITU-T X.680.
 type Schema struct {
 	Name    string  // the ASN.1 type reference name
 	Builtin Builtin // the built-in or useful ASN.1 type
@@ -203,27 +187,22 @@ type Schema struct {
 	Taggings []Tagging // the tags in the notation, outermost tag first
 
 	Elem         *Component    // the component type for SEQUENCE OF or SET OF
-	Components   []Component   // the components of a SEQUENCE or SET, or alternatives of a CHOICE
+	Components   []Component   // root components of a SEQUENCE or SET, or root alternatives of a CHOICE
 	Extensible   bool          // whether SEQUENCE, SET, CHOICE, or ENUMERATED has an extension marker
+	Extensions   []Component   // extension additions of a SEQUENCE or SET, or extension alternatives of a CHOICE
+	Components2  []Component   // root components after a second extension marker in a SEQUENCE or SET
 	NamedNumbers []NamedNumber // enumeration items (ENUMERATED), named numbers (INTEGER), or named bits (BIT STRING)
 
 	ref *schemaNode // unresolved reference from [ComponentSchema] or [ReflectSchema]
 	_   struct{}    // prevent unkeyed literals
 }
 
-// isModifiedRef reports whether an unresolved reference schema had any exported
-// fields set.
-func (s *Schema) isModifiedRef() bool {
-	return s.Name != "" || s.Builtin != 0 || len(s.Taggings) > 0 ||
-		s.Elem != nil || len(s.Components) > 0 || s.Extensible || len(s.NamedNumbers) > 0
-}
-
 // A Tagging is a tag in the notation of a tagged type, such as [5] EXPLICIT. An
 // IMPLICIT tag replaces the first tag of the type. An EXPLICIT tag is added in
-// front of the tags of the type. A tag on an untagged CHOICE or open type is
-// always EXPLICIT.
+// front of the tags of the type. The innermost tag on an untagged CHOICE or
+// open type is always EXPLICIT.
 //
-// For details see clause 31 of Rec. ITU-T X.680.
+// For details see Rec. ITU-T X.680, section 31.
 type Tagging struct {
 	Tag
 	Explicit bool
@@ -237,23 +216,30 @@ func (t Tagging) String() string {
 	return t.Tag.String() + " IMPLICIT"
 }
 
-// A Component is a component type: a component of a SEQUENCE or SET, an
-// alternative of a CHOICE, or the type after OF in a SEQUENCE OF or SET OF. In
-// the notation
+// A Component describes a typed slot within a composite [Schema]: a component
+// of a SEQUENCE or SET, an alternative of a CHOICE, or the element type of a
+// SEQUENCE OF or SET OF (see Rec. ITU-T X.680, sections 25 to 29 and 52).
 //
-//	name [0] IMPLICIT UTF8String OPTIONAL
+// Its fields mirror the ASN.1 component notation, with Taggings applied outside
+// Schema.Taggings. A Component is valid when it describes a valid ASN.1
+// component. See the package documentation for how Optional, Default, and
+// extension groups map to Go struct fields.
 //
-// name is the Name (the ASN.1 identifier), [0] IMPLICIT is in Taggings, and
-// UTF8String is the Schema.
-//
-// For details see clauses 25 to 29 and 52 of Rec. ITU-T X.680.
+//	// version [0] IMPLICIT INTEGER DEFAULT 1
+//	_ = Component{
+//		Name:     "version",
+//		Taggings: []Tagging{{Tag: ClassContextSpecific | 0, Explicit: false}},
+//		Schema:   &Schema{Builtin: BuiltinInteger},
+//		Default:  1,
+//	}
 type Component struct {
-	Name      string    // the ASN.1 identifier of the component or alternative
-	Taggings  []Tagging // the tags in the notation of the component, outermost tag first
-	Schema    *Schema   // the type of the component
-	Optional  bool      // only valid in SEQUENCE or SET
-	Default   any       // only valid in SEQUENCE or SET
-	Extension Extension // only valid in SEQUENCE, SET, or CHOICE
+	Name     string    // the ASN.1 identifier of the component or alternative
+	Taggings []Tagging // the tags in the notation of the component, outermost tag first
+	Schema   *Schema   // the type of the component
+	Optional bool      // only valid in SEQUENCE or SET
+	Default  any       // only valid in SEQUENCE or SET
+
+	ExtensionGroup int // only valid in Schema.Extensions; >0 identifies an extension addition group of adjacent components
 
 	_ struct{} // prevent unkeyed literals
 }
@@ -264,9 +250,9 @@ type Component struct {
 //	Color ::= ENUMERATED { red(0), green(1), ..., blue(2) }
 //
 // In an ENUMERATED type it is an enumeration item. In a BIT STRING type it is a
-// named bit, and Value is the number of the bit.
+// named bit, and Value is the zero-based index of the bit.
 //
-// For details see clauses 19, 20 and 22 of Rec. ITU-T X.680.
+// For details see Rec. ITU-T X.680, sections 19, 20, and 22.
 type NamedNumber struct {
 	Name      string // the ASN.1 identifier
 	Value     int64
@@ -280,7 +266,7 @@ type NamedNumber struct {
 //	// DNSName ::= [2] IMPLICIT IA5String
 //	(&asn1.Schema{Builtin: asn1.BuiltinIA5String}).With(asn1.Implicit(asn1.ClassContextSpecific | 2))
 //
-// With panics if s is nil, is an unresolved [ComponentSchema], or if an option
+// With panics if s is nil, an unresolved [ComponentSchema], or if an option
 // does not apply to s. An untagged CHOICE or open type cannot have an IMPLICIT
 // tag.
 func (s *Schema) With(opts ...TypeOption) *Schema {
@@ -296,7 +282,7 @@ func (s *Schema) With(opts ...TypeOption) *Schema {
 		case o.Tag == 0:
 			continue
 		case !o.Explicit && out.Tag() == 0:
-			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, 31.2.9
+			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 		}
 		out.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, out.Taggings)
 	}
@@ -317,7 +303,7 @@ func (c Component) With(opts ...TypeOption) Component {
 		case o.Tag == 0:
 			continue
 		case !o.Explicit && c.Schema != nil && c.Schema.Builtin != 0 && c.Tag() == 0:
-			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, 31.2.9
+			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 		}
 		c.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, c.Taggings)
 	}
@@ -344,84 +330,23 @@ func (c Component) Tag() Tag {
 	return c.Schema.Tag()
 }
 
-// Tags returns the tags of the type after tagging, the outermost tag first. An
-// untagged CHOICE or open type has no tags.
-func (s *Schema) Tags() []Tag {
-	if s == nil {
-		return nil
-	}
-	return collectTags(nil, s.Taggings, s.Builtin.Tag())
-}
-
-// Tags returns the tags of the component after tagging, the outermost tag
-// first.
-func (c Component) Tags() []Tag {
-	if c.Schema == nil {
-		return collectTags(c.Taggings, nil, 0)
-	}
-	return collectTags(c.Taggings, c.Schema.Taggings, c.Schema.Builtin.Tag())
-}
-
-// collectTags returns the resulting outermost-first tags after applying outer,
-// then inner, to base.
-func collectTags(outer, inner []Tagging, base Tag) []Tag {
-	n := len(outer) + len(inner)
-	if base != 0 {
-		n++
-	}
-	if n == 0 {
-		return nil
-	}
-	tags := make([]Tag, 0, n)
-	emit := true
-	for _, t := range outer {
-		if emit {
-			tags = append(tags, t.Tag)
-		}
-		emit = t.Explicit
-	}
-	for _, t := range inner {
-		if emit {
-			tags = append(tags, t.Tag)
-		}
-		emit = t.Explicit
-	}
-	if emit && base != 0 {
-		tags = append(tags, base)
-	}
-	return tags
-}
-
-// components returns the element and the components of s.
+// components returns the element and all components of s.
 func (s *Schema) components() iter.Seq[*Component] {
 	return func(yield func(*Component) bool) {
 		if s.Elem != nil && !yield(s.Elem) {
 			return
 		}
-		for i := range s.Components {
-			if !yield(&s.Components[i]) {
-				return
+		for _, list := range [3][]Component{s.Components, s.Extensions, s.Components2} {
+			for i := range list {
+				if !yield(&list[i]) {
+					return
+				}
 			}
 		}
 	}
 }
 
-// validateTaggings reports whether taggings are valid when applied on top of a
-// type with outermost tag base (0 for an untagged CHOICE or open type).
-func validateTaggings(taggings []Tagging, base Tag) error {
-	for _, t := range taggings {
-		if t.Tag == TagReserved {
-			return errors.New("reserved tag [UNIVERSAL 0]")
-		}
-	}
-	if len(taggings) > 0 && !taggings[len(taggings)-1].Explicit && base == 0 {
-		return errors.New("IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, 31.2.9
-	}
-	return nil
-}
-
-// Validate reports whether s and all schemas reachable from it form a valid
-// ASN.1 type definition.
+// Validate reports whether s is resolved and describes a valid ASN.1 type.
 func (s *Schema) Validate() error {
 	return s.validate(nil)
 }
@@ -458,14 +383,15 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 	return nil
 }
 
-// validateLevel returns an error if the fields of s do not describe an ASN.1
-// type. It does not follow component schemas.
+// validateLevel validates the fields of s without recursing into nested
+// component or element schemas.
 func (s *Schema) validateLevel() error {
 	if s.ref != nil {
 		return errors.New("unresolved reference; resolve with SchemaFor")
 	}
 	isList := s.Builtin == BuiltinSequenceOf || s.Builtin == BuiltinSetOf
-	hasComponents := s.Builtin == BuiltinSequence || s.Builtin == BuiltinSet || s.Builtin == BuiltinChoice
+	isStruct := s.Builtin == BuiltinSequence || s.Builtin == BuiltinSet
+	hasComponents := isStruct || s.Builtin == BuiltinChoice
 	canExtend := hasComponents || s.Builtin == BuiltinEnumerated
 	canNameNumbers := s.Builtin == BuiltinEnumerated || s.Builtin == BuiltinInteger || s.Builtin == BuiltinBitString
 	switch {
@@ -477,16 +403,22 @@ func (s *Schema) validateLevel() error {
 		return errors.New("SEQUENCE OF or SET OF schema has no element")
 	case len(s.Components) > 0 && !hasComponents:
 		return errors.New("schema has components, but is not a SEQUENCE, SET, or CHOICE")
+	case len(s.Extensions) > 0 && !hasComponents:
+		return errors.New("schema has extension additions, but is not a SEQUENCE, SET, or CHOICE")
+	case len(s.Components2) > 0 && !isStruct:
+		return errors.New("root components after extension marker are only valid in SEQUENCE or SET")
 	case len(s.Components) == 0 && s.Builtin == BuiltinChoice:
-		return errors.New("CHOICE schema has no alternatives")
+		return errors.New("CHOICE schema has no root alternatives")
 	case s.Extensible && !canExtend:
 		return errors.New("extensible schema must be a SEQUENCE, SET, CHOICE, or ENUMERATED")
+	case (len(s.Extensions) > 0 || len(s.Components2) > 0) && !s.Extensible:
+		return errors.New("extension additions or trailing root components in non-extensible type")
 	case len(s.NamedNumbers) > 0 && !canNameNumbers:
 		return errors.New("named numbers are only valid for ENUMERATED, INTEGER, or BIT STRING")
 	case s.Elem != nil && s.Elem.Schema == nil:
 		return errors.New("element has no schema")
-	case s.Elem != nil && (s.Elem.Optional || s.Elem.Default != nil || s.Elem.Extension != ExtensionRoot):
-		return errors.New("element cannot be optional, have a default, or be an extension addition")
+	case s.Elem != nil && (s.Elem.Optional || s.Elem.Default != nil || s.Elem.ExtensionGroup != 0):
+		return errors.New("element cannot be optional, have a default, or belong to an extension group")
 	}
 	if err := validateTaggings(s.Taggings, s.Builtin.Tag()); err != nil {
 		return err
@@ -496,43 +428,61 @@ func (s *Schema) validateLevel() error {
 			return fmt.Errorf("named number %s: extension addition is only valid in an extensible ENUMERATED", nn.Name)
 		}
 	}
-	var prevGroup Extension
-	var prevSection int // 0: ExtensionRoot, 1: additions/groups, 2: ExtensionRoot2
-	var seenGroups map[Extension]bool
-	for _, c := range s.Components {
-		switch {
-		case c.Schema == nil:
-			return fmt.Errorf("component %s has no schema", c.Name)
-		case !c.Extension.IsValid():
-			return fmt.Errorf("component %s: invalid extension %d", c.Name, c.Extension)
-		case c.Extension != ExtensionRoot && !s.Extensible:
-			return fmt.Errorf("component %s: extension in non-extensible type", c.Name)
-		case s.Builtin == BuiltinChoice && c.Extension == ExtensionRoot2:
-			return fmt.Errorf("alternative %s: CHOICE cannot have root components after extension marker", c.Name)
-		case s.Builtin == BuiltinChoice && (c.Optional || c.Default != nil):
-			return fmt.Errorf("alternative %s: CHOICE alternative cannot be optional or have a default", c.Name)
+	for _, list := range [2][]Component{s.Components, s.Components2} {
+		for _, c := range list {
+			if err := validateComponent(c, s.Builtin, false); err != nil {
+				return err
+			}
 		}
-		sec := 0
-		switch {
-		case c.Extension.IsAddition():
-			sec = 1
-		case c.Extension == ExtensionRoot2:
-			sec = 2
+	}
+	var prevGroup int
+	var seenGroups map[int]bool
+	for _, c := range s.Extensions {
+		if err := validateComponent(c, s.Builtin, true); err != nil {
+			return err
 		}
-		if sec < prevSection {
-			return fmt.Errorf("component %s: invalid extension section order", c.Name)
-		}
-		prevSection = sec
-		if c.Extension.IsGroup() && c.Extension != prevGroup {
-			if seenGroups[c.Extension] {
-				return fmt.Errorf("component %s: extension addition group %d is not contiguous", c.Name, c.Extension)
+		if c.ExtensionGroup > 0 && c.ExtensionGroup != prevGroup {
+			if seenGroups[c.ExtensionGroup] {
+				return fmt.Errorf("component %s: extension addition group %d is not contiguous", c.Name, c.ExtensionGroup)
 			}
 			if seenGroups == nil {
-				seenGroups = make(map[Extension]bool)
+				seenGroups = make(map[int]bool)
 			}
-			seenGroups[c.Extension] = true
+			seenGroups[c.ExtensionGroup] = true
 		}
-		prevGroup = c.Extension
+		prevGroup = c.ExtensionGroup
+	}
+	return nil
+}
+
+// validateComponent checks the fields of a single component in a SEQUENCE, SET,
+// or CHOICE schema.
+func validateComponent(c Component, builtin Builtin, inExtensions bool) error {
+	switch {
+	case c.Schema == nil:
+		return fmt.Errorf("component %s has no schema", c.Name)
+	case !inExtensions && c.ExtensionGroup != 0:
+		return fmt.Errorf("component %s: extension group is only valid in Extensions", c.Name)
+	case inExtensions && c.ExtensionGroup < 0:
+		return fmt.Errorf("component %s: invalid extension group %d", c.Name, c.ExtensionGroup)
+	case builtin == BuiltinChoice && (c.Optional || c.Default != nil):
+		return fmt.Errorf("alternative %s: CHOICE alternative cannot be optional or have a default", c.Name)
+	case c.Optional && c.Default != nil:
+		return fmt.Errorf("component %s: cannot be both optional and have a default", c.Name)
+	}
+	return nil
+}
+
+// validateTaggings reports whether taggings are valid when applied on top of a
+// type with outermost tag base (0 for an untagged CHOICE or open type).
+func validateTaggings(taggings []Tagging, base Tag) error {
+	for _, t := range taggings {
+		if t.Tag == TagReserved {
+			return errors.New("reserved tag [UNIVERSAL 0]")
+		}
+	}
+	if len(taggings) > 0 && !taggings[len(taggings)-1].Explicit && base == 0 {
+		return errors.New("IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 	}
 	return nil
 }

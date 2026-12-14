@@ -96,9 +96,13 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 // rules such as BER, DER or CER. It is used to write a stream of top-level
 // tag-length-value (TLV) constructs.
 //
-// Encoder can be used in presence of transient errors from the underlying
-// writer. If an error occurs, the encoder is - in effect - reset to the state
-// before the last WriteHeader call.
+// Encoder can be used in the presence of transient errors from the underlying
+// writer, provided the writer maintains a consistent state. A failed call to
+// [Encoder.WriteHeader] or [Encoder.WriteRawValue] can be retried with the same
+// argument to resume where it left off, and a failed flush can be retried with
+// [Encoder.Flush]. A [ValueWriter] returned by WriteHeader likewise resumes
+// with its remaining unwritten bytes. Errors from the underlying writer may be
+// wrapped before being returned.
 type Encoder struct {
 	state
 	wr interface {
@@ -143,16 +147,17 @@ type Encoder struct {
 	rawAt  int
 }
 
-// NewEncoder creates a new [Encoder] writing to w. If w does not implement
-// [io.ByteWriter], Encoder will do its own buffering. The buffer is
-// automatically flushed at the end of each top-level data value.
+// NewEncoder creates a new [Encoder] writing to w. Encoder will buffer writes
+// to w, unless w implements [io.ByteWriter]. The buffer is automatically
+// flushed at the end of each top-level data value.
 func NewEncoder(w io.Writer, opts ...asn1.Option) *Encoder {
 	e := new(Encoder)
 	e.Reset(w, opts...)
 	return e
 }
 
-// Reset resets the state of e to write to w. See [NewEncoder] for details.
+// Reset resets the state of e to write to w with the options opts. See
+// [NewEncoder] for details.
 //
 // Reset reuses the internal buffer of e which may save some allocations
 // compared to [NewEncoder].
@@ -192,14 +197,9 @@ func (e *Encoder) Options() asn1.Options { return e.opt }
 //
 // If h indicates the use of the primitive encoding, WriteHeader returns a
 // [ValueWriter] that can be used to write the contents of the value. Before the
-// next call to WriteHeader, the full value (as indicated by h.Length) must be
-// written. The ValueWriter is only valid until that call.
-//
-// WriteHeader can be used in presence of transient errors. If the underlying
-// writer returns an error during the write operation, WriteHeader will return
-// that error (potentially wrapped). If the underlying writer maintains a
-// consistent state after an error, you can retry the WriteHeader operation
-// (using the same value for h) to resume the previous write operation.
+// next call to WriteHeader or [Encoder.WriteRawValue], the full value (as
+// indicated by h.Length) must be written. The ValueWriter is only valid until
+// that call.
 func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	h = e.convertHeader(h)
 	if e.flushPending {
@@ -386,12 +386,6 @@ func (e *Encoder) writeHeaderBytes() error {
 // WriteRawValue writes b, the encoding of one complete data value, to the
 // output. The bytes are written unchanged. WriteRawValue validates the TLV
 // structure of b. It does not validate the contents of primitive values.
-//
-// WriteRawValue can be used in presence of transient errors. If the underlying
-// writer returns an error during the write operation, WriteRawValue will return
-// that error (potentially wrapped). If the underlying writer maintains a
-// consistent state after an error, you can retry the WriteRawValue operation
-// (using the same value for b) to resume the previous write operation.
 func (e *Encoder) WriteRawValue(b []byte) error {
 	if err := e.finishPrimitive(); err != nil {
 		return err
@@ -471,9 +465,9 @@ func (e *Encoder) flushTopLevel() error {
 	return e.Flush()
 }
 
-// Flush writes the data buffered by e to the underlying writer. The Encoder
-// does this automatically at the end of each top-level data value. Use Flush to
-// try again after the underlying writer returned an error.
+// Flush writes the data buffered by e to the underlying writer. [Encoder] calls
+// this method automatically at the end of each top-level data value. Use Flush
+// to try again after the underlying writer returned an error.
 func (e *Encoder) Flush() error {
 	if err := e.buf.Flush(); err != nil {
 		return &ioError{"write", err}
@@ -494,7 +488,7 @@ func (e *Encoder) DataValueOffset() int64 {
 // less than this offset due to internal buffering effects.
 func (e *Encoder) OutputOffset() int64 {
 	if e.val.isValid() {
-		// this never happens if d.curr.length is indefinite
+		// this never happens if e.curr.length is indefinite
 		return e.offset + int64(e.curr.length-e.val.Len())
 	}
 	return e.offset + int64(e.peekAt) + int64(e.rawAt)
@@ -509,7 +503,7 @@ func (e *Encoder) OutputOffset() int64 {
 func (e *Encoder) StackDepth() int { return len(e.stack) }
 
 // StackIndex returns information about the specified stack level.
-// It must be a number between 0 and [Encoder.StackDepth], inclusive.
+// i must be a number between 0 and [Encoder.StackDepth], inclusive.
 // StackIndex returns the header of the level and the number of data values
 // that have been written within the value of that level.
 //

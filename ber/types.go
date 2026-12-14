@@ -187,7 +187,7 @@ func planInt(p *encodePlan, val binding.Value, tag asn1.Tag) {
 }
 
 // decodeInt decodes an ASN.1 INTEGER or ENUMERATED data value from d according
-// to b.ValueKind.
+// to b.Kind.
 func decodeInt(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
 	h, r, err := d.ReadHeader()
 	if err != nil {
@@ -200,7 +200,7 @@ func decodeInt(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, er
 	if r.Len() == 0 {
 		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("empty integer")}
 	}
-	if b.ValueKind == binding.KindBigInt && r.Len() > 8 {
+	if b.Kind == binding.KindBigInt && r.Len() > 8 {
 		bs, err := r.AppendTo(nil)
 		if err != nil {
 			return binding.Value{}, err
@@ -222,7 +222,7 @@ func decodeInt(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, er
 		return binding.BigIntValue(i), nil
 	}
 
-	signed := b.ValueKind != binding.KindUint64
+	signed := b.Kind != binding.KindUint64
 	bt, err := r.ReadByte()
 	if err != nil {
 		return binding.Value{}, err
@@ -528,7 +528,7 @@ func planReal(p *encodePlan, val binding.Value, tag asn1.Tag) {
 	p.addPrimitive(tag, p.keepBuffer(b))
 }
 
-// decodeReal decodes an ASN.1 REAL data value from d according to b.ValueKind.
+// decodeReal decodes an ASN.1 REAL data value from d according to b.Kind.
 func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
 	h, r, err := d.ReadHeader()
 	if err != nil {
@@ -539,7 +539,7 @@ func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, e
 		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
-	if b.ValueKind == binding.KindBigFloat {
+	if b.Kind == binding.KindBigFloat {
 		if r.Len() == 0 {
 			return binding.BigFloatValue(new(big.Float)), nil
 		}
@@ -642,7 +642,7 @@ func appendReal(dst []byte, f float64) []byte {
 	e += shift
 
 	// An IEEE765 double has an exponent of 11 bits so this is either 1 or 2 bytes.
-	// We are in case a) or b) of Rec. ITU-T X.690, Section 8.5.7.4.
+	// We are in case a) or b) of Rec. ITU-T X.690, section 8.5.7.4.
 	// In particular, we do not need an extra byte for the number of exponent bytes.
 	el := ((bits.Len(uint(max(e, -e-1))) + 1) + 8 - 1) / 8
 	ml := (bits.Len64(m) + 8 - 1) / 8 // mantissa is never 0
@@ -664,7 +664,8 @@ func appendReal(dst []byte, f float64) []byte {
 // byte of the representation, r contains the remaining bytes. The result is
 // rounded to the nearest value of the float type t.
 //
-// If normalized is true, the value must be normalized (see Rec. ITU-T X.690, Section 11.3).
+// If normalized is true, the value must be normalized (see Rec. ITU-T X.690,
+// section 11.3).
 func parseBinaryReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (float64, error) {
 	s, e, err := parseRealExp(tag, t, b, r, normalized)
 	if err != nil {
@@ -742,7 +743,7 @@ done:
 // exponent is adjusted to the base (B) and correction factor (F) in the
 // encoding.
 //
-// See Section 8.5 of Rec. ITU-T X.690, in particular Section 8.5.7.
+// See Rec. ITU-T X.690, section 8.5, in particular section 8.5.7.
 func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, normalized bool) (s byte, e int64, err error) {
 	s = (b & 0x40) >> 6     // bit 7 of b
 	base := (b & 0x30) >> 4 // bit 6 and 5 of b
@@ -766,7 +767,7 @@ func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, norm
 			return s, e, &SyntaxError{Tag: tag, Err: errors.New("invalid exponent size")}
 		}
 		if normalized && b <= 3 { //nolint:revive,staticcheck // The condition documents the case that is accepted.
-			// A short form could encode the exponent. Rec. ITU-T X.690, 11.3.1
+			// A short form could encode the exponent. Rec. ITU-T X.690, section 11.3.1
 			// requires the fewest octets for the exponent, but it is not clear if
 			// this includes the octet with the number of exponent octets. Thus the
 			// long form is accepted.
@@ -783,7 +784,7 @@ func parseRealExp(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReader, norm
 		}
 		e = e<<8 | int64(b)
 		// BER requires the fewest octets only for the long form (Rec. ITU-T X.690,
-		// 8.5.7.4 d), DER and CER for all forms (11.3.1).
+		// section 8.5.7.4 d), DER and CER for all forms (section 11.3.1).
 		if i == 1 && (long || normalized) && (e&0xFF80 == 0xFF80 || e&0xFF80 == 0x0000) {
 			return s, e, &SyntaxError{Tag: tag, Err: errors.New("non-minimal exponent")}
 		}
@@ -842,8 +843,8 @@ func validateDecimalReal(s string, nr byte) bool {
 	if s == "" {
 		return false
 	}
-	// Zero has its own encodings (Rec. ITU-T X.690, 8.5.2 and 8.5.3), so the
-	// sum of the digits must not be zero.
+	// Zero has its own encodings (Rec. ITU-T X.690, sections 8.5.2 and 8.5.3), so
+	// the sum of the digits must not be zero.
 	var check uint
 	if s[0] == '+' || s[0] == '-' {
 		s = s[1:]
@@ -899,10 +900,10 @@ nr3:
 	return check != 0 && expCheck != 0
 }
 
-// isNormalizedDecimalReal reports whether s, has the form of Rec. ITU-T X.690,
-// 11.3.2: no SPACE, a MINUS SIGN only for negative values, no 0 as the first or
-// the last digit of the mantissa, FULL STOP and "E" after the mantissa, and an
-// exponent "+0" or without a first 0 and PLUS SIGN.
+// isNormalizedDecimalReal reports whether s has the form of Rec. ITU-T X.690,
+// section 11.3.2: no SPACE, a MINUS SIGN only for negative values, no 0 as the
+// first or the last digit of the mantissa, FULL STOP and "E" after the
+// mantissa, and an exponent "+0" or without a first 0 and PLUS SIGN.
 func isNormalizedDecimalReal(s string, nr byte) bool {
 	if nr != 3 {
 		return false
@@ -1310,7 +1311,7 @@ func decodeTime(d *tlv.Decoder, builtin asn1.Builtin) (binding.Value, error) {
 }
 
 // isCanonicalTime reports whether s, a valid value of the time type typ, has
-// the canonical form of Rec. ITU-T X.690, 11.7 to 11.9.
+// the canonical form of Rec. ITU-T X.690, sections 11.7 to 11.9.
 func isCanonicalTime(typ asn1.Tag, s string) bool {
 	switch typ {
 	case asn1.TagUTCTime:
@@ -1340,7 +1341,7 @@ func isCanonicalTime(typ asn1.Tag, s string) bool {
 		if strings.ContainsRune(s, ',') {
 			return false
 		}
-		// Rec. ITU-T X.690, 11.9.1 d): no zero components, except the least
+		// Rec. ITU-T X.690, section 11.9.1 d): no zero components, except the least
 		// significant component. s is a valid DURATION, so only the last
 		// component can have a fraction, and there are no leading zeros.
 		s = strings.TrimPrefix(s, "T")

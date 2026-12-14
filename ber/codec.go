@@ -16,8 +16,8 @@ import (
 	"codello.dev/asn1/tlv"
 )
 
-// berCodec holds BER-specific encode/decode hooks for escape-hatch types
-// ([Marshaler], [Unmarshaler], [RawValue], and [Flag]).
+// berCodec holds BER-specific encode/decode hooks for [Marshaler],
+// [Unmarshaler], [RawValue], and [Flag].
 type berCodec struct {
 	marshal   func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error
 	unmarshal func(d *tlv.Decoder, v reflect.Value) error
@@ -75,7 +75,8 @@ var (
 )
 
 // makeCustomCodec is the [binding.Cache.Codec] hook for BER. It detects
-// [RawValue], [Flag], [Marshaler], and [Unmarshaler] on the dereferenced type t.
+// [RawValue], [Flag], [Marshaler], and [Unmarshaler] on the dereferenced type
+// t.
 func makeCustomCodec(t reflect.Type) (codec *berCodec, encode, decode bool) {
 	switch t {
 	case reflect.TypeFor[Flag]():
@@ -98,7 +99,8 @@ func makeCustomCodec(t reflect.Type) (codec *berCodec, encode, decode bool) {
 	return new(c), encode, decode
 }
 
-// makeMarshalerFunc returns the marshal hook for a type implementing [Marshaler].
+// makeMarshalerFunc returns the marshal hook for a type implementing
+// [Marshaler].
 func makeMarshalerFunc(needAddr bool) func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error {
 	return func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error {
 		h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER(p.opts)
@@ -141,12 +143,16 @@ func makeUnmarshalerFunc(t reflect.Type, needAddr bool) func(d *tlv.Decoder, v r
 			return err
 		}
 		// Exactly one data value must have been read completely.
-		single := tlvinternal.FinishPrimitive(d) == nil && d.StackDepth() == depth
-		if single {
-			_, n := d.StackIndex(depth)
-			single = n == count+1
+		if err := tlvinternal.FinishPrimitive(d); err != nil {
+			return fmt.Errorf("ber: %s.UnmarshalBER: %w", name, err)
 		}
-		if !single {
+		if d.StackDepth() > depth {
+			return fmt.Errorf("ber: %s.UnmarshalBER: unclosed constructed data value (missing EndOfContents)", name)
+		}
+		if d.StackDepth() != depth {
+			return fmt.Errorf("ber: %s.UnmarshalBER: must read exactly one data value", name)
+		}
+		if _, n := d.StackIndex(depth); n != count+1 {
 			return fmt.Errorf("ber: %s.UnmarshalBER: must read exactly one data value", name)
 		}
 		return nil

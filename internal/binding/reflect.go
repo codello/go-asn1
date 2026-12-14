@@ -36,7 +36,7 @@ func derefSlow(v reflect.Value) (reflect.Value, error) {
 			if v.IsNil() {
 				return reflect.Value{}, errors.New("nil pointer")
 			}
-			if steps >= startDetectingCyclesAfter && visitPtr(&seen, v) {
+			if steps >= startDetectingCyclesAfter && detectCycle(&seen, v) {
 				return reflect.Value{}, errors.New("cyclic pointer")
 			}
 			v = v.Elem()
@@ -54,9 +54,6 @@ func derefSlow(v reflect.Value) (reflect.Value, error) {
 // Alloc follows pointers and interface values in v, allocating nil pointers on
 // the way. It returns a settable concrete value, or a settable interface value.
 // An interface value may be nil or hold a non-pointer concrete value.
-//
-// Reference cycles are broken by zeroing the interface value that closes the
-// cycle.
 func Alloc(v reflect.Value) (reflect.Value, error) {
 	if k := v.Kind(); k != reflect.Pointer && k != reflect.Interface && v.CanSet() {
 		return v, nil
@@ -83,7 +80,7 @@ loop:
 				v = v.Elem()
 				continue
 			}
-			if steps >= startDetectingCyclesAfter && visitPtr(&seen, v) {
+			if steps >= startDetectingCyclesAfter && detectCycle(&seen, v) {
 				if !lastIface.IsValid() {
 					return reflect.Value{}, errors.New("cyclic pointer")
 				}
@@ -154,9 +151,9 @@ func DynamicType(v reflect.Value) reflect.Type {
 	return nil
 }
 
-// visitPtr records v's pointer address in *seen and reports whether it was
-// already visited.
-func visitPtr(seen *map[uintptr]struct{}, v reflect.Value) bool {
+// detectCycle records v's pointer address in *seen and reports whether it was
+// already visited (indicating a pointer cycle).
+func detectCycle(seen *map[uintptr]struct{}, v reflect.Value) bool {
 	ptr := v.Pointer()
 	if *seen == nil {
 		*seen = map[uintptr]struct{}{ptr: {}}
@@ -169,8 +166,8 @@ func visitPtr(seen *map[uintptr]struct{}, v reflect.Value) bool {
 	return false
 }
 
-// derefType returns the type that the pointer type t points to. A type that
-// points to itself stays a pointer type.
+// derefType returns the type that the pointer type t points to. Only a type
+// that points to itself stays a pointer type.
 func derefType(t reflect.Type) reflect.Type {
 	slow := t
 	for step := 0; t.Kind() == reflect.Pointer; step++ {

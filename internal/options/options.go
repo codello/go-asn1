@@ -12,8 +12,7 @@ package options
 // An Option changes one or more values of an [Options] set. Only this package
 // can implement Option.
 type Option interface {
-	// apply returns o with this option applied.
-	apply(o Options) Options
+	apply(o Options) Options // returns o with this option applied.
 }
 
 // If possible, a single option is a constant. A conversion of a constant to

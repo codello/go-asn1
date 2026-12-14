@@ -4,8 +4,7 @@
 
 package options
 
-// The flags of the ber package. The functions in [codello.dev/asn1/ber] set
-// them.
+// Flags of the ber package. The functions in [codello.dev/asn1/ber] set them.
 const (
 	FlagBERSortedSetOf     Flag = tlvFlagsEnd << iota // SET OF elements are sorted by their encodings
 	FlagBERCanonicalTimes                             // time types use the canonical form

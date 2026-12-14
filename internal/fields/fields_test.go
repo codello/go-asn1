@@ -14,7 +14,7 @@ import (
 	"codello.dev/asn1/internal/fields"
 )
 
-func TestStruct(t *testing.T) {
+func TestOf(t *testing.T) {
 	t.Parallel()
 	type Embedded struct{ A, B int }
 	tests := map[string]struct {
@@ -110,18 +110,18 @@ func TestStruct(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			layout, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
+			layout, err := fields.Of[asn1.Tag](reflect.TypeOf(tt.value))
 			if err != nil {
-				t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
+				t.Fatalf("fields.Of[asn1.Tag]() returned an unexpected error: %q", err)
 			}
 			if got := len(layout.Fields); got != tt.want {
-				t.Errorf("len(fields.Struct[asn1.Tag]().Fields) = %v, want %v", got, tt.want)
+				t.Errorf("len(fields.Of[asn1.Tag]().Fields) = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestStruct_Index(t *testing.T) {
+func TestOf_Index(t *testing.T) {
 	t.Parallel()
 	type Embedded struct{ A, B int }
 	type outer struct {
@@ -129,9 +129,9 @@ func TestStruct_Index(t *testing.T) {
 		Embedded
 	}
 	v := reflect.ValueOf(outer{"x", Embedded{1, 2}})
-	layout, err := fields.Struct[asn1.Tag](v.Type())
+	layout, err := fields.Of[asn1.Tag](v.Type())
 	if err != nil {
-		t.Fatalf("fields.Struct[asn1.Tag]() returned an unexpected error: %q", err)
+		t.Fatalf("fields.Of[asn1.Tag]() returned an unexpected error: %q", err)
 	}
 	var got []any
 	for _, f := range layout.Fields {
@@ -205,7 +205,7 @@ func TestParse_Errors(t *testing.T) {
 	}
 }
 
-func TestStruct_Error(t *testing.T) {
+func TestOf_Error(t *testing.T) {
 	t.Parallel()
 	type Embedded struct {
 		A int `asn1:"optinal"`
@@ -227,14 +227,14 @@ func TestStruct_Error(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
-				t.Errorf("fields.Struct[asn1.Tag]() error = %v, want error for struct field A", err)
+			if _, err := fields.Of[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "struct field A") {
+				t.Errorf("fields.Of[asn1.Tag]() error = %v, want error for struct field A", err)
 			}
 		})
 	}
 }
 
-func TestStruct_ExtensionMarkers(t *testing.T) {
+func TestOf_ExtensionMarkers(t *testing.T) {
 	t.Parallel()
 	type Ext struct {
 		A int
@@ -262,14 +262,14 @@ func TestStruct_ExtensionMarkers(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
-				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
+			if _, err := fields.Of[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Of[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStruct_Group(t *testing.T) {
+func TestOf_Group(t *testing.T) {
 	t.Parallel()
 	type G struct{ A, B int }
 	type Empty struct{}
@@ -318,17 +318,17 @@ func TestStruct_Group(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
-				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
+			if _, err := fields.Of[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Of[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStruct_GroupLayout(t *testing.T) {
+func TestOf_GroupLayout(t *testing.T) {
 	t.Parallel()
 	type G struct{ A, B int }
-	layout, err := fields.Struct[asn1.Tag](reflect.TypeFor[struct {
+	layout, err := fields.Of[asn1.Tag](reflect.TypeFor[struct {
 		_ asn1.Extensible
 		G *G `asn1:"group"`
 		C int
@@ -336,29 +336,29 @@ func TestStruct_GroupLayout(t *testing.T) {
 		D int
 	}]())
 	if err != nil {
-		t.Fatalf("fields.Struct[asn1.Tag]() error = %v", err)
+		t.Fatalf("fields.Of[asn1.Tag]() error = %v", err)
 	}
 	if !layout.Extensible {
 		t.Error("layout.Extensible = false, want true")
 	}
-	if len(layout.Fields) != 4 {
-		t.Fatalf("len(layout.Fields) = %d, want 4", len(layout.Fields))
+	if len(layout.Fields) != 4 || layout.ExtStart != 0 || layout.ExtEnd != 3 {
+		t.Fatalf("layout = (len=%d, ExtStart=%d, ExtEnd=%d), want (4, 0, 3)", len(layout.Fields), layout.ExtStart, layout.ExtEnd)
 	}
-	if f := layout.Fields[0]; f.Name != "A" || f.Extension != 1 || f.GroupDepth != 1 || !slices.Equal(f.Index, []int{1, 0}) {
-		t.Errorf("Fields[0] = %+v, want A in group 1 depth 1 index [1 0]", f)
+	if f := layout.Fields[0]; f.Name != "A" || f.Group != 1 || !slices.Equal(f.Index, []int{1, 0}) {
+		t.Errorf("Fields[0] = %+v, want A in group 1 index [1 0]", f)
 	}
-	if f := layout.Fields[1]; f.Name != "B" || f.Extension != 1 || f.GroupDepth != 1 || !slices.Equal(f.Index, []int{1, 1}) {
-		t.Errorf("Fields[1] = %+v, want B in group 1 depth 1 index [1 1]", f)
+	if f := layout.Fields[1]; f.Name != "B" || f.Group != 1 || !slices.Equal(f.Index, []int{1, 1}) {
+		t.Errorf("Fields[1] = %+v, want B in group 1 index [1 1]", f)
 	}
-	if f := layout.Fields[2]; f.Name != "C" || f.Extension != int(asn1.ExtensionAddition) || f.GroupDepth != 0 {
+	if f := layout.Fields[2]; f.Name != "C" || f.Group != 0 {
 		t.Errorf("Fields[2] = %+v, want C standalone addition", f)
 	}
-	if f := layout.Fields[3]; f.Name != "D" || f.Extension != int(asn1.ExtensionRoot2) || f.GroupDepth != 0 {
+	if f := layout.Fields[3]; f.Name != "D" || f.Group != 0 {
 		t.Errorf("Fields[3] = %+v, want D root2", f)
 	}
 }
 
-func TestStruct_Inline(t *testing.T) {
+func TestOf_Inline(t *testing.T) {
 	t.Parallel()
 	type Ext struct {
 		A int
@@ -395,14 +395,14 @@ func TestStruct_Inline(t *testing.T) {
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil {
-				t.Errorf("fields.Struct[asn1.Tag]() error = nil, want error")
+			if _, err := fields.Of[asn1.Tag](reflect.TypeOf(v)); err == nil {
+				t.Errorf("fields.Of[asn1.Tag]() error = nil, want error")
 			}
 		})
 	}
 }
 
-func TestStruct_Cycle(t *testing.T) {
+func TestOf_Cycle(t *testing.T) {
 	t.Parallel()
 	type A struct {
 		X int
@@ -412,14 +412,14 @@ func TestStruct_Cycle(t *testing.T) {
 	for name, v := range map[string]any{"Direct": A{}, "Indirect": B{}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if _, err := fields.Struct[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "cycle") {
-				t.Errorf("fields.Struct[asn1.Tag]() error = %v, want cycle error", err)
+			if _, err := fields.Of[asn1.Tag](reflect.TypeOf(v)); err == nil || !strings.Contains(err.Error(), "cycle") {
+				t.Errorf("fields.Of[asn1.Tag]() error = %v, want cycle error", err)
 			}
 		})
 	}
 }
 
-func TestStruct_Unexported(t *testing.T) {
+func TestOf_Unexported(t *testing.T) {
 	t.Parallel()
 	type embedded struct{ A int }
 	tests := map[string]struct {
@@ -458,21 +458,21 @@ func TestStruct_Unexported(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			layout, err := fields.Struct[asn1.Tag](reflect.TypeOf(tt.value))
+			layout, err := fields.Of[asn1.Tag](reflect.TypeOf(tt.value))
 			if tt.want < 0 {
 				if err == nil {
-					t.Errorf("fields.Struct[asn1.Tag]() returned no error")
+					t.Errorf("fields.Of[asn1.Tag]() returned no error")
 				}
 				return
 			}
 			if err != nil || len(layout.Fields) != tt.want {
-				t.Errorf("fields.Struct[asn1.Tag]() = (%d fs, %v), want (%d fs, nil)", len(layout.Fields), err, tt.want)
+				t.Errorf("fields.Of[asn1.Tag]() = (%d fs, %v), want (%d fs, nil)", len(layout.Fields), err, tt.want)
 			}
 		})
 	}
 }
 
-func TestByIndexAndLookup(t *testing.T) {
+func TestLookup(t *testing.T) {
 	t.Parallel()
 	type Sub struct{ Y int }
 	type Group struct {
@@ -489,14 +489,23 @@ func TestByIndexAndLookup(t *testing.T) {
 		*unexported
 	}
 
+	layoutS, err := fields.Of[asn1.Tag](reflect.TypeFor[S]())
+	if err != nil {
+		t.Fatalf("fields.Of(S) error = %v", err)
+	}
+	layoutBad, err := fields.Of[asn1.Tag](reflect.TypeFor[BadUnexported]())
+	if err != nil {
+		t.Fatalf("fields.Of(BadUnexported) error = %v", err)
+	}
+
 	var s S
 	// Nil embedded pointer errors when alloc=false, allocates when alloc=true.
-	if _, err := fields.ByIndex(reflect.ValueOf(s), []int{0, 0}, false); err == nil {
-		t.Error("ByIndex(alloc=false) on nil embedded pointer succeeded, want error")
+	if _, err := fields.Lookup(reflect.ValueOf(s), &layoutS.Fields[0], false); err == nil {
+		t.Error("Lookup(alloc=false) on nil embedded pointer succeeded, want error")
 	}
-	fv, err := fields.ByIndex(reflect.ValueOf(&s).Elem(), []int{0, 0}, true)
+	fv, err := fields.Lookup(reflect.ValueOf(&s).Elem(), &layoutS.Fields[0], true)
 	if err != nil || s.Sub == nil {
-		t.Fatalf("ByIndex(alloc=true) error = %v", err)
+		t.Fatalf("Lookup(alloc=true) error = %v", err)
 	}
 	fv.SetInt(7)
 	if s.Y != 7 {
@@ -505,20 +514,20 @@ func TestByIndexAndLookup(t *testing.T) {
 
 	// Unexported embedded pointer cannot be allocated.
 	var bu BadUnexported
-	if _, err := fields.ByIndex(reflect.ValueOf(&bu).Elem(), []int{0, 0}, true); err == nil {
-		t.Error("ByIndex(alloc=true) on unexported embedded pointer succeeded, want error")
+	if _, err := fields.Lookup(reflect.ValueOf(&bu).Elem(), &layoutBad.Fields[0], true); err == nil {
+		t.Error("Lookup(alloc=true) on unexported embedded pointer succeeded, want error")
 	}
 
-	// Lookup returns an invalid reflect.Value for a nil group pointer at groupDepth,
-	// and an error for a nil embedded pointer inside a non-nil group.
-	if gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 0, 0}, 1); err != nil || gfv.IsValid() {
+	// Lookup returns an invalid reflect.Value for a nil group pointer when
+	// alloc=false, and an error for a nil embedded pointer inside a non-nil group.
+	if gfv, err := fields.Lookup(reflect.ValueOf(s), &layoutS.Fields[1], false); err != nil || gfv.IsValid() {
 		t.Errorf("Lookup nil group = (%v, %v), want (invalid, nil)", gfv, err)
 	}
 	s.G = &Group{X: 9}
-	if gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 0, 0}, 1); err == nil || gfv.IsValid() {
+	if gfv, err := fields.Lookup(reflect.ValueOf(s), &layoutS.Fields[1], false); err == nil || gfv.IsValid() {
 		t.Errorf("Lookup nil embedded inside group = (%v, %v), want (invalid, err)", gfv, err)
 	}
-	gfv, err := fields.Lookup(reflect.ValueOf(s), []int{2, 1}, 1)
+	gfv, err := fields.Lookup(reflect.ValueOf(s), &layoutS.Fields[2], false)
 	if err != nil || !gfv.IsValid() || gfv.Int() != 9 {
 		t.Errorf("Lookup present group field = (%v, %v), want (9, nil)", gfv, err)
 	}

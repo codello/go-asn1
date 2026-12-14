@@ -19,19 +19,19 @@ var FinishPrimitive func(c any) error
 // ExpectHeader sets the expected header of the next data value that e, a
 // *tlv.Encoder, writes. If the next header written by e is different, e returns
 // an error and does not write the header. The expectation is removed when e
-// writes the header. If the arguments are zero values, ExpectHeader removes the
-// expectation.
+// successfully writes the header. If the arguments are zero values,
+// ExpectHeader removes the expectation.
 var ExpectHeader func(e any, tag asn1.Tag, constructed bool, length int)
 
-// ValidateRawValue returns the header of b if b is the encoding of exactly one
-// data value with a valid TLV structure that satisfies o. Otherwise,
-// ValidateRawValue returns an error. It does not validate the contents of
-// primitive values.
+// ValidateRawValue validates that b is the encoding of one data value with a
+// valid TLV structure that satisfies o. If b is valid ValidateRawValue returns
+// the header of the data value. Otherwise, it returns an error. It does not
+// validate the contents of primitive values.
 var ValidateRawValue func(b []byte, o asn1.Options) (tag asn1.Tag, constructed bool, length int, err error)
 
-// WriteRawValue writes b to e, a *tlv.Encoder, like tlv.Encoder.WriteRawValue,
-// but does not validate b. b must be valid according to [ValidateRawValue] and
-// have the header given by the other arguments.
+// WriteRawValue writes b to e, a *tlv.Encoder without validation. b must be
+// valid according to [ValidateRawValue] and have the header given by the other
+// arguments.
 var WriteRawValue func(e any, b []byte, tag asn1.Tag, constructed bool, length int) error
 
 // SetOptions sets the options of c, a *tlv.Decoder or *tlv.Encoder, to o and

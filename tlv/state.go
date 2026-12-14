@@ -7,23 +7,15 @@ package tlv
 // stateEntry represents the encoding or decoding state of a TLV.
 type stateEntry struct {
 	header Header
-
-	// start indicates the input offset where the TLV begins. This is used for error
-	// reporting.
-	start int64
-
-	// offset indicates how far into the value of the TLV the encoder/decoder has
-	// progressed, i.e. how many bytes have been written or read.
-	offset int
+	start  int64 // offset where the TLV begins
+	offset int   // how many bytes of the TLV have been written or read.
 
 	// length is the maximum length that the TLV value may have. This is at most the
 	// length indicated by the header, but may be less if a surrounding TLV is more
 	// restrictive. length is [LengthIndefinite] if no restriction is known.
 	length int
 
-	// count is the number of data values that have been started within the
-	// value of the TLV.
-	count int
+	count int // number of data values started within the value
 }
 
 // remaining returns the remaining number of bytes within the value, or
@@ -35,7 +27,7 @@ func (e *stateEntry) remaining() int {
 // state maintains the state of an [Encoder] or [Decoder]. The state consists of
 // a stack of TLVs that are currently being processed. At the bottom of the
 // stack there is a virtual constructed indefinite-length TLV representing the
-// root level of the input stream.
+// root level of the input or output stream.
 //
 // Note that during processing only the offset of the topmost stateEntry is
 // updated. Whenever a data value is added or removed from the stack, the state

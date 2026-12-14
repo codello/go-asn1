@@ -845,7 +845,7 @@ func TestGeneralizedTimeCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.GeneralizedTime]{
 		// Marshal & Unmarshal
 		"Simple": {val: asn1.GeneralizedTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC)), data: append([]byte{0x18, 0x0F}, []byte("19960415203000Z")...)},
-		// Examples from Rec. ITU-T X.680, 46.3.
+		// Examples from Rec. ITU-T X.680, section 46.3.
 		"LocalTime": {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, asn1.LocalTime)), data: timeData("19851106210627.3", 0x18)},
 		"UTC":       {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC)), data: timeData("19851106210627.3Z", 0x18)},
 		"Offset":    {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600))), data: timeData("19851106210627.3-0500", 0x18)},

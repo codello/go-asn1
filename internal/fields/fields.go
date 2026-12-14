@@ -27,15 +27,7 @@ const (
 	maxTag = 0x3FFF
 )
 
-// Extension status values matching asn1.Extension.
-const (
-	extensionRoot     = 0
-	extensionAddition = -1
-	extensionRoot2    = -2
-)
-
-// Parameters is the parsed representation of tag string from a struct
-// field.
+// Parameters is the parsed representation of a struct tag.
 type Parameters[T ~uint16] struct {
 	Ignore   bool // true iff this field should be ignored
 	Tag      T    // the EXPLICIT or IMPLICIT class and tag number (may be 0).
@@ -45,10 +37,9 @@ type Parameters[T ~uint16] struct {
 	Inline   bool // true iff the fields of the field belong to the containing struct
 }
 
-// Parse parses the asn1 struct tag str of a struct field. The
-// string must be formatted according to the package documentation of the asn1
-// package. Parse returns an error if str is not a valid asn1
-// struct tag.
+// Parse parses the asn1 struct tag str. The string must be formatted according
+// to [codello.dev/asn1.ReflectSchema]. Parse returns an error if str is not a
+// valid asn1 struct tag.
 func Parse[T ~uint16](str string) (Parameters[T], error) {
 	var ret Parameters[T]
 	switch str {
@@ -119,7 +110,7 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 }
 
 // Validate returns an error if the fields of p indicate a configuration that is
-// not allowed by the asn1 package documentation.
+// not allowed by ASN.1.
 func (p *Parameters[T]) Validate() error {
 	switch {
 	case p.Explicit && p.Tag == 0:
@@ -139,9 +130,11 @@ var ExtensibleType reflect.Type
 type StructLayout[T ~uint16] struct {
 	Extensible bool
 	Fields     []Field[T]
+	ExtStart   int // index in Fields where extension additions start, inclusive
+	ExtEnd     int // index in Fields where extension additions end, exclusive
 }
 
-// Field is a value field of a Go struct that corresponds to one ASN.1
+// Field represents the field of a Go struct that corresponds to one ASN.1
 // component. Struct tags, extension markers and group headers are resolved into
 // a Field value.
 type Field[T ~uint16] struct {
@@ -151,21 +144,19 @@ type Field[T ~uint16] struct {
 	Tag        T
 	Explicit   bool
 	Optional   bool
-	Extension  int // 0: root, -1: standalone addition, -2: root after second marker, >0: group number
-	GroupDepth int // >0 when inside an asn1:"group" pointer; index step of group pointer
+	Group      int // >0 identifies an extension addition group
+	groupDepth int // >0 when inside an asn1:"group" pointer; index step of group pointer
 }
 
 // fieldCache maps struct types to their StructLayout[T], or to an error if a
 // struct tag is invalid.
 var fieldCache sync.Map
 
-// Struct returns the resolved ASN.1 layout of the struct type t. Struct fields
-// with an `asn1:"-"` tag are ignored, as are non-embedded, non-exported struct
-// fields. Fields of embedded structs, inline structs, and extension addition
-// groups are flattened into Fields in order, with their Index going through any
-// pointers. If the struct is not a valid type declaration per the asn1 package
-// rules, Struct returns an error.
-func Struct[T ~uint16](t reflect.Type) (StructLayout[T], error) {
+// Of returns the resolved ASN.1 layout of the struct type t, following the
+// struct mapping and tag rules documented in the asn1 package (see
+// asn1.ReflectSchema). Embedded, inline, and group structs are flattened into
+// Fields in order. Of returns an error if t is not a valid struct declaration.
+func Of[T ~uint16](t reflect.Type) (StructLayout[T], error) {
 	v, ok := fieldCache.Load(t)
 	if !ok {
 		var layout StructLayout[T]
@@ -182,11 +173,11 @@ func Struct[T ~uint16](t reflect.Type) (StructLayout[T], error) {
 	return v.(StructLayout[T]), nil
 }
 
-// appendFields appends the value fields of struct type t to l. index is the
-// index sequence of t in the containing struct. outer contains the struct types
-// enclosing t for cycle detection. ext and groupDepth are inherited from an
-// enclosing extension addition, group, embedded, or inline struct.
-func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []reflect.Type, ext, groupDepth int) error {
+// appendFields appends the fields of struct type t to l. index is the index
+// sequence of t in the containing struct. outer contains the struct types
+// enclosing t for cycle detection. group and groupDepth are inherited from an
+// enclosing group, embedded, or inline struct.
+func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []reflect.Type, group, groupDepth int) error {
 	outer = append(slices.Clip(outer), t)
 	markers := 0
 	nextGroup := 0
@@ -216,15 +207,15 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 			return fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
 		case markers > 0 && len(outer) > 1:
 			// An embedded or inline struct is like COMPONENTS OF, which does
-			// not include extension markers (Rec. ITU-T X.680, 25.5).
+			// not include extension markers (Rec. ITU-T X.680, section 25.5).
 			return fmt.Errorf("embedded or inline struct %s has an extension marker", t)
 		case markers > 2:
-			// Rec. ITU-T X.680, 25.1 allows one extension marker or a pair.
+			// Rec. ITU-T X.680, section 25.1 allows one extension marker or a pair.
 			return fmt.Errorf("struct field %s is a third extension marker", field.Name)
 		case params.Group && (field.Type.Kind() != reflect.Pointer || ft.Kind() != reflect.Struct):
 			return fmt.Errorf("group struct field %s must be a pointer to a struct", field.Name)
 		case params.Group && markers != 1:
-			// Rec. ITU-T X.680, 25.1 allows groups only as extension additions.
+			// Rec. ITU-T X.680, section 25.1 allows groups only as extension additions.
 			return fmt.Errorf("group struct field %s is not an extension addition", field.Name)
 		case params.Inline && (ft.Kind() != reflect.Struct || ft == ExtensibleType):
 			return fmt.Errorf("inline struct field %s must be a struct or a pointer to a struct", field.Name)
@@ -236,18 +227,12 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 		}
 		if field.Type == ExtensibleType {
 			l.Extensible = true
-			continue
-		}
-		fieldExt := ext
-		if len(outer) == 1 {
-			switch markers {
-			case 1:
-				fieldExt = extensionAddition
-			case 2:
-				fieldExt = extensionRoot2
-			default:
-				fieldExt = extensionRoot
+			if markers == 1 {
+				l.ExtStart = len(l.Fields)
+			} else {
+				l.ExtEnd = len(l.Fields)
 			}
+			continue
 		}
 		fi := append(slices.Clip(index), i)
 		if !params.Group && !embedded && !params.Inline {
@@ -258,8 +243,8 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 				Tag:        params.Tag,
 				Explicit:   params.Explicit,
 				Optional:   params.Optional,
-				Extension:  fieldExt,
-				GroupDepth: groupDepth,
+				Group:      group,
+				groupDepth: groupDepth,
 			})
 			continue
 		}
@@ -267,60 +252,62 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 		if slices.Contains(outer, ft) {
 			return fmt.Errorf("struct field %s makes a cycle", field.Name)
 		}
-		childExt, childGroupDepth := fieldExt, groupDepth
+		childGroup, childGroupDepth := group, groupDepth
 		if params.Group {
 			nextGroup++
-			childExt = nextGroup
+			childGroup = nextGroup
 			childGroupDepth = len(fi)
 		}
 		n := len(l.Fields)
-		if err = l.appendFields(ft, fi, outer, childExt, childGroupDepth); err != nil {
+		if err = l.appendFields(ft, fi, outer, childGroup, childGroupDepth); err != nil {
 			return err
 		}
 		if params.Group && len(l.Fields) == n {
 			return fmt.Errorf("group struct field %s has no fields", field.Name)
 		}
 	}
+	if len(outer) == 1 {
+		if markers == 0 {
+			l.ExtStart = len(l.Fields)
+		}
+		if markers < 2 {
+			l.ExtEnd = len(l.Fields)
+		}
+	}
 	return nil
 }
 
-// ByIndex navigates index inside the struct v. index must be a field index
-// sequence returned by [Struct]. If alloc is true, any nil embedded, inline, or
-// group pointer along the path is allocated; otherwise a nil pointer returns an
-// error.
-func ByIndex(v reflect.Value, index []int, alloc bool) (reflect.Value, error) {
-	for i, x := range index {
-		if i == 0 || v.Kind() != reflect.Pointer {
-			v = v.Field(x)
-			continue
-		}
-		if v.IsNil() {
-			if !alloc {
-				return reflect.Value{}, errors.New("nil embedded or inline struct pointer")
-			}
-			if !v.CanSet() {
-				return reflect.Value{}, fmt.Errorf("cannot set embedded pointer to unexported struct type %s", v.Type().Elem())
-			}
-			v.Set(reflect.New(v.Type().Elem()))
-		}
-		v = v.Elem().Field(x)
+// Lookup returns the field f of the struct v. f must be a [Field] returned by
+// [Of] for v's type.
+//
+// If alloc is true, any nil embedded, inline, or group pointer along the path
+// is allocated. If alloc is false a nil pointer is an error, unless it
+// corresponds to an extension addition group. In that case Lookup returns the
+// zero [reflect.Value] and a nil error to indicate the group is absent.
+func Lookup[T ~uint16](v reflect.Value, f *Field[T], alloc bool) (reflect.Value, error) {
+	if len(f.Index) == 1 {
+		return v.Field(f.Index[0]), nil
 	}
-	return v, nil
+	return lookupSlow(v, f.Index, f.groupDepth, alloc)
 }
 
-// Lookup navigates index inside the struct v without allocating pointers.
-// index must be a field index sequence returned by [Struct]. If groupDepth > 0
-// and the pointer at index step groupDepth is nil, Lookup returns the zero
-// [reflect.Value] and a nil error to indicate the extension addition group is
-// absent. Any other nil embedded or inline pointer returns an error.
-func Lookup(v reflect.Value, index []int, groupDepth int) (reflect.Value, error) {
+// lookupSlow navigates a multi-step field index path inside v. It is split out
+// from [Lookup] so the single-step fast path stays inlineable.
+func lookupSlow(v reflect.Value, index []int, groupDepth int, alloc bool) (reflect.Value, error) {
 	for i, x := range index {
 		if i > 0 && v.Kind() == reflect.Pointer {
 			if v.IsNil() {
-				if groupDepth > 0 && i == groupDepth {
+				switch {
+				case alloc:
+					if !v.CanSet() {
+						return reflect.Value{}, fmt.Errorf("cannot set embedded pointer to unexported struct type %s", v.Type().Elem())
+					}
+					v.Set(reflect.New(v.Type().Elem()))
+				case groupDepth > 0 && i == groupDepth:
 					return reflect.Value{}, nil
+				default:
+					return reflect.Value{}, errors.New("nil embedded or inline struct pointer")
 				}
-				return reflect.Value{}, errors.New("nil embedded or inline struct pointer")
 			}
 			v = v.Elem()
 		}

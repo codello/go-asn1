@@ -42,9 +42,9 @@ type StringReader struct {
 }
 
 // NewStringReader creates a new [StringReader] that reads the next data value
-// from d. NewStringReader immediately reads next header from d. If this fails,
-// an error is returned. The tag of the data value is not checked. The tags of
-// the following segments are checked against [StringReader.Tag].
+// from d. NewStringReader immediately reads the next header from d. If this
+// fails, an error is returned. The tag of the data value is not checked. The
+// tags of the following segments are checked against [StringReader.Tag].
 func NewStringReader(d *tlv.Decoder) (*StringReader, error) {
 	// NewStringReader is small enough to be inlined, so that r can stay on the
 	// stack of the caller.
@@ -80,7 +80,8 @@ func (r *StringReader) reset(d *tlv.Decoder) error {
 	return nil
 }
 
-// Header returns the header of the string.
+// Header returns the header of the string. For constructed strings this is the
+// outermost header.
 func (r *StringReader) Header() tlv.Header {
 	return r.h
 }
@@ -155,8 +156,8 @@ func (r *StringReader) nextSegment() (val *tlv.ValueReader, err error) {
 
 // Segments returns an iterator over the primitive segments of r. A string that
 // uses the primitive encoding has exactly one segment. All bytes of a segment
-// must be read or discarded before the next iteration. The iteration stops after
-// the first error.
+// must be read or discarded before the next iteration. The iteration stops
+// after the first error.
 //
 // Segments must be called before r is read with other methods.
 func (r *StringReader) Segments() iter.Seq2[*tlv.ValueReader, error] {

@@ -34,8 +34,8 @@ func schemaTagTest[T any](v T) func(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Header() error = %v", err)
 		}
-		if tags := s.Tags(); len(tags) != 1 || tags[0] != h.Tag {
-			t.Errorf("schema tags = %v, want %v", tags, h.Tag)
+		if got := s.Tag(); got != h.Tag {
+			t.Errorf("schema tag = %v, want %v", got, h.Tag)
 		}
 	}
 }
@@ -459,7 +459,7 @@ func (defaultSeq) ASN1Schema() *asn1.Schema {
 	s := asn1.ReflectSchema[defaultSeq]()
 	s.Components[0].Default = 1
 	s.Components[1].Default = 20
-	s.Components[4].Default = 7
+	s.Extensions[1].Default = 7
 	return s
 }
 

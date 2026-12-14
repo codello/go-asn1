@@ -4,7 +4,7 @@
 
 package options
 
-// The flags of the asn1 package.
+// Flags of the asn1 package.
 const (
 	FlagReserved Flag = 1 << iota // the LSB stores the value of a flag
 
@@ -50,7 +50,7 @@ func (s schemaOption) applyType(v TypeOptions) TypeOptions {
 	return v
 }
 
-// Implicit returns an Option that sets an IMPLICIT tag. See
+// Implicit returns a TypeOption that sets an IMPLICIT tag. See
 // [codello.dev/asn1.Implicit].
 func Implicit(tag uint16) TypeOption { return implicitTag(tag) }
 
@@ -63,7 +63,7 @@ func (t implicitTag) applyType(v TypeOptions) TypeOptions {
 	return v
 }
 
-// Explicit returns an Option that sets an EXPLICIT tag. See
+// Explicit returns a TypeOption that sets an EXPLICIT tag. See
 // [codello.dev/asn1.Explicit].
 func Explicit(tag uint16) TypeOption { return explicitTag(tag) }
 

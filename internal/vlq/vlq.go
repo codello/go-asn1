@@ -28,16 +28,16 @@ var (
 // Read parses an unsigned VLQ from r. The maximum allowed value is limited by
 // the size of T.
 //
-// Read will only read bytes belonging to the encoded VLQ. If r returns io.EOF
-// on the first read, the returned error will be io.EOF as well.
+// Read will only read bytes belonging to the encoded VLQ. If r returns [io.EOF]
+// on the first read, the returned error will be [io.EOF] as well.
 //
-// Read ignores an arbitrary amount of leading zeros (encoded as 0x80 bytes).
+// Read ignores an arbitrary number of leading zeros (encoded as 0x80 bytes).
 // Use [ReadMinimal] to parse a minimally-encoded VLQ.
 func Read[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](r io.ByteReader) (T, error) {
 	return read[T](r, false)
 }
 
-// ReadMinimal works like [Read] but returns an error if the VLQ is not
+// ReadMinimal works like [Read] but returns [ErrNotMinimal] if the VLQ is not
 // minimally encoded (i.e. if it starts with a 0x80 byte).
 func ReadMinimal[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](r io.ByteReader) (T, error) {
 	return read[T](r, true)
@@ -86,8 +86,8 @@ func Size[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](n T) int {
 	return (bits.Len64(uint64(n|1)) + 6) / 7
 }
 
-// Write encodes i as a VLQ into w. Any error returned by w is returned by this
-// function.
+// Write encodes i as a VLQ into w and returns the number of bytes written to w.
+// Any error returned by w is returned by this function.
 func Write[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](w io.ByteWriter, i T) (n int, err error) {
 	for j := Size(i) - 1; j >= 0; j-- {
 		b := byte(i>>(j*7)) & 0x7f

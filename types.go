@@ -26,7 +26,7 @@ import (
 // the nearest byte in memory and the number of valid bits is recorded. Padding
 // bits will be encoded and decoded as zero bits.
 //
-// See also section 22 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 22.
 type BitString struct {
 	Bytes     []byte // bits packed into bytes.
 	BitLength int    // length in bits.
@@ -102,7 +102,7 @@ func (s BitString) String() string {
 // If your data structure contains fields that may or may not be null, it is
 // probably better to use a nullable type such as a pointer.
 //
-// See also section 24 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 24.
 type Null struct{}
 
 // ASN1Schema implements [SchemaDefiner].
@@ -115,9 +115,10 @@ func (Null) String() string { return "NULL" }
 
 //region [UNIVERSAL 6] OBJECT IDENTIFIER
 
-// An ObjectIdentifier represents an ASN.1 OBJECT IDENTIFIER. The semantics of an object identifier are specified in [Rec. ITU-T X.660].
+// An ObjectIdentifier represents an ASN.1 OBJECT IDENTIFIER. The semantics of
+// an object identifier are specified in [Rec. ITU-T X.660].
 //
-// See also section 32 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 32.
 //
 // [Rec. ITU-T X.660]: https://www.itu.int/rec/T-REC-X.660
 type ObjectIdentifier []uint
@@ -171,7 +172,7 @@ func (oid ObjectIdentifier) String() string {
 // implement an IsValid() bool method to indicate whether a value is valid for
 // the enum.
 //
-// See also section 20 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 20.
 type Enumerated int
 
 // ASN1Schema implements [SchemaDefiner].
@@ -188,7 +189,7 @@ func (Enumerated) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinEnumerat
 // UTF8String represents the ASN.1 UTF8String type. It can only hold valid UTF-8
 // values. UTF8String is also the default type for standard Go strings.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type UTF8String string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -206,7 +207,7 @@ func (s UTF8String) IsValid() bool {
 // RelativeOID represents the ASN.1 RELATIVE OID type. This is similar to the
 // [ObjectIdentifier] type, but a RelativeOID is only a suffix of an OID.
 //
-// See also section 32 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 33.
 type RelativeOID []uint
 
 // ASN1Schema implements [SchemaDefiner].
@@ -238,18 +239,8 @@ func (oid RelativeOID) String() string {
 
 //region [UNIVERSAL 14] TIME
 
-// Time represents the ASN.1 TIME type. This type can only hold a subset of
-// valid ASN.1 TIME values, namely those that can be represented by a time
-// instant. In particular recurrences or intervals are not supported.
-//
-// See also section 38 of Rec. ITU-T X.680.
-type Time time.Time
-
-// ASN1Schema implements [SchemaDefiner].
-func (Time) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinTime} }
-
 // LocalTime is the location of time values that are local time, that is values
-// without a time zone. Encoding rules decode local time in LocalTime. During
+// without a time zone. Encoding rules decode local time as LocalTime. During
 // encoding both LocalTime and [time.Local] are understood as local time.
 //
 // This value exists because not all local times are valid in [time.Local]
@@ -260,6 +251,16 @@ func (Time) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinTime} }
 // Use [InLocal] to convert a value to [time.Local]. Note that the conversion is
 // lossy.
 var LocalTime = time.FixedZone("local", 0)
+
+// Time represents the ASN.1 TIME type. This type can only hold a subset of
+// valid ASN.1 TIME values, namely those that can be represented by a time
+// instant. In particular recurrences or intervals are not supported.
+//
+// See also Rec. ITU-T X.680, section 38.
+type Time time.Time
+
+// ASN1Schema implements [SchemaDefiner].
+func (Time) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinTime} }
 
 // InLocal returns the time in [time.Local] that has the same date and time of
 // day as t. If this time of day does not exist in time.Local, for example
@@ -288,7 +289,7 @@ func (t Time) String() string {
 	}
 	s := tt.Format(layout)
 	if _, offset := tt.Zone(); offset%3600 == 0 && offset != 0 && layout == time.RFC3339Nano {
-		// Rec. ITU-T X.690, 11.9.1 b) removes the minutes of whole hours.
+		// Rec. ITU-T X.690, section 11.9.1 b) removes the minutes of whole hours.
 		s = strings.TrimSuffix(s, ":00")
 	}
 	if tt.Year() > 9999 {
@@ -309,7 +310,7 @@ func (t Time) String() string {
 // SetOf represents the ASN.1 SET OF type. In ASN.1, the order of the elements
 // of a SET OF has no meaning. Duplicate elements are allowed.
 //
-// See also section 27 and 28 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, sections 27 and 28.
 type SetOf[T any] []T
 
 // ASN1Schema implements [SchemaDefiner].
@@ -322,11 +323,9 @@ func (SetOf[T]) ASN1Schema() *Schema {
 //region [UNIVERSAL 18] NumericString
 
 // NumericString corresponds to the ASN.1 NumericString type. A NumericString
-// can only consist of the digits 0-9 and space. Note that it is possible to
-// create NumericString values in Go that violate this constraint. Use the
-// IsValid method to check whether a string's contents are numeric.
+// can only consist of the digits 0-9 and space.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type NumericString string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -359,13 +358,13 @@ func isNumeric(b byte) bool {
 //	0-9	// digits
 //	 	// space
 //	'	// apostrophe
-//	()	// Parenthesis
+//	()	// parenthesis
 //	+-/	// plus, hyphen, solidus
-//	.,:	// fill stop, comma, colon
+//	.,:	// full stop, comma, colon
 //	=	// equals sign
 //	?	// question mark
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type PrintableString string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -420,11 +419,9 @@ func isPrintable(b byte, asterisk, ampersand bool) bool {
 //region [UNIVERSAL 22] IA5String
 
 // IA5String represents the ASN.1 type IA5String. An IA5String must consist of
-// ASCII characters only. Note that it is possible to create IA5String values in
-// Go that violate this constraint. Use the IsValid method to check whether a
-// string's contents are ASCII only.
+// ASCII characters only.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type IA5String string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -447,14 +444,14 @@ func (s IA5String) IsValid() bool {
 // UTCTime represents the corresponding ASN.1 type. Only dates between
 // 1950 and 2049 can be represented by this type.
 //
-// See also section 47 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 47.
 type UTCTime time.Time
 
 // ASN1Schema implements [SchemaDefiner].
 func (UTCTime) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinUTCTime} }
 
-// IsValid reports whether t is a valid ASN.1 UTC TIME according to section 47.3
-// of Rec. ITU-T X.680.
+// IsValid reports whether t is a valid ASN.1 UTC TIME according to Rec. ITU-T
+// X.680, section 47.3.
 func (t UTCTime) IsValid() bool {
 	tt := time.Time(t)
 	_, offset := tt.Zone()
@@ -475,7 +472,7 @@ func (t UTCTime) String() string {
 // GeneralizedTime represents the corresponding ASN.1 type. This type can
 // represent dates between years 1 and 9999.
 //
-// See also section 46 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 46.
 type GeneralizedTime time.Time
 
 // ASN1Schema implements [SchemaDefiner].
@@ -511,11 +508,9 @@ func (t GeneralizedTime) String() string {
 
 // VisibleString represents the corresponding ASN.1 type. It is limited to
 // visible ASCII characters. In particular this does not include ASCII control
-// characters. Note that it is possible to create VisibleString values in
-// Go that violate this constraint. Use the IsValid method to check whether a
-// string's contents are visible ASCII only.
+// characters.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type VisibleString string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -547,7 +542,7 @@ func (s VisibleString) IsValid() bool {
 //
 // In most cases [UTF8String] is a more appropriate type.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type UniversalString string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -575,7 +570,7 @@ func (s UniversalString) IsValid() bool {
 //
 // In most cases [UTF8String] is a more appropriate type.
 //
-// See also section 41 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 41.
 type BMPString string
 
 // ASN1Schema implements [SchemaDefiner].
@@ -602,13 +597,13 @@ func (s BMPString) IsValid() bool {
 // Date represents the ASN.1 DATE type. The value must not contain a time of
 // day. The location of the value is ignored.
 //
-// See also section 38 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 38.
 type Date time.Time
 
 // ASN1Schema implements [SchemaDefiner].
 func (Date) ASN1Schema() *Schema { return &Schema{Builtin: BuiltinDate} }
 
-// IsValid reports whether t only contains date information and the year of t
+// IsValid reports whether d only contains date information and the year of d
 // is between 1582 and 9999.
 func (d Date) IsValid() bool {
 	tt := time.Time(d)
@@ -628,7 +623,7 @@ func (d Date) String() string {
 // TimeOfDay represents the ASN.1 TIME-OF-DAY type. The value must not contain
 // date information. The location of the value is ignored.
 //
-// See also section 38 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 38.
 type TimeOfDay time.Time
 
 // ASN1Schema implements [SchemaDefiner].
@@ -653,7 +648,7 @@ func (t TimeOfDay) String() string {
 // DateTime represents the ASN.1 DATE-TIME type. The location of the value is
 // ignored.
 //
-// See also section 38 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 38.
 type DateTime time.Time
 
 // ASN1Schema implements [SchemaDefiner].
@@ -680,7 +675,7 @@ func (t DateTime) String() string {
 // represented as a [time.Duration] are valid, that is durations cannot use
 // units above hours.
 //
-// See also section 38 of Rec. ITU-T X.680.
+// See also Rec. ITU-T X.680, section 38.
 type Duration time.Duration
 
 // ASN1Schema implements [SchemaDefiner].

@@ -10,7 +10,7 @@ import (
 	"strconv"
 )
 
-// Common errors returned by the TLV packages.
+// Common errors returned by the TLV package.
 var (
 	errUnexpectedEOC = errors.New("unexpected end of contents")
 	errInvalidEOC    = errors.New("invalid end of contents")
@@ -31,15 +31,15 @@ func (e *ioError) Unwrap() error { return e.err }
 func (e *ioError) Error() string { return "tlv: " + e.action + " error: " + e.err.Error() }
 
 // SyntaxError represents an error in the TLV encoding. The error value contains
-// the location of the error within the input as well as the [Header] of the
-// surrounding data value.
+// the location of the error within the input or output as well as the [Header]
+// of the surrounding data value.
 type SyntaxError struct {
 	_ [0]func() // requires keyed literals and prevents comparison
 
 	Err error // underlying error
 
-	// ByteOffset is the location of the error. The location is usually the start of
-	// the TLV header containing the error.
+	// ByteOffset is the location of the error. The location is usually the
+	// start of the TLV header containing the error.
 	ByteOffset int64
 
 	// Header is the TLV header of the constructed TLV whose value contained the

@@ -38,7 +38,8 @@ func CopyN(dst *Encoder, src *Decoder, n int) (int, error) {
 }
 
 // copyValues implements [Copy] and [CopyN]. If n is negative, all data values
-// are copied, including the final end-of-contents.
+// are copied, including the final end-of-contents. The final end-of-contents is
+// not written to dst.
 func copyValues(dst *Encoder, src *Decoder, n int) (int, error) {
 	var buf []byte
 	count := 0
@@ -63,9 +64,9 @@ func copyValues(dst *Encoder, src *Decoder, n int) (int, error) {
 	return count, nil
 }
 
-// copyValue copies the data value that src peeked last to dst. buf is the
-// buffer for the contents of primitive data values. It is allocated when
-// needed.
+// copyValue copies a single data value from src to dst. buf is the buffer for
+// the contents of primitive data values and is allocated when needed. The next
+// header in src must not be [TagEndOfContents].
 func copyValue(dst *Encoder, src *Decoder, buf *[]byte) error {
 	depth := src.StackDepth()
 	for {
