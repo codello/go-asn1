@@ -5,6 +5,7 @@
 package ber_test
 
 import (
+	"io"
 	"math/big"
 	"testing"
 	"time"
@@ -45,13 +46,85 @@ func newBenchStruct() *benchStruct {
 	}
 }
 
+// benchScalar contains only non-allocating scalar fields to isolate framework overhead.
+type benchScalar struct {
+	A int
+	B bool
+	C float64
+	D int `asn1:"explicit,tag:0"`
+}
+
+func newBenchScalar() benchScalar {
+	return benchScalar{A: 12345, B: true, C: 0.75, D: -42}
+}
+
+func newBenchSlice() []int {
+	s := make([]int, 100)
+	for i := range s {
+		s[i] = i
+	}
+	return s
+}
+
 func BenchmarkMarshal(b *testing.B) {
 	v := newBenchStruct()
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := ber.Marshal(v); err != nil {
-			b.Fatal(err)
-		}
+	scalar := newBenchScalar()
+	slice := newBenchSlice()
+
+	cases := []struct {
+		name string
+		val  any
+		opts []asn1.Option
+	}{
+		{"BER", v, nil},
+		{"DER", v, []asn1.Option{ber.DER}},
+		{"Scalar", &scalar, nil},
+		{"Slice", slice, nil},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			data, err := ber.Marshal(tc.val, tc.opts...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(data)))
+			for b.Loop() {
+				if _, err := ber.Marshal(tc.val, tc.opts...); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkMarshalWrite(b *testing.B) {
+	v := newBenchStruct()
+	scalar := newBenchScalar()
+
+	cases := []struct {
+		name string
+		val  any
+		opts []asn1.Option
+	}{
+		{"BER", v, nil},
+		{"DER", v, []asn1.Option{ber.DER}},
+		{"Scalar", &scalar, nil},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			data, err := ber.Marshal(tc.val, tc.opts...)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(data)))
+			for b.Loop() {
+				if err := ber.MarshalWrite(io.Discard, tc.val, tc.opts...); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
@@ -75,7 +148,12 @@ func BenchmarkMarshal_Sequence(b *testing.B) {
 	for i := range v {
 		v[i] = &benchRecord{ID: i, Name: "Record", OK: i%2 == 0}
 	}
+	data, err := ber.Marshal(v)
+	if err != nil {
+		b.Fatal(err)
+	}
 	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
 	for b.Loop() {
 		if _, err := ber.Marshal(v); err != nil {
 			b.Fatal(err)

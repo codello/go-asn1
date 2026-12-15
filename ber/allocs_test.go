@@ -1,0 +1,133 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+//go:build !race
+
+package ber_test
+
+import (
+	"bytes"
+	"io"
+	"testing"
+
+	"codello.dev/asn1"
+	"codello.dev/asn1/ber"
+	"codello.dev/asn1/tlv"
+)
+
+func assertZeroAllocs(t *testing.T, f func()) {
+	t.Helper()
+	if testing.CoverMode() != "" {
+		t.Skip("allocation assertions skipped with coverage enabled")
+	}
+	if n := testing.AllocsPerRun(100, f); n != 0 {
+		t.Errorf("allocs = %v, want 0", n)
+	}
+}
+
+//nolint:paralleltest // testing.AllocsPerRun measures global heap allocations and cannot run in parallel.
+func TestAllocs(t *testing.T) {
+	t.Run("StringReader", func(t *testing.T) {
+		tc := stringReaderTests["Constructed"]
+		br := bytes.NewReader(tc.data)
+		d := tlv.NewDecoder(br)
+		buf := make([]byte, len(tc.want))
+
+		t.Run("Segments", func(t *testing.T) {
+			assertZeroAllocs(t, func() {
+				br.Reset(tc.data)
+				d.Reset(br)
+				r, err := ber.NewStringReader(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for seg, err := range r.Segments() {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := io.ReadFull(seg, buf[:seg.Len()]); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		})
+
+		t.Run("Read", func(t *testing.T) {
+			var p [4]byte
+			assertZeroAllocs(t, func() {
+				br.Reset(tc.data)
+				d.Reset(br)
+				r, err := ber.NewStringReader(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for {
+					if _, err := r.Read(p[:]); err == io.EOF {
+						break
+					} else if err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+		})
+	})
+
+	t.Run("GetOption", func(t *testing.T) {
+		d := tlv.NewDecoder(nil, ber.DER)
+		opts := d.Options()
+		assertZeroAllocs(t, func() {
+			_, _ = asn1.GetOption(opts, ber.WithTrueByte)
+			_, _ = asn1.GetOption(opts, ber.RequireSortedSetOf)
+			_, _ = asn1.GetOption(opts, ber.RequireCanonicalTimes)
+		})
+	})
+
+	t.Run("MarshalWriteScalar", func(t *testing.T) {
+		v := newBenchScalar()
+		// Warm up the binding cache and encodeState pool.
+		if err := ber.MarshalWrite(io.Discard, &v, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &v, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("UnmarshalScalar", func(t *testing.T) {
+		v := newBenchScalar()
+		data, err := ber.Marshal(&v, ber.DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Warm up the binding cache and decodeState pool.
+		if err := ber.Unmarshal(data, &v, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &v, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("UnmarshalSliceReuse", func(t *testing.T) {
+		slice := newBenchSlice()
+		data, err := ber.Marshal(slice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := make([]int, 0, len(slice))
+		// Warm up the binding cache and decodeState pool.
+		if err := ber.Unmarshal(data, &dst); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &dst); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}

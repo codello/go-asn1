@@ -13,64 +13,183 @@ import (
 	"strconv"
 	"testing"
 
+	"codello.dev/asn1"
 	"codello.dev/asn1/tlv"
 )
 
-type indefiniteReader struct {
-	data   []byte
-	offset int
-}
-
-func (r *indefiniteReader) Read(b []byte) (int, error) {
-	for i := range b {
-		b[i] = r.data[(r.offset+i)%len(r.data)]
+func sequenceData(n int) []byte {
+	var buf bytes.Buffer
+	e := tlv.NewEncoder(&buf)
+	if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: n * 3}); err != nil {
+		panic(err)
 	}
-	r.offset = (r.offset + len(b)) % len(r.data)
-	return len(b), nil
+	for range n {
+		w, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1})
+		if err != nil {
+			panic(err)
+		}
+		if err = w.WriteByte(0x15); err != nil {
+			panic(err)
+		}
+	}
+	if _, err := e.WriteHeader(tlv.EndOfContents); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
 func BenchmarkDecodePrimitive(b *testing.B) {
-	b.SetBytes(3)
-
-	r := indefiniteReader{data: []byte{0x02, 0x01, 0x15}}
-	d := tlv.NewDecoder(bufio.NewReader(&r))
-	var (
-		err error
-		val *tlv.ValueReader
-	)
-	for b.Loop() {
-		_, val, err = d.ReadHeader()
-		if err != nil {
-			b.Fatalf("ReadHeader() error = %v", err)
-		}
-		if _, err = val.Discard(val.Len()); err != nil {
-			b.Fatalf("Discard() error = %v", err)
-		}
+	data := bytes.Repeat([]byte{0x02, 0x01, 0x15}, 1024)
+	readers := []struct {
+		name string
+		wrap func(*bytes.Reader) io.Reader
+	}{
+		{"BytesReader", func(r *bytes.Reader) io.Reader { return r }},
+		{"Buffered", func(r *bytes.Reader) io.Reader { return onlyReader{r} }},
+	}
+	for _, rd := range readers {
+		b.Run(rd.name, func(b *testing.B) {
+			br := bytes.NewReader(data)
+			r := rd.wrap(br)
+			d := tlv.NewDecoder(r)
+			b.ReportAllocs()
+			b.SetBytes(3)
+			for b.Loop() {
+				_, val, err := d.ReadHeader()
+				if err == io.EOF {
+					br.Reset(data)
+					d.Reset(r)
+					_, val, err = d.ReadHeader()
+				}
+				if err != nil {
+					b.Fatalf("ReadHeader() error = %v", err)
+				}
+				if _, err = val.Discard(val.Len()); err != nil {
+					b.Fatalf("Discard() error = %v", err)
+				}
+			}
+		})
 	}
 }
 
 func BenchmarkDecodeConstructed(b *testing.B) {
 	for _, k := range []int{1, 3, 10, 20} {
 		b.Run(strconv.Itoa(k), func(b *testing.B) {
-			data := make([]byte, 0, 2*k+3)
+			single := make([]byte, 0, 2*k)
 			for i := k - 1; i >= 0; i-- {
-				data = append(data, 0x30, byte(i)*2)
+				single = append(single, 0x30, byte(i)*2)
 			}
-			b.SetBytes(int64(len(data)))
-
-			r := indefiniteReader{data: data}
-			d := tlv.NewDecoder(bufio.NewReader(&r))
-			var err error
+			data := bytes.Repeat(single, 128)
+			br := bytes.NewReader(data)
+			d := tlv.NewDecoder(br)
+			walk := func() {
+				for range k {
+					_, _, err := d.ReadHeader()
+					if err == io.EOF {
+						br.Reset(data)
+						d.Reset(br)
+						_, _, err = d.ReadHeader()
+					}
+					if err != nil {
+						b.Fatalf("ReadHeader() error = %v", err)
+					}
+				}
+				for range k {
+					if _, _, err := d.ReadHeader(); err != nil {
+						b.Fatalf("ReadHeader(EOC) error = %v", err)
+					}
+				}
+			}
+			// Warm up the internal stack for nesting depths above the inline buffer.
+			walk()
+			b.ReportAllocs()
+			b.SetBytes(int64(len(single)))
 			for b.Loop() {
-				_, _, err = d.ReadHeader()
-				if err != nil {
+				walk()
+			}
+		})
+	}
+}
+
+func BenchmarkDecodeSequence(b *testing.B) {
+	data := sequenceData(2000)
+	readers := []struct {
+		name string
+		wrap func(*bytes.Reader) io.Reader
+	}{
+		{"BytesReader", func(r *bytes.Reader) io.Reader { return r }},
+		{"Buffered", func(r *bytes.Reader) io.Reader { return onlyReader{r} }},
+	}
+	for _, rd := range readers {
+		b.Run(rd.name, func(b *testing.B) {
+			br := bytes.NewReader(data)
+			r := rd.wrap(br)
+			d := tlv.NewDecoder(r)
+			b.ReportAllocs()
+			b.SetBytes(int64(len(data)))
+			for b.Loop() {
+				br.Reset(data)
+				d.Reset(r)
+				if _, _, err := d.ReadHeader(); err != nil {
 					b.Fatalf("ReadHeader() error = %v", err)
 				}
-				if err = d.Skip(); err != nil {
-					b.Fatalf("Skip() error = %v", err)
+				for {
+					h, val, err := d.ReadHeader()
+					if err != nil {
+						b.Fatalf("ReadHeader() error = %v", err)
+					}
+					if h.Tag == tlv.TagEndOfContents {
+						break
+					}
+					if _, err = val.ReadByte(); err != nil {
+						b.Fatalf("ReadByte() error = %v", err)
+					}
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkReadRawValue(b *testing.B) {
+	raw := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
+	br := bytes.NewReader(raw)
+	d := tlv.NewDecoder(br)
+	buf := make([]byte, 0, len(raw))
+	b.ReportAllocs()
+	b.SetBytes(int64(len(raw)))
+	for b.Loop() {
+		br.Reset(raw)
+		d.Reset(br)
+		_, r, err := d.ReadRawValue()
+		if err != nil {
+			b.Fatalf("ReadRawValue() error = %v", err)
+		}
+		if buf, err = r.AppendTo(buf[:0]); err != nil {
+			b.Fatalf("AppendTo() error = %v", err)
+		}
+	}
+}
+
+func BenchmarkCopy(b *testing.B) {
+	data := []byte{0x30, 30}
+	for range 10 {
+		data = append(data, 0x02, 0x01, 0x05)
+	}
+	br := bytes.NewReader(data)
+	d := tlv.NewDecoder(br)
+	var out bytes.Buffer
+	out.Grow(len(data))
+	e := tlv.NewEncoder(&out)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		br.Reset(data)
+		d.Reset(br)
+		out.Reset()
+		e.Reset(&out)
+		if err := tlv.Copy(e, d); err != nil {
+			b.Fatalf("Copy() error = %v", err)
+		}
 	}
 }
 
