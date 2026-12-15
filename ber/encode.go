@@ -155,14 +155,7 @@ func (e *EncodeError) Unwrap() error {
 //region type Sequence
 
 // Sequence is a [Marshaler] for a constructed data value. It helps to implement
-// [Marshaler] for types that use the constructed encoding:
-//
-//	func (v *myType) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
-//		s := ber.Sequence{Tag: asn1.ClassApplication | 15}
-//		s.Append(v.Name)
-//		s.Append(v.ID, asn1.Implicit(asn1.ClassContextSpecific|0))
-//		return s.MarshalBER(opts)
-//	}
+// [Marshaler] for types that use the constructed encoding.
 //
 // The zero value is an empty SEQUENCE. Despite its name, a Sequence can encode
 // any constructed data value, for example a SET.

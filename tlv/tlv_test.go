@@ -5,28 +5,12 @@
 package tlv_test
 
 import (
-	"fmt"
 	"math"
 	"testing"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/tlv"
 )
-
-func ExampleCombinedLength() {
-	fmt.Println(tlv.CombinedLength(42, tlv.LengthIndefinite))
-	fmt.Println(tlv.CombinedLength(math.MaxInt, 2))
-
-	// Output:
-	// -1
-	// -1
-}
-
-func ExampleMinLength() {
-	fmt.Println(tlv.MinLength(42, tlv.LengthIndefinite))
-
-	// Output: 42
-}
 
 func TestCombinedLength(t *testing.T) {
 	t.Parallel()

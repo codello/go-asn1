@@ -2,25 +2,22 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package asn1_test
+package der_test
 
 import (
 	"fmt"
 
-	"codello.dev/asn1/ber"
+	"codello.dev/asn1"
+	"codello.dev/asn1/der"
 )
 
-func ExampleEnumerated() {
-	type Option int
-	type MyType struct {
-		I int    // ASN.1 INTEGER
-		J Option // ASN.1 ENUMERATED
-	}
-	b, err := ber.Marshal(MyType{I: 1, J: 2})
+func Example() {
+	// DER sorts SET OF elements by their encoded bytes.
+	b, err := der.Marshal(asn1.SetOf[int]{3, 1, 2})
 	if err != nil {
 		panic(err)
 	}
 	fmt.Printf("% X\n", b)
 	// Output:
-	// 30 06 02 01 01 0A 01 02
+	// 31 09 02 01 01 02 01 02 02 01 03
 }
