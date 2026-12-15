@@ -129,8 +129,8 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //   - [time.Duration] maps to [BuiltinDuration] (DURATION).
 //   - Interface types map to [BuiltinOpen] (open type).
 //   - Byte slices, byte arrays, and types implementing
-//     [encoding.BinaryMarshaler] or [encoding.BinaryUnmarshaler] map to
-//     [BuiltinOctetString] (OCTET STRING).
+//     [encoding.BinaryAppender], [encoding.BinaryMarshaler], or
+//     [encoding.BinaryUnmarshaler] map to [BuiltinOctetString] (OCTET STRING).
 //   - Other slices, arrays, and [iter.Seq] functions map to [BuiltinSequenceOf]
 //     (SEQUENCE OF).
 //   - Structs map to [BuiltinSequence] (SEQUENCE).
@@ -194,7 +194,8 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 	case reflect.TypeFor[time.Duration]():
 		return &Schema{Builtin: BuiltinDuration}, nil
 	}
-	if p := reflect.PointerTo(t); p.Implements(reflect.TypeFor[encoding.BinaryMarshaler]()) ||
+	if p := reflect.PointerTo(t); p.Implements(reflect.TypeFor[encoding.BinaryAppender]()) ||
+		p.Implements(reflect.TypeFor[encoding.BinaryMarshaler]()) ||
 		p.Implements(reflect.TypeFor[encoding.BinaryUnmarshaler]()) {
 		return &Schema{Builtin: BuiltinOctetString}, nil
 	}

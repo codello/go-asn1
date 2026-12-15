@@ -9,6 +9,7 @@ package ber_test
 import (
 	"bytes"
 	"io"
+	"net/netip"
 	"testing"
 
 	"codello.dev/asn1"
@@ -80,6 +81,31 @@ func TestAllocs(t *testing.T) {
 			_, _ = asn1.GetOption(opts, ber.WithTrueByte)
 			_, _ = asn1.GetOption(opts, ber.RequireSortedSetOf)
 			_, _ = asn1.GetOption(opts, ber.RequireCanonicalTimes)
+		})
+	})
+
+	t.Run("MarshalWriteStruct", func(t *testing.T) {
+		v := newBenchStruct()
+		// Warm up the binding cache and encodeState pool.
+		if err := ber.MarshalWrite(io.Discard, v, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, v, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("MarshalWriteBinaryAppender", func(t *testing.T) {
+		addr := netip.MustParseAddr("192.0.2.1")
+		if err := ber.MarshalWrite(io.Discard, &addr, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &addr, ber.DER); err != nil {
+				t.Fatal(err)
+			}
 		})
 	})
 

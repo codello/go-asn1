@@ -159,6 +159,24 @@ func TestAllocs(t *testing.T) {
 		}
 	})
 
+	t.Run("Copy", func(t *testing.T) {
+		data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
+		br := bytes.NewReader(data)
+		d := tlv.NewDecoder(br)
+		var out bytes.Buffer
+		out.Grow(len(data))
+		e := tlv.NewEncoder(&out)
+		assertZeroAllocs(t, func() {
+			br.Reset(data)
+			d.Reset(br)
+			out.Reset()
+			e.Reset(&out)
+			if err := tlv.Copy(e, d); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
 	t.Run("EncodeSequence", func(t *testing.T) {
 		const count = 2000
 		e := tlv.NewEncoder(onlyWriter{io.Discard})

@@ -12,6 +12,7 @@ import (
 	"math"
 	"math/big"
 	"math/rand/v2"
+	"net/netip"
 	"reflect"
 	"testing"
 	"time"
@@ -157,6 +158,18 @@ func (v *binaryValue) UnmarshalBinary(data []byte) error {
 	return err
 }
 
+type binaryAppenderValue struct {
+	data []byte
+	err  error
+}
+
+func (v binaryAppenderValue) AppendBinary(b []byte) ([]byte, error) {
+	if v.err != nil {
+		return nil, v.err
+	}
+	return append(b, v.data...), nil
+}
+
 func TestBinaryCodec(t *testing.T) {
 	t.Parallel()
 	testCodec(t, nil, map[string]testCase[*binaryValue]{
@@ -171,6 +184,17 @@ func TestBinaryCodec(t *testing.T) {
 			0x04, 0x01, 0x00,
 			0x04, 0x01, 0x05}, val: &binaryValue{5}},
 	})
+	testCodec(t, map[string]testCase[netip.Addr]{
+		"IPv4": {val: netip.MustParseAddr("192.0.2.1"), data: []byte{0x04, 0x04, 192, 0, 2, 1}},
+	}, nil, nil)
+	testCodec(t, nil, map[string]testCase[binaryAppenderValue]{
+		"AppendOnly": {val: binaryAppenderValue{data: []byte{0xDE, 0xAD}}, data: []byte{0x04, 0x02, 0xDE, 0xAD}},
+		"AppendLarge": {
+			val:  binaryAppenderValue{data: bytes.Repeat([]byte{'a'}, 80)},
+			data: append([]byte{0x04, 80}, bytes.Repeat([]byte{'a'}, 80)...),
+		},
+		"AppendError": {val: binaryAppenderValue{err: errTest}, wantErr: &ber.EncodeError{}},
+	}, nil)
 }
 
 func TestBytesCodec(t *testing.T) {

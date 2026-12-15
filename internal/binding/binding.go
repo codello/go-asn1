@@ -21,7 +21,7 @@
 //   - Standard hooks for Binding.Schema.Builtin: SEQUENCE/SET (Components,
 //     Extensions, and Components2 via [Component.Present] and [Component.Field]
 //     with alloc=false), SEQUENCE OF/SET OF (Elem via Len and Index or Elems),
-//     or scalars (Get).
+//     or scalars (Get, or AppendBytes for OCTET STRING).
 //
 // # Decoding
 //
@@ -96,9 +96,10 @@ type Binding[C any] struct {
 	// Get may return a [Value] that aliases slice or big-number backing memory
 	// owned by v. Set may retain slice or big-number backing memory referenced
 	// by x. Callers that reuse x's backing memory must clone x first.
-	Kind Kind
-	Get  func(v reflect.Value) (Value, error)
-	Set  func(v reflect.Value, x Value) error
+	Kind        Kind
+	Get         func(v reflect.Value) (Value, error)
+	Set         func(v reflect.Value, x Value) error
+	AppendBytes func(v reflect.Value, dst []byte) ([]byte, error) // optional OCTET STRING fast path (BinaryAppender)
 
 	// SEQUENCE, SET, CHOICE components
 	Components  []Component[C]

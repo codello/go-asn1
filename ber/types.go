@@ -5,6 +5,7 @@
 package ber
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"errors"
@@ -30,6 +31,14 @@ import (
 
 // planScalar plans the BER encoding of a scalar value dv using b and tag.
 func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, tag asn1.Tag) error {
+	if b.Schema.Builtin == asn1.BuiltinOctetString && b.AppendBytes != nil {
+		bs, err := b.AppendBytes(dv, p.reserveBuffer(32))
+		if err != nil {
+			return &EncodeError{dv, err}
+		}
+		planString(p, tag, p.keepBuffer(bs))
+		return nil
+	}
 	val, err := b.Get(dv)
 	if err != nil {
 		return &EncodeError{dv, err}
@@ -1242,22 +1251,36 @@ func planTime(p *encodePlan, dv reflect.Value, builtin asn1.Builtin, t time.Time
 			return &EncodeError{dv, errors.New("cannot represent time as GeneralizedTime")}
 		}
 	}
-	var s string
+	var b []byte
 	switch builtin {
 	case asn1.BuiltinUTCTime:
-		s = asn1.UTCTime(t).String()
+		b = t.AppendFormat(p.reserveBuffer(17), "060102150405Z0700")
 	case asn1.BuiltinGeneralizedTime:
-		s = asn1.GeneralizedTime(t).String()
+		layout := "20060102150405.999999999Z0700"
+		if loc := t.Location(); loc == time.Local || loc == asn1.LocalTime {
+			layout = "20060102150405.999999999"
+		}
+		b = t.AppendFormat(p.reserveBuffer(29), layout)
 	case asn1.BuiltinDate:
-		s = t.Format("20060102")
+		b = t.AppendFormat(p.reserveBuffer(8), "20060102")
 	case asn1.BuiltinTimeOfDay:
-		s = t.Format("150405")
+		b = t.AppendFormat(p.reserveBuffer(6), "150405")
 	case asn1.BuiltinDateTime:
-		s = t.Format("20060102150405")
+		b = t.AppendFormat(p.reserveBuffer(14), "20060102150405")
 	default:
-		s = asn1.Time(t).String()
+		layout := time.RFC3339Nano
+		if loc := t.Location(); loc == time.Local || loc == asn1.LocalTime {
+			layout = "2006-01-02T15:04:05.999999999"
+		}
+		b = p.reserveBuffer(40)
+		if t.Year() > 9999 {
+			b = append(b, '+')
+		}
+		b = t.AppendFormat(b, layout)
+		if _, offset := t.Zone(); offset%3600 == 0 && offset != 0 && layout == time.RFC3339Nano {
+			b = bytes.TrimSuffix(b, []byte(":00"))
+		}
 	}
-	b := append(p.reserveBuffer(len(s)), s...)
 	p.addPrimitive(tag, p.keepBuffer(b))
 	return nil
 }
@@ -1713,9 +1736,31 @@ func parseDateTime(s string) (time.Time, bool) {
 
 // planDuration plans the BER encoding of a DURATION value.
 func planDuration(p *encodePlan, d time.Duration, tag asn1.Tag) {
-	// The contents octets do not contain the "P".
-	str := asn1.Duration(d).String()[1:]
-	b := append(p.reserveBuffer(len(str)), str...)
+	if d == 0 {
+		p.addPrimitive(tag, []byte("T0S"))
+		return
+	}
+	b := p.reserveBuffer(32)
+	u := uint64(d)
+	b = append(b, 'T')
+	if h := u / uint64(time.Hour); h > 0 {
+		b = strconv.AppendUint(b, h, 10)
+		b = append(b, 'H')
+	}
+	if m := u / uint64(time.Minute) % 60; m > 0 {
+		b = strconv.AppendUint(b, m, 10)
+		b = append(b, 'M')
+	}
+	if ns := u % uint64(time.Minute); ns > 0 {
+		b = strconv.AppendUint(b, ns/uint64(time.Second), 10)
+		if frac := ns % uint64(time.Second); frac > 0 {
+			var digits [10]byte
+			f := strconv.AppendUint(digits[:0], frac+uint64(time.Second), 10)[1:]
+			b = append(b, '.')
+			b = append(b, bytes.TrimRight(f, "0")...)
+		}
+		b = append(b, 'S')
+	}
 	p.addPrimitive(tag, p.keepBuffer(b))
 }
 

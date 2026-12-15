@@ -42,6 +42,12 @@ type binMarshalOnly struct{ err error }
 
 func (b binMarshalOnly) MarshalBinary() ([]byte, error) { return []byte{0xAB}, b.err }
 
+type binAppendOnly struct{ err error }
+
+func (b binAppendOnly) AppendBinary(dst []byte) ([]byte, error) {
+	return append(dst, 0xCD, 0xEF), b.err
+}
+
 type binUnmarshalOnly struct{ got []byte }
 
 func (b *binUnmarshalOnly) UnmarshalBinary(p []byte) error {
@@ -241,11 +247,24 @@ func TestBindScalar(t *testing.T) {
 
 		// Marshal-only / Unmarshal-only / MarshalBinary precedence over []byte.
 		bmo := mustBind[binMarshalOnly](t, &cache, nil)
-		if bmo.Get == nil || bmo.Set != nil {
-			t.Fatalf("binMarshalOnly hooks = (Get:%v, Set:%v)", bmo.Get != nil, bmo.Set != nil)
+		if bmo.Get == nil || bmo.Set != nil || bmo.AppendBytes != nil {
+			t.Fatalf("binMarshalOnly hooks = (Get:%v, Set:%v, AppendBytes:%v)", bmo.Get != nil, bmo.Set != nil, bmo.AppendBytes != nil)
 		}
 		if _, err := bmo.Get(reflect.ValueOf(binMarshalOnly{err: errors.New("boom")})); err == nil {
 			t.Error("MarshalBinary error was ignored")
+		}
+		bao := mustBind[binAppendOnly](t, &cache, nil)
+		if bao.Get == nil || bao.AppendBytes == nil || bao.Set != nil {
+			t.Fatalf("binAppendOnly hooks = (Get:%v, AppendBytes:%v, Set:%v)", bao.Get != nil, bao.AppendBytes != nil, bao.Set != nil)
+		}
+		if got, err := bao.AppendBytes(reflect.ValueOf(binAppendOnly{}), []byte{0x01}); err != nil || !bytes.Equal(got, []byte{0x01, 0xCD, 0xEF}) {
+			t.Fatalf("binAppendOnly AppendBytes = %x, %v", got, err)
+		}
+		if v, err := bao.Get(reflect.ValueOf(binAppendOnly{})); err != nil || !bytes.Equal(v.Bytes(), []byte{0xCD, 0xEF}) {
+			t.Fatalf("binAppendOnly Get = %x, %v", v.Bytes(), err)
+		}
+		if _, err := bao.AppendBytes(reflect.ValueOf(binAppendOnly{err: errors.New("boom")}), nil); err == nil {
+			t.Error("AppendBinary error was ignored")
 		}
 		buo := mustBind[binUnmarshalOnly](t, &cache, nil)
 		if buo.Get != nil || buo.Set == nil {

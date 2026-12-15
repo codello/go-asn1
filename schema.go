@@ -32,7 +32,7 @@ const (
 	BuiltinBoolean          Builtin = iota + 1 // bool
 	BuiltinInteger                             // signed/unsigned integers (except uintptr), math/big.Int
 	BuiltinBitString                           // BitString
-	BuiltinOctetString                         // []byte, [N]byte, encoding.BinaryMarshaler, encoding.BinaryUnmarshaler
+	BuiltinOctetString                         // []byte, [N]byte, encoding.BinaryAppender, encoding.BinaryMarshaler, encoding.BinaryUnmarshaler
 	BuiltinNull                                // struct{}
 	BuiltinOID                                 // []uint
 	BuiltinObjectDescriptor                    // not natively supported

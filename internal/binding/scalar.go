@@ -264,9 +264,10 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 	isByteSlice := t.Kind() == reflect.Slice && t.Elem() == reflect.TypeFor[byte]()
 	isByteArray := t.Kind() == reflect.Array && t.Elem() == reflect.TypeFor[byte]()
+	needAddrA, hasBinA := implements[encoding.BinaryAppender](t)
 	needAddrM, hasBinM := implements[encoding.BinaryMarshaler](t)
 	needAddrU, hasBinU := implements[encoding.BinaryUnmarshaler](t)
-	if !isByteSlice && !isByteArray && !hasBinM && !hasBinU {
+	if !isByteSlice && !isByteArray && !hasBinA && !hasBinM && !hasBinU {
 		return Binding[C]{}, fmt.Errorf("cannot bind %s to OCTET STRING", t)
 	}
 
@@ -316,7 +317,24 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 		}
 	}
 
-	if hasBinM {
+	switch {
+	case hasBinA:
+		appendBytes := func(v reflect.Value, dst []byte) ([]byte, error) {
+			bs, err := receiver(v, needAddrA).(encoding.BinaryAppender).AppendBinary(dst)
+			if err != nil {
+				return nil, fmt.Errorf("append binary: %w", err)
+			}
+			return bs, nil
+		}
+		b.AppendBytes = appendBytes
+		b.Get = func(v reflect.Value) (Value, error) {
+			bs, err := appendBytes(v, nil)
+			if err != nil {
+				return Value{}, err
+			}
+			return BytesValue(bs), nil
+		}
+	case hasBinM:
 		b.Get = func(v reflect.Value) (Value, error) {
 			bs, err := receiver(v, needAddrM).(encoding.BinaryMarshaler).MarshalBinary()
 			if err != nil {

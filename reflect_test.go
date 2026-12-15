@@ -18,15 +18,16 @@ import (
 )
 
 type (
-	dnsName    string
-	bindReq    struct{ Version int }
-	myTime     struct{ time.Time }
-	stacked    string
-	replaced   struct{ A int }
-	color      int
-	taggedOf   []dnsName
-	ptrDefiner int
-	binValue   struct{}
+	dnsName     string
+	bindReq     struct{ Version int }
+	myTime      struct{ time.Time }
+	stacked     string
+	replaced    struct{ A int }
+	color       int
+	taggedOf    []dnsName
+	ptrDefiner  int
+	binValue    struct{}
+	binAppender struct{}
 )
 
 func (dnsName) ASN1Schema() *asn1.Schema {
@@ -73,6 +74,8 @@ func (*ptrDefiner) ASN1Schema() *asn1.Schema {
 
 func (binValue) MarshalBinary() ([]byte, error) { return nil, nil }
 
+func (binAppender) AppendBinary(b []byte) ([]byte, error) { return b, nil }
+
 // schemaFor returns the resolved schema of T, failing t on error.
 func schemaFor[T any](t *testing.T) *asn1.Schema {
 	t.Helper()
@@ -107,6 +110,7 @@ func TestSchemaFor(t *testing.T) {
 		"Bytes":           {s: schemaFor[[]byte](t), builtin: asn1.BuiltinOctetString, tag: asn1.TagOctetString},
 		"ByteArray":       {s: schemaFor[[4]byte](t), builtin: asn1.BuiltinOctetString, tag: asn1.TagOctetString},
 		"BinaryMarshaler": {s: schemaFor[binValue](t), builtin: asn1.BuiltinOctetString, tag: asn1.TagOctetString},
+		"BinaryAppender":  {s: schemaFor[binAppender](t), builtin: asn1.BuiltinOctetString, tag: asn1.TagOctetString},
 		"ByteEnumSlice":   {s: schemaFor[[]byteEnum](t), builtin: asn1.BuiltinSequenceOf, tag: asn1.TagSequence, elem: schemaFor[byteEnum](t), elemTag: asn1.TagEnumerated},
 		"Time":            {s: schemaFor[time.Time](t), builtin: asn1.BuiltinTime, tag: asn1.TagTime},
 		"Duration":        {s: schemaFor[time.Duration](t), builtin: asn1.BuiltinDuration, tag: asn1.TagDuration},

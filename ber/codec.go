@@ -174,9 +174,14 @@ func implements[I any](t reflect.Type) (needAddr, ok bool) {
 	return false, false
 }
 
-// receiver returns the receiver for a method of v. If needAddr is true, the
-// receiver is a pointer to v, or to a copy of v if v is not addressable.
+// receiver returns the receiver for a method of v. If v is an addressable
+// concrete value, it returns a pointer to v to avoid boxing a copy onto the
+// heap. If needAddr is true and v is not addressable, it returns a pointer to a
+// copy of v.
 func receiver(v reflect.Value, needAddr bool) any {
+	if v.CanAddr() && v.Kind() != reflect.Interface && v.Kind() != reflect.Pointer {
+		return v.Addr().Interface()
+	}
 	if needAddr {
 		return addressable(v).Addr().Interface()
 	}

@@ -87,7 +87,21 @@ func copyValue(dst *Encoder, src *Decoder, buf *[]byte) error {
 		if err != nil {
 			return err
 		}
-		if r != nil {
+		switch {
+		case r == nil:
+			// Constructed header or end-of-contents: no primitive bytes to copy.
+		case len(*buf) == 0 && r.Len() <= 16:
+			// allocation-free fast path for small primitive values
+			for r.Len() > 0 {
+				b, err := r.ReadByte()
+				if err != nil {
+					return err
+				}
+				if err = w.WriteByte(b); err != nil {
+					return err
+				}
+			}
+		default:
 			// io.CopyBuffer needs a buffer that is not empty.
 			if size := min(max(r.Len(), 1), 32*1024); len(*buf) < size {
 				*buf = make([]byte, size)
@@ -95,14 +109,14 @@ func copyValue(dst *Encoder, src *Decoder, buf *[]byte) error {
 			if _, err = io.CopyBuffer(w, r, *buf); err != nil {
 				return err
 			}
-			// Finish the data value now, so that src and dst are at the
-			// starting depth when the copy ends.
-			if err = src.finishPrimitive(); err != nil {
-				return err
-			}
-			if err = dst.finishPrimitive(); err != nil {
-				return err
-			}
+		}
+		// Finish the data value now, so that src and dst are at the
+		// starting depth when the copy ends.
+		if err = src.finishPrimitive(); err != nil {
+			return err
+		}
+		if err = dst.finishPrimitive(); err != nil {
+			return err
 		}
 		if src.StackDepth() == depth {
 			return nil

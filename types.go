@@ -91,8 +91,8 @@ func (s BitString) String() string {
 //endregion
 
 //region [UNIVERSAL 4] OCTET STRING
-// Implemented as Go byte slice, byte array and
-// encoding.BinaryUnmarshaler/encoding.BinaryMarshaler.
+// Implemented as Go byte slice, byte array, and
+// encoding.BinaryAppender/encoding.BinaryMarshaler/encoding.BinaryUnmarshaler.
 //endregion
 
 //region [UNIVERSAL 5] NULL
