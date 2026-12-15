@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package tlv
+package tlv_test
 
 import (
 	"bufio"
@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"codello.dev/asn1/tlv"
 )
 
 type indefiniteReader struct {
@@ -31,18 +33,18 @@ func BenchmarkDecodePrimitive(b *testing.B) {
 	b.SetBytes(3)
 
 	r := indefiniteReader{data: []byte{0x02, 0x01, 0x15}}
-	d := NewDecoder(bufio.NewReader(&r))
+	d := tlv.NewDecoder(bufio.NewReader(&r))
 	var (
 		err error
-		val *ValueReader
+		val *tlv.ValueReader
 	)
 	for b.Loop() {
 		_, val, err = d.ReadHeader()
 		if err != nil {
-			b.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+			b.Fatalf("ReadHeader() error = %v", err)
 		}
 		if _, err = val.Discard(val.Len()); err != nil {
-			b.Fatalf("val.Discard() returned an unexpected error: %q", err)
+			b.Fatalf("Discard() error = %v", err)
 		}
 	}
 }
@@ -57,15 +59,15 @@ func BenchmarkDecodeConstructed(b *testing.B) {
 			b.SetBytes(int64(len(data)))
 
 			r := indefiniteReader{data: data}
-			d := NewDecoder(bufio.NewReader(&r))
+			d := tlv.NewDecoder(bufio.NewReader(&r))
 			var err error
 			for b.Loop() {
 				_, _, err = d.ReadHeader()
 				if err != nil {
-					b.Fatalf("d.ReadHeader() returned an unexpected error: %q", err)
+					b.Fatalf("ReadHeader() error = %v", err)
 				}
 				if err = d.Skip(); err != nil {
-					b.Fatalf("d.Skip() returned an unexpected error: %q", err)
+					b.Fatalf("Skip() error = %v", err)
 				}
 			}
 		})
@@ -84,13 +86,8 @@ func BenchmarkSkip(b *testing.B) {
 	}{
 		{"Seeker", func(r *bytes.Reader) io.Reader { return r }},
 		{"ByteReader", func(r *bytes.Reader) io.Reader { return byteReader{r} }},
-		{"Buffered", func(r *bytes.Reader) io.Reader { return readerOnly{r} }},
-		{"BufferedSeeker", func(r *bytes.Reader) io.Reader {
-			return struct {
-				io.Reader
-				io.Seeker
-			}{r, r}
-		}},
+		{"Buffered", func(r *bytes.Reader) io.Reader { return onlyReader{r} }},
+		{"BufferedSeeker", func(r *bytes.Reader) io.Reader { return readerSeeker{r, r} }},
 		{"Bufio", func(r *bytes.Reader) io.Reader { return bufio.NewReader(r) }},
 	}
 	for _, data := range []struct {
@@ -101,7 +98,7 @@ func BenchmarkSkip(b *testing.B) {
 			b.Run(data.name+"/"+rd.name, func(b *testing.B) {
 				br := bytes.NewReader(data.b)
 				r := rd.f(br)
-				d := NewDecoder(r)
+				d := tlv.NewDecoder(r)
 				b.ReportAllocs()
 				b.SetBytes(int64(len(data.b)))
 				for b.Loop() {
@@ -132,7 +129,7 @@ func BenchmarkValueReader_Discard(b *testing.B) {
 		data := discardData(n)
 		b.Run("BytesReader/"+strconv.Itoa(n), func(b *testing.B) {
 			r := bytes.NewReader(data)
-			d := NewDecoder(r)
+			d := tlv.NewDecoder(r)
 			b.ReportAllocs()
 			for b.Loop() {
 				r.Reset(data)
@@ -157,7 +154,7 @@ func BenchmarkValueReader_Discard(b *testing.B) {
 					b.Error(err)
 				}
 			})
-			d := NewDecoder(f)
+			d := tlv.NewDecoder(f)
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, err := f.Seek(0, io.SeekStart); err != nil {

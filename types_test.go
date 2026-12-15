@@ -2,301 +2,277 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package asn1
+package asn1_test
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
+
+	"codello.dev/asn1"
 )
 
-func TestTime_String(t *testing.T) {
+func TestTypes_String(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
-		t    time.Time
+		v    fmt.Stringer
 		want string
 	}{
-		"Example":       {time.Date(1985, 11, 06, 21, 06, 21, 0, time.UTC), "1985-11-06T21:06:21Z"},
-		"Nanos":         {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.UTC), "1985-11-06T21:06:21.5Z"},
-		"LocalTime":     {time.Date(1985, 11, 06, 21, 06, 21, 500000000, time.Local), "1985-11-06T21:06:21.5"},
-		"ASN1Local":     {time.Date(1985, 11, 06, 21, 06, 21, 500000000, LocalTime), "1985-11-06T21:06:21.5"},
-		"FixedTime":     {time.Date(2582, 11, 06, 21, 06, 21, 500000000, time.FixedZone("", 5*3600)), "2582-11-06T21:06:21.5+05"},
-		"MinutesOffset": {time.Date(2582, 11, 06, 21, 06, 21, 0, time.FixedZone("", -(5*3600+30*60))), "2582-11-06T21:06:21-05:30"},
-		"NegativeYear":  {time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC), "-0005-01-02T03:04:05Z"},
-		"LargeYear":     {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "+12345-01-02T03:04:05Z"},
+		"Time/UTC":           {asn1.Time(time.Date(1985, 11, 6, 21, 6, 21, 0, time.UTC)), "1985-11-06T21:06:21Z"},
+		"Time/Nanos":         {asn1.Time(time.Date(1985, 11, 6, 21, 6, 21, 500000000, time.UTC)), "1985-11-06T21:06:21.5Z"},
+		"Time/Local":         {asn1.Time(time.Date(1985, 11, 6, 21, 6, 21, 500000000, time.Local)), "1985-11-06T21:06:21.5"},
+		"Time/ASN1Local":     {asn1.Time(time.Date(1985, 11, 6, 21, 6, 21, 500000000, asn1.LocalTime)), "1985-11-06T21:06:21.5"},
+		"Time/WholeHour":     {asn1.Time(time.Date(2582, 11, 6, 21, 6, 21, 500000000, time.FixedZone("", 5*3600))), "2582-11-06T21:06:21.5+05"},
+		"Time/MinutesOffset": {asn1.Time(time.Date(2582, 11, 6, 21, 6, 21, 0, time.FixedZone("", -(5*3600+30*60)))), "2582-11-06T21:06:21-05:30"},
+		"Time/NegativeYear":  {asn1.Time(time.Date(-5, 1, 2, 3, 4, 5, 0, time.UTC)), "-0005-01-02T03:04:05Z"},
+		"Time/LargeYear":     {asn1.Time(time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC)), "+12345-01-02T03:04:05Z"},
+
+		"UTCTime/EarlyUTC":       {asn1.UTCTime(time.Date(1962, 7, 23, 16, 12, 3, 0, time.UTC)), "620723161203Z"},
+		"UTCTime/LateUTC":        {asn1.UTCTime(time.Date(2048, 7, 23, 8, 12, 0, 0, time.UTC)), "480723081200Z"},
+		"UTCTime/PositiveOffset": {asn1.UTCTime(time.Date(2048, 7, 23, 23, 12, 0, 0, time.FixedZone("", 3*3600))), "480723231200+0300"},
+		"UTCTime/NegativeOffset": {asn1.UTCTime(time.Date(2048, 7, 23, 2, 12, 0, 0, time.FixedZone("", -(5*60+30)*60))), "480723021200-0530"},
+
+		"GeneralizedTime/Local":         {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.Local)), "19851106210627.3"},
+		"GeneralizedTime/ASN1Local":     {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, asn1.LocalTime)), "19851106210627.3"},
+		"GeneralizedTime/UTC":           {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.UTC)), "19851106210627.3Z"},
+		"GeneralizedTime/Fractional":    {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 30000000, time.UTC)), "19851106210627.03Z"},
+		"GeneralizedTime/Offset":        {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.FixedZone("", -5*3600))), "19851106210627.3-0500"},
+		"GeneralizedTime/SecondsOffset": {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 0, time.FixedZone("", 20))), "19851106210627+0000"},
+		"GeneralizedTime/LargeYear":     {asn1.GeneralizedTime(time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC)), "123450102030405Z"},
+
+		"Date/UTC":      {asn1.Date(time.Date(6352, 4, 23, 0, 0, 0, 0, time.UTC)), "6352-04-23"},
+		"Date/WithTime": {asn1.Date(time.Date(6352, 4, 23, 18, 2, 4, 62, time.Local)), "6352-04-23"},
+
+		"TimeOfDay/Simple":         {asn1.TimeOfDay(time.Date(0, 0, 0, 15, 12, 8, 0, time.Local)), "15:12:08"},
+		"TimeOfDay/IgnoreDateZone": {asn1.TimeOfDay(time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC)), "15:12:08"},
+
+		"DateTime/Local": {asn1.DateTime(time.Date(1985, 12, 5, 15, 12, 8, 0, time.Local)), "1985-12-05T15:12:08"},
+		"DateTime/UTC":   {asn1.DateTime(time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC)), "1985-12-05T15:12:08"},
+
+		"Duration/Zero":         {asn1.Duration(0), "PT0S"},
+		"Duration/Hour":         {asn1.Duration(time.Hour), "PT1H"},
+		"Duration/Minute":       {asn1.Duration(time.Minute), "PT1M"},
+		"Duration/Second":       {asn1.Duration(time.Second), "PT1S"},
+		"Duration/Mixed":        {asn1.Duration(2*time.Hour + 23*time.Minute + 15*time.Second), "PT2H23M15S"},
+		"Duration/Fractional":   {asn1.Duration(15*time.Second + 13*time.Millisecond), "PT15.013S"},
+		"Duration/OnlyFraction": {asn1.Duration(500 * time.Millisecond), "PT0.5S"},
+		"Duration/HourFraction": {asn1.Duration(time.Hour + 500*time.Millisecond), "PT1H0.5S"},
+		"Duration/MinuteNanos":  {asn1.Duration(time.Minute + time.Nanosecond), "PT1M0.000000001S"},
+		"Duration/Min":          {asn1.Duration(math.MinInt64), "-PT2562047H47M16.854775808S"},
+		"Duration/Negative":     {asn1.Duration(-2*time.Hour - 15*time.Minute - 4*time.Second), "-PT2H15M4S"},
+
+		"OID/Empty":   {asn1.ObjectIdentifier{}, ""},
+		"OID/Simple":  {asn1.ObjectIdentifier{1, 2, 840, 113549}, "1.2.840.113549"},
+		"OID/MaxUint": {asn1.ObjectIdentifier{2, math.MaxUint}, "2." + strconv.FormatUint(math.MaxUint, 10)},
+
+		"RelativeOID/Empty":   {asn1.RelativeOID{}, ""},
+		"RelativeOID/Simple":  {asn1.RelativeOID{8571, 3, 2}, "8571.3.2"},
+		"RelativeOID/MaxUint": {asn1.RelativeOID{math.MaxUint}, strconv.FormatUint(math.MaxUint, 10)},
+
+		"BitString/Empty":         {asn1.BitString{}, "''B"},
+		"BitString/LeadingZeros":  {asn1.BitString{Bytes: []byte{0x05}, BitLength: 8}, "'00000101'B"},
+		"BitString/Padding":       {asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, "'101'B"},
+		"BitString/MultipleBytes": {asn1.BitString{Bytes: []byte{0x0F, 0xF0, 0x80}, BitLength: 17}, "'00001111111100001'B"},
+		"BitString/ExtraBytes":    {asn1.BitString{Bytes: []byte{0xFF, 0xFF}, BitLength: 4}, "'1111'B"},
+		"BitString/ShortBytes":    {asn1.BitString{Bytes: []byte{0x80}, BitLength: 12}, "'10000000'B"},
+		"BitString/NegativeLen":   {asn1.BitString{Bytes: []byte{0xFF}, BitLength: -1}, "''B"},
+
+		"Null": {asn1.Null{}, "NULL"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := Time(tt.t).String(); got != tt.want {
-				t.Errorf("Time.String() = %v, want %v", got, tt.want)
+			if got := tt.v.String(); got != tt.want {
+				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestUTCTime_String(t *testing.T) {
+func TestTypes_IsValid(t *testing.T) {
 	t.Parallel()
+	secOffset := time.FixedZone("", 20)
 	tests := map[string]struct {
-		t    time.Time
-		want string
+		v    interface{ IsValid() bool }
+		want bool
 	}{
-		"EarlyUTC":       {time.Date(1962, 7, 23, 16, 12, 3, 0, time.UTC), "620723161203Z"},
-		"LateUTC":        {time.Date(2048, 7, 23, 8, 12, 0, 0, time.UTC), "480723081200Z"},
-		"PositiveOffset": {time.Date(2048, 7, 23, 23, 12, 0, 0, time.FixedZone("", 3*60*60)), "480723231200+0300"},
-		"NegativeOffset": {time.Date(2048, 7, 23, 2, 12, 0, 0, time.FixedZone("", -(5*60+30)*60)), "480723021200-0530"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := UTCTime(tt.t).String(); got != tt.want {
-				t.Errorf("UTCTime.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
+		"BitString/Empty":     {asn1.BitString{}, true},
+		"BitString/Exact":     {asn1.BitString{Bytes: []byte{0x80}, BitLength: 1}, true},
+		"BitString/Negative":  {asn1.BitString{BitLength: -1}, false},
+		"BitString/TooShort":  {asn1.BitString{Bytes: []byte{0x80}, BitLength: 9}, false},
+		"OID/Arc0Max":         {asn1.ObjectIdentifier{0, 39}, true},
+		"OID/Arc0Overflow":    {asn1.ObjectIdentifier{0, 40}, false},
+		"OID/Arc2LargeSecond": {asn1.ObjectIdentifier{2, 999}, true},
+		"OID/Arc3Invalid":     {asn1.ObjectIdentifier{3, 1}, false},
+		"OID/TooShort":        {asn1.ObjectIdentifier{1}, false},
+		"RelativeOID/Valid":   {asn1.RelativeOID{42}, true},
+		"RelativeOID/Empty":   {asn1.RelativeOID{}, false},
 
-func TestGeneralizedTime_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		t    time.Time
-		want string
-	}{
-		"Example":       {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.Local), "19851106210627.3"},
-		"ASN1Local":     {time.Date(1985, 11, 06, 21, 06, 27, 300000000, LocalTime), "19851106210627.3"},
-		"ExampleUTC":    {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC), "19851106210627.3Z"},
-		"Fractional":    {time.Date(1985, 11, 06, 21, 06, 27, 30000000, time.UTC), "19851106210627.03Z"},
-		"ExampleOffset": {time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600)), "19851106210627.3-0500"},
-		"SecondsOffset": {time.Date(1985, 11, 06, 21, 06, 27, 0, time.FixedZone("", 20)), "19851106210627+0000"},
-		"LargeYear":     {time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC), "123450102030405Z"},
-		"Example2":      {time.Date(1985, 11, 06, 21, 06, 00, 456000000, time.Local), "19851106210600.456"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := GeneralizedTime(tt.t).String(); got != tt.want {
-				t.Errorf("GeneralizedTime.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
+		"UTF8/Valid":          {asn1.UTF8String("héllo"), true},
+		"UTF8/Invalid":        {asn1.UTF8String("\xff"), false},
+		"Numeric/Valid":       {asn1.NumericString("0123 456789"), true},
+		"Numeric/Invalid":     {asn1.NumericString("12a"), false},
+		"Printable/Valid":     {asn1.PrintableString("AZaz09 '()+,-./:=?"), true},
+		"Printable/Asterisk":  {asn1.PrintableString("*.example.com"), false},
+		"Printable/Ampersand": {asn1.PrintableString("A&B"), false},
+		"IA5/Valid":           {asn1.IA5String("\x00abc\x7f"), true},
+		"IA5/NonASCII":        {asn1.IA5String("\x80"), false},
+		"Visible/Valid":       {asn1.VisibleString(" ~Az09"), true},
+		"Visible/Control":     {asn1.VisibleString("\t"), false},
+		"Visible/DEL":         {asn1.VisibleString("\x7f"), false},
+		"Universal/Valid":     {asn1.UniversalString("😀"), true},
+		"Universal/Invalid":   {asn1.UniversalString("\xff"), false},
+		"BMP/ASCII":           {asn1.BMPString("abc"), true},
+		"BMP/CJK":             {asn1.BMPString("退一"), true},
+		"BMP/LastBMP":         {asn1.BMPString("\uFFFD"), true},
+		"BMP/FFFE":            {asn1.BMPString("\uFFFE"), false},
+		"BMP/FFFF":            {asn1.BMPString("\uFFFF"), false},
+		"BMP/Supplementary":   {asn1.BMPString("\U0001F600"), false},
+		"BMP/InvalidUTF8":     {asn1.BMPString("\xff"), false},
 
-func TestDate_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		t    time.Time
-		want string
-	}{
-		"Simple":    {time.Date(6352, 4, 23, 0, 0, 0, 0, time.UTC), "6352-04-23"},
-		"LocalTime": {time.Date(6352, 4, 23, 0, 0, 0, 0, time.Local), "6352-04-23"},
-		"WithTime":  {time.Date(6352, 4, 23, 18, 2, 4, 62, time.Local), "6352-04-23"},
+		"Time/UTC":                {asn1.Time(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
+		"Time/Local":              {asn1.Time(time.Date(2026, 11, 26, 10, 5, 7, 0, time.Local)), true},
+		"Time/ASN1Local":          {asn1.Time(time.Date(2026, 11, 26, 10, 5, 7, 0, asn1.LocalTime)), true},
+		"Time/SecondsOffset":      {asn1.Time(time.Date(2026, 11, 26, 10, 5, 7, 0, secOffset)), false},
+		"UTCTime/MinYear":         {asn1.UTCTime(time.Date(1950, 1, 1, 0, 0, 0, 0, time.UTC)), true},
+		"UTCTime/MaxYear":         {asn1.UTCTime(time.Date(2049, 12, 31, 23, 59, 59, 0, time.UTC)), true},
+		"UTCTime/Before1950":      {asn1.UTCTime(time.Date(1949, 12, 31, 23, 59, 59, 0, time.UTC)), false},
+		"UTCTime/After2049":       {asn1.UTCTime(time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC)), false},
+		"UTCTime/MinuteOffset":    {asn1.UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.FixedZone("", -5*3600))), true},
+		"UTCTime/SecondsOffset":   {asn1.UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, secOffset)), false},
+		"UTCTime/Fraction":        {asn1.UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.UTC)), false},
+		"UTCTime/ASN1Local":       {asn1.UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, asn1.LocalTime)), false},
+		"UTCTime/Local":           {asn1.UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.Local)), false},
+		"GeneralizedTime/Valid":   {asn1.GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.UTC)), true},
+		"GeneralizedTime/Year0":   {asn1.GeneralizedTime(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)), false},
+		"GeneralizedTime/Year10k": {asn1.GeneralizedTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)), false},
+		"GeneralizedTime/Offset":  {asn1.GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 0, secOffset)), false},
+		"Date/MinYear":            {asn1.Date(time.Date(1582, 1, 1, 0, 0, 0, 0, time.Local)), true},
+		"Date/Proleptic":          {asn1.Date(time.Date(1581, 12, 31, 0, 0, 0, 0, time.Local)), false},
+		"Date/Year10k":            {asn1.Date(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)), false},
+		"Date/WithTime":           {asn1.Date(time.Date(2026, 11, 26, 1, 0, 0, 0, time.UTC)), false},
+		"TimeOfDay/Valid":         {asn1.TimeOfDay(time.Date(1, 1, 1, 10, 5, 7, 0, time.UTC)), true},
+		"TimeOfDay/WithDate":      {asn1.TimeOfDay(time.Date(2026, 1, 1, 10, 5, 7, 0, time.UTC)), false},
+		"TimeOfDay/Fraction":      {asn1.TimeOfDay(time.Date(1, 1, 1, 10, 5, 7, 1, time.Local)), false},
+		"DateTime/MaxYear":        {asn1.DateTime(time.Date(9999, 12, 31, 23, 59, 59, 0, time.Local)), true},
+		"DateTime/Proleptic":      {asn1.DateTime(time.Date(1581, 12, 31, 23, 59, 59, 0, time.Local)), false},
+		"DateTime/Fraction":       {asn1.DateTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.Local)), false},
+		"DateTime/Year10k":        {asn1.DateTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.Local)), false},
+		"DateTime/OffsetIgnored":  {asn1.DateTime(time.Date(2026, 11, 26, 10, 5, 7, 0, secOffset)), true},
+		"Duration/Zero":           {asn1.Duration(0), true},
+		"Duration/Negative":       {asn1.Duration(-1), false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got := Date(tt.t).String(); got != tt.want {
-				t.Errorf("Date.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestTimeOfDay_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		t    time.Time
-		want string
-	}{
-		"Simple":         {time.Date(0, 0, 0, 15, 12, 8, 0, time.Local), "15:12:08"},
-		"IgnoreDate":     {time.Date(1985, 12, 5, 15, 12, 8, 0, time.Local), "15:12:08"},
-		"IgnoreLocation": {time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC), "15:12:08"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := TimeOfDay(tt.t).String(); got != tt.want {
-				t.Errorf("TimeOfDay.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDateTime_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		t    time.Time
-		want string
-	}{
-		"Simple":         {time.Date(1985, 12, 5, 15, 12, 8, 0, time.Local), "1985-12-05T15:12:08"},
-		"IgnoreTimeZone": {time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC), "1985-12-05T15:12:08"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := DateTime(tt.t).String(); got != tt.want {
-				t.Errorf("DateTime.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestDuration_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		t    time.Duration
-		want string
-	}{
-		"Zero":         {0, "PT0S"},
-		"Hour":         {time.Hour, "PT1H"},
-		"Minute":       {time.Minute, "PT1M"},
-		"Second":       {time.Second, "PT1S"},
-		"Mixed":        {2*time.Hour + 23*time.Minute + 15*time.Second, "PT2H23M15S"},
-		"Fractional":   {15*time.Second + 13*time.Millisecond, "PT15.013S"},
-		"OnlyFraction": {500 * time.Millisecond, "PT0.5S"},
-		"HourFraction": {time.Hour + 500*time.Millisecond, "PT1H0.5S"},
-		"MinuteNanos":  {time.Minute + time.Nanosecond, "PT1M0.000000001S"},
-		"Min":          {math.MinInt64, "-PT2562047H47M16.854775808S"},
-		"Negative":     {-2*time.Hour - 15*time.Minute - 4*time.Second, "-PT2H15M4S"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := Duration(tt.t).String(); got != tt.want {
-				t.Errorf("Duration.String() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestTimeTypes_IsValid(t *testing.T) {
-	t.Parallel()
-	offset := time.FixedZone("", 20)
-	tests := map[string]struct {
-		valid interface{ IsValid() bool }
-		want  bool
-	}{
-		"Time":                  {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
-		"TimeSecondsOffset":     {Time(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
-		"UTCTime":               {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.UTC)), true},
-		"UTCTimeMinuteOffset":   {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.FixedZone("", -5*3600))), true},
-		"UTCTimeSecondsOffset":  {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
-		"UTCTimeFraction":       {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.UTC)), false},
-		"UTCTimeASN1Local":      {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, LocalTime)), false},
-		"UTCTimeLocal":          {UTCTime(time.Date(2026, 11, 26, 10, 5, 7, 0, time.Local)), false},
-		"GeneralizedTimeOffset": {GeneralizedTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), false},
-		"Date":                  {Date(time.Date(1582, 1, 1, 0, 0, 0, 0, time.Local)), true},
-		"DateProleptic":         {Date(time.Date(1581, 12, 31, 0, 0, 0, 0, time.Local)), false},
-		"DateUTC":               {Date(time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)), true},
-		"TimeOfDayFraction":     {TimeOfDay(time.Date(1, 1, 1, 10, 5, 7, 1, time.Local)), false},
-		"DateTime":              {DateTime(time.Date(9999, 12, 31, 23, 59, 59, 0, time.Local)), true},
-		"DateTimeFraction":      {DateTime(time.Date(2026, 11, 26, 10, 5, 7, 1, time.Local)), false},
-		"DateTimeLargeYear":     {DateTime(time.Date(10000, 1, 1, 0, 0, 0, 0, time.Local)), false},
-		"DateTimeOffset":        {DateTime(time.Date(2026, 11, 26, 10, 5, 7, 0, offset)), true},
-		"Duration":              {Duration(0), true},
-		"DurationNegative":      {Duration(-1), false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.valid.IsValid(); got != tt.want {
+			if got := tt.v.IsValid(); got != tt.want {
 				t.Errorf("IsValid() = %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestObjectIdentifier_String(t *testing.T) {
+func TestTypes_Schema(t *testing.T) {
 	t.Parallel()
-	tests := map[string]struct {
-		oid  ObjectIdentifier
-		want string
+	tests := []struct {
+		definer asn1.SchemaDefiner
+		want    asn1.Builtin
 	}{
-		"Empty":   {ObjectIdentifier{}, ""},
-		"Simple":  {ObjectIdentifier{1, 2, 840, 113549}, "1.2.840.113549"},
-		"MaxUint": {ObjectIdentifier{2, math.MaxUint}, "2." + strconv.FormatUint(math.MaxUint, 10)},
+		{asn1.BitString{}, asn1.BuiltinBitString},
+		{asn1.Null{}, asn1.BuiltinNull},
+		{asn1.ObjectIdentifier{}, asn1.BuiltinOID},
+		{asn1.Enumerated(0), asn1.BuiltinEnumerated},
+		{asn1.UTF8String(""), asn1.BuiltinUTF8String},
+		{asn1.RelativeOID{}, asn1.BuiltinRelativeOID},
+		{asn1.Time{}, asn1.BuiltinTime},
+		{asn1.SetOf[int]{}, asn1.BuiltinSetOf},
+		{asn1.NumericString(""), asn1.BuiltinNumericString},
+		{asn1.PrintableString(""), asn1.BuiltinPrintableString},
+		{asn1.IA5String(""), asn1.BuiltinIA5String},
+		{asn1.UTCTime{}, asn1.BuiltinUTCTime},
+		{asn1.GeneralizedTime{}, asn1.BuiltinGeneralizedTime},
+		{asn1.VisibleString(""), asn1.BuiltinVisibleString},
+		{asn1.UniversalString(""), asn1.BuiltinUniversalString},
+		{asn1.BMPString(""), asn1.BuiltinBMPString},
+		{asn1.Date{}, asn1.BuiltinDate},
+		{asn1.TimeOfDay{}, asn1.BuiltinTimeOfDay},
+		{asn1.DateTime{}, asn1.BuiltinDateTime},
+		{asn1.Duration(0), asn1.BuiltinDuration},
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		if got := tt.definer.ASN1Schema().Builtin; got != tt.want {
+			t.Errorf("%T.ASN1Schema().Builtin = %v, want %v", tt.definer, got, tt.want)
+		}
+	}
+}
+
+func TestBitString(t *testing.T) {
+	t.Parallel()
+	bs := asn1.BitString{Bytes: []byte{0b10110010, 0b10000000}, BitLength: 9}
+	if got := bs.Len(); got != 9 {
+		t.Errorf("Len() = %d, want 9", got)
+	}
+	wantBits := []int{1, 0, 1, 1, 0, 0, 1, 0, 1}
+	for i, want := range wantBits {
+		if got := bs.At(i); got != want {
+			t.Errorf("At(%d) = %d, want %d", i, got, want)
+		}
+	}
+	for _, idx := range []int{-1, 9} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("At(%d) did not panic", idx)
+				}
+			}()
+			bs.At(idx)
+		}()
+	}
+
+	alignTests := map[string]struct {
+		in   asn1.BitString
+		want []byte
+	}{
+		"Empty":   {asn1.BitString{}, nil},
+		"Aligned": {asn1.BitString{Bytes: []byte{0xAB}, BitLength: 8}, []byte{0xAB}},
+		"Shifted": {asn1.BitString{Bytes: []byte{0b10100000}, BitLength: 3}, []byte{0b00000101}},
+		"Multi":   {bs, []byte{0b00000001, 0b01100101}},
+	}
+	for name, tt := range alignTests {
+		t.Run("RightAlign/"+name, func(t *testing.T) {
 			t.Parallel()
-			if got := tt.oid.String(); got != tt.want {
-				t.Errorf("String() = %q, want %q", got, tt.want)
+			if got := tt.in.RightAlign(); !slices.Equal(got, tt.want) {
+				t.Errorf("RightAlign() = %x, want %x", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestRelativeOID_String(t *testing.T) {
+func TestOID_Equal(t *testing.T) {
 	t.Parallel()
-	tests := map[string]struct {
-		oid  RelativeOID
-		want string
-	}{
-		"Empty":   {RelativeOID{}, ""},
-		"Simple":  {RelativeOID{8571, 3, 2}, "8571.3.2"},
-		"MaxUint": {RelativeOID{math.MaxUint}, strconv.FormatUint(math.MaxUint, 10)},
+	oid := asn1.ObjectIdentifier{1, 2, 3}
+	if !oid.Equal(asn1.ObjectIdentifier{1, 2, 3}) {
+		t.Error("equal ObjectIdentifiers reported false")
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.oid.String(); got != tt.want {
-				t.Errorf("String() = %q, want %q", got, tt.want)
-			}
-		})
+	if oid.Equal(asn1.ObjectIdentifier{1, 2, 4}) {
+		t.Error("different ObjectIdentifiers reported true")
 	}
-}
-
-func TestBitString_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		s    BitString
-		want string
-	}{
-		"Empty":         {BitString{}, "''B"},
-		"LeadingZeros":  {BitString{[]byte{0x05}, 8}, "'00000101'B"},
-		"Padding":       {BitString{[]byte{0xA0}, 3}, "'101'B"},
-		"MultipleBytes": {BitString{[]byte{0x0F, 0xF0, 0x80}, 17}, "'00001111111100001'B"},
-		"ExtraBytes":    {BitString{[]byte{0xFF, 0xFF}, 4}, "'1111'B"},
-		"Invalid":       {BitString{[]byte{0x80}, 12}, "'10000000'B"},
+	rel := asn1.RelativeOID{8, 9}
+	if !rel.Equal(asn1.RelativeOID{8, 9}) {
+		t.Error("equal RelativeOIDs reported false")
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.s.String(); got != tt.want {
-				t.Errorf("String() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestBMPString_IsValid(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		s    BMPString
-		want bool
-	}{
-		"ASCII":            {"abc", true},
-		"CJK":              {"退一", true},
-		"LastBMP":          {"�", true},
-		"NonCharacterFFFE": {"\uFFFE", false},
-		"NonCharacterFFFF": {"\uFFFF", false},
-		"Supplementary":    {"\U0001F600", false},
-		"InvalidUTF8":      {"\xFF", false},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.s.IsValid(); got != tt.want {
-				t.Errorf("BMPString(%q).IsValid() = %v, want %v", tt.s, got, tt.want)
-			}
-		})
+	if rel.Equal(asn1.RelativeOID{8}) {
+		t.Error("different RelativeOIDs reported true")
 	}
 }
 
 func TestInLocal(t *testing.T) {
 	t.Parallel()
-	in := time.Date(2026, 11, 26, 10, 5, 7, 8, LocalTime)
-	got := InLocal(in)
+	in := time.Date(2026, 11, 26, 10, 5, 7, 8, asn1.LocalTime)
+	got := asn1.InLocal(in)
 	want := time.Date(2026, 11, 26, 10, 5, 7, 8, time.Local)
 	if !got.Equal(want) || got.Location() != time.Local {
 		t.Errorf("InLocal(%v) = %v, want %v", in, got, want)

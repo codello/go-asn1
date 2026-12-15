@@ -2,12 +2,13 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package ber
+package ber_test
 
 import (
 	"bytes"
 	"testing"
 
+	"codello.dev/asn1/ber"
 	"codello.dev/asn1/tlv"
 )
 
@@ -19,7 +20,7 @@ func BenchmarkStringReader_Segments(b *testing.B) {
 	for b.Loop() {
 		br.Reset(data)
 		d.Reset(br)
-		r, err := NewStringReader(d)
+		r, err := ber.NewStringReader(d)
 		if err != nil {
 			b.Fatal(err)
 		}

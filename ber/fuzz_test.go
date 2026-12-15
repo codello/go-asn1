@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package ber
+package ber_test
 
 import (
 	"bytes"
@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/ber"
 )
 
-// fuzzStruct is a SEQUENCE with different kinds of components.
 type fuzzStruct struct {
 	A *int    `asn1:"optional"`
 	B *string `asn1:"tag:0,optional"`
@@ -28,29 +28,27 @@ type fuzzStruct struct {
 	H []int           `asn1:"optional"`
 }
 
-// fuzzGroup is an extension addition group.
 type fuzzGroup struct {
 	X bool
 	Y *int `asn1:"optional"`
 }
 
-// fuzzRoundTrip decodes data into a T. If this succeeds, the value is encoded,
-// decoded, and encoded again. Both encodings must be equal.
+// fuzzRoundTrip verifies Marshal(Unmarshal(Marshal(Unmarshal(data)))) stability.
 func fuzzRoundTrip[T any](t *testing.T, data []byte) {
 	t.Helper()
 	var v T
-	if err := Unmarshal(data, &v); err != nil {
+	if err := ber.Unmarshal(data, &v); err != nil {
 		return
 	}
-	b1, err := Marshal(v)
+	b1, err := ber.Marshal(v)
 	if err != nil {
 		t.Fatalf("Marshal(%#v) error = %v (decoded from % X)", v, err, data)
 	}
 	var v2 T
-	if err = Unmarshal(b1, &v2); err != nil {
+	if err = ber.Unmarshal(b1, &v2); err != nil {
 		t.Fatalf("Unmarshal(% X) error = %v (decoded from % X)", b1, err, data)
 	}
-	b2, err := Marshal(v2)
+	b2, err := ber.Marshal(v2)
 	if err != nil {
 		t.Fatalf("Marshal(%#v) error = %v (decoded from % X)", v2, err, b1)
 	}
@@ -88,7 +86,6 @@ func FuzzUnmarshal(f *testing.F) {
 		fuzzRoundTrip[string](t, data)
 		fuzzRoundTrip[time.Time](t, data)
 		fuzzRoundTrip[asn1.BitString](t, data)
-
 		fuzzRoundTrip[asn1.SetOf[int]](t, data)
 	})
 }

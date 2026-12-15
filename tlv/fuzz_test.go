@@ -2,13 +2,15 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package tlv
+package tlv_test
 
 import (
 	"bytes"
 	"io"
 	"slices"
 	"testing"
+
+	"codello.dev/asn1/tlv"
 )
 
 // fuzzSeeds are valid and invalid encodings for the fuzz tests.
@@ -30,16 +32,15 @@ var fuzzSeeds = [][]byte{
 
 // fuzzEvent is a header and the contents of a primitive data value.
 type fuzzEvent struct {
-	h        Header
+	h        tlv.Header
 	contents []byte
 }
 
-// decodeEvents reads all data values of data with ReadHeader. It returns the
-// headers and contents in input order. Constructed data values have the length
-// [LengthIndefinite], because a length in the long form can change their length
-// when they are encoded again.
+// decodeEvents reads all data values of data with ReadHeader. Constructed data
+// values normalize their length to LengthIndefinite so long-form lengths do not
+// fail round-trip comparison.
 func decodeEvents(data []byte) ([]fuzzEvent, error) {
-	d := NewDecoder(bytes.NewReader(data))
+	d := tlv.NewDecoder(bytes.NewReader(data))
 	var events []fuzzEvent
 	for {
 		h, r, err := d.ReadHeader()
@@ -49,7 +50,7 @@ func decodeEvents(data []byte) ([]fuzzEvent, error) {
 			return events, err
 		}
 		if h.Constructed {
-			h.Length = LengthIndefinite
+			h.Length = tlv.LengthIndefinite
 		}
 		ev := fuzzEvent{h: h}
 		if r != nil {
@@ -70,10 +71,8 @@ func FuzzDecoder(f *testing.F) {
 		if err != nil {
 			return
 		}
-
-		// Encoding the data values gives an encoding with the same data values.
 		var buf bytes.Buffer
-		e := NewEncoder(&buf)
+		e := tlv.NewEncoder(&buf)
 		for _, ev := range events {
 			w, err := e.WriteHeader(ev.h)
 			if err != nil {
@@ -105,7 +104,7 @@ func FuzzDecoder_ReadRawValue(f *testing.F) {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		d := NewDecoder(bytes.NewReader(data))
+		d := tlv.NewDecoder(bytes.NewReader(data))
 		var raw []byte
 		for {
 			_, r, err := d.ReadRawValue()
@@ -118,14 +117,11 @@ func FuzzDecoder_ReadRawValue(f *testing.F) {
 				return
 			}
 		}
-		// The raw values together are the input.
 		if !bytes.Equal(raw, data) {
 			t.Fatalf("raw values of % X = % X", data, raw)
 		}
-
-		// Writing the raw values gives the input.
 		var buf bytes.Buffer
-		e := NewEncoder(&buf)
+		e := tlv.NewEncoder(&buf)
 		d.Reset(bytes.NewReader(data))
 		for {
 			_, r, err := d.ReadRawValue()
@@ -157,14 +153,13 @@ func FuzzCopy(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var buf bytes.Buffer
-		err := Copy(NewEncoder(&buf), NewDecoder(bytes.NewReader(data)))
+		err := tlv.Copy(tlv.NewEncoder(&buf), tlv.NewDecoder(bytes.NewReader(data)))
 		if _, decodeErr := decodeEvents(data); decodeErr != nil {
 			if err == nil {
 				t.Fatalf("Copy(% X) error = nil, want error like %v", data, decodeErr)
 			}
 			return
 		}
-		// Copy writes valid data unchanged.
 		if err != nil || !bytes.Equal(buf.Bytes(), data) {
 			t.Fatalf("Copy(% X) = % X, %v", data, buf.Bytes(), err)
 		}

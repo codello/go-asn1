@@ -2,163 +2,136 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package vlq
+package vlq_test
 
 import (
 	"bytes"
 	"errors"
 	"io"
-	"reflect"
-	"runtime"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
+
+	"codello.dev/asn1/internal/vlq"
 )
 
-//region Testing Helpers
-
-// readTestCase represents a single reading test case for type T.
 type readTestCase[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64] struct {
-	data       []byte // input
-	extraBytes int    // number of extra bytes after VLQ
-	want       T      // expected output
-	wantErr    error  // expected error
+	data       []byte
+	extraBytes int
+	want       T
+	wantErr    error
 }
 
-// testRead asserts that decoding a VLQ using f from tc.data produces the expected results.
-func testRead[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](t *testing.T, f func(io.ByteReader) (T, error), tc readTestCase[T]) {
+func runReadTests[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](
+	t *testing.T,
+	read func(io.ByteReader) (T, error),
+	tests map[string]readTestCase[T],
+) {
 	t.Helper()
-	fName := runtime.FuncForPC(reflect.ValueOf(f).Pointer()).Name()
-
-	r := bytes.NewReader(tc.data)
-	got, err := f(r)
-	if !errors.Is(err, tc.wantErr) {
-		t.Fatalf("%s(%# x) error = %v, wantErr %v", fName, tc.data, err, tc.wantErr)
-	}
-	if err != nil {
-		return
-	}
-	if got != tc.want {
-		t.Errorf("%s(%# x) got = %v, want %v", fName, tc.data, got, tc.want)
-	}
-	if r.Len() != tc.extraBytes {
-		t.Errorf("%s(%# x) extra bytes = %d, want %d", fName, tc.data, r.Len(), tc.extraBytes)
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := bytes.NewReader(tc.data)
+			got, err := read(r)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("read(%# x) error = %v, want %v", tc.data, err, tc.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got != tc.want {
+				t.Errorf("read(%# x) = %v, want %v", tc.data, got, tc.want)
+			}
+			if r.Len() != tc.extraBytes {
+				t.Errorf("read(%# x) left %d bytes, want %d", tc.data, r.Len(), tc.extraBytes)
+			}
+		})
 	}
 }
 
-// writeTestCase represents a single writing test case for type T.
-type writeTestcase[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64] struct {
+type writeTestCase[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64] struct {
 	value T
 	want  []byte
 }
 
-// testWrite asserts that writing tc.value as a TLV produces the bytes in tc.want.
-func testWrite[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](t *testing.T, tc writeTestcase[T]) {
+func runWriteTests[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](t *testing.T, tests []writeTestCase[T]) {
 	t.Helper()
-
-	l := Size(tc.value)
-	if l != len(tc.want) {
-		t.Errorf("Size(%d) = %d, want %d", tc.value, l, len(tc.want))
-	}
-	var buf bytes.Buffer
-	buf.Grow(l)
-	n, err := Write(&buf, tc.value)
-	if err != nil {
-		t.Fatalf("Write(%d) error = %v, want nil", tc.value, err)
-	}
-	if n != len(tc.want) {
-		t.Errorf("Write(%d) n = %d, want %d", tc.value, n, len(tc.want))
-	}
-	if got := buf.Bytes(); !slices.Equal(got, tc.want) {
-		t.Errorf("Write(%d) = %# x, want %# x", tc.value, got, tc.want)
-	}
-	if got := Append([]byte{0xFF}, tc.value); !slices.Equal(got[1:], tc.want) || got[0] != 0xFF {
-		t.Errorf("Append(0xFF, %d) = %# x, want 0xff %# x", tc.value, got, tc.want)
-	}
-}
-
-//endregion
-
-//region Read Tests
-
-func Test_Read(t *testing.T) {
-	t.Parallel()
-	tests := map[string]readTestCase[uint]{
-		"SingleByte":    {[]byte{0x05}, 0, 5, nil},
-		"MultiByte":     {[]byte{0x85, 0x01, 0x00}, 1, 641, nil},
-		"EOF":           {nil, 0, 0, io.EOF},
-		"UnexpectedEOF": {[]byte{0x81, 0x80}, 0, 0, io.ErrUnexpectedEOF},
-		"Overflow":      {[]byte{0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, 0, 0, ErrOverflow}, // assumes uint size of 8 bytes (64 bit architecture)
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range tests {
+		t.Run(strconv.FormatUint(uint64(tc.value), 10), func(t *testing.T) {
 			t.Parallel()
-			testRead(t, Read[uint], tc)
+			if got := vlq.Size(tc.value); got != len(tc.want) {
+				t.Errorf("Size(%d) = %d, want %d", tc.value, got, len(tc.want))
+			}
+			var buf bytes.Buffer
+			n, err := vlq.Write(&buf, tc.value)
+			if err != nil {
+				t.Fatalf("Write(%d) error = %v", tc.value, err)
+			}
+			if n != len(tc.want) || !slices.Equal(buf.Bytes(), tc.want) {
+				t.Errorf("Write(%d) = (%d, %# x), want (%d, %# x)", tc.value, n, buf.Bytes(), len(tc.want), tc.want)
+			}
+			if got := vlq.Append([]byte{0xFF}, tc.value); !slices.Equal(got[1:], tc.want) || got[0] != 0xFF {
+				t.Errorf("Append(0xFF, %d) = %# x, want 0xff %# x", tc.value, got, tc.want)
+			}
 		})
 	}
 }
 
-func TestRead8(t *testing.T) {
+func TestRead(t *testing.T) {
 	t.Parallel()
-	tests := map[string]readTestCase[uint8]{
-		"SingleByte": {[]byte{0x05}, 0, 5, nil},
-		"Overflow":   {[]byte{0x85, 0x01, 0x00}, 0, 0, ErrOverflow},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			testRead(t, Read[uint8], tc)
-		})
-	}
+	runReadTests(t, vlq.Read[uint64], map[string]readTestCase[uint64]{
+		"Zero":          {data: []byte{0x00}, want: 0},
+		"SingleByteMax": {data: []byte{0x7f}, want: 127},
+		"TwoBytesMin":   {data: []byte{0x81, 0x00}, want: 128},
+		"MultiByte":     {data: []byte{0x85, 0x01, 0x00}, extraBytes: 1, want: 641},
+		"LeadingZeros":  {data: []byte{0x80, 0x80, 0x85, 0x01}, want: 641},
+		"MaxUint64":     {data: []byte{0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, want: math.MaxUint64},
+		"EOF":           {data: nil, wantErr: io.EOF},
+		"UnexpectedEOF": {data: []byte{0x81, 0x80}, wantErr: io.ErrUnexpectedEOF},
+		"Overflow":      {data: []byte{0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, wantErr: vlq.ErrOverflow},
+	})
+}
+
+func TestRead_Uint8(t *testing.T) {
+	t.Parallel()
+	runReadTests(t, vlq.Read[uint8], map[string]readTestCase[uint8]{
+		"SingleByte": {data: []byte{0x05}, want: 5},
+		"MaxUint8":   {data: []byte{0x81, 0x7f}, want: math.MaxUint8},
+		"Overflow":   {data: []byte{0x82, 0x00}, wantErr: vlq.ErrOverflow},
+	})
 }
 
 func TestReadMinimal(t *testing.T) {
 	t.Parallel()
-	tests := map[string]readTestCase[uint]{
-		"NonMinimal": {[]byte{0x80, 0x85, 0x01}, 0, 0, ErrNotMinimal},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			testRead(t, ReadMinimal[uint], tc)
-		})
-	}
+	runReadTests(t, vlq.ReadMinimal[uint64], map[string]readTestCase[uint64]{
+		"Zero":       {data: []byte{0x00}, want: 0},
+		"MultiByte":  {data: []byte{0x85, 0x01}, want: 641},
+		"NonMinimal": {data: []byte{0x80, 0x85, 0x01}, wantErr: vlq.ErrNotMinimal},
+	})
 }
 
-//endregion
-
-//region Write Tests
-
-func Test_Write(t *testing.T) {
+func TestWrite(t *testing.T) {
 	t.Parallel()
-	tests := []writeTestcase[uint]{
+	runWriteTests(t, []writeTestCase[uint64]{
 		{0, []byte{0x00}},
-		{25, []byte{25}},
+		{127, []byte{0x7f}},
+		{128, []byte{0x81, 0x00}},
 		{641, []byte{0x85, 0x01}},
-	}
-	for _, tc := range tests {
-		t.Run(strconv.FormatUint(uint64(tc.value), 10), func(t *testing.T) {
-			t.Parallel()
-			testWrite(t, tc)
-		})
-	}
+		{math.MaxUint64, []byte{0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}},
+	})
 }
 
-func TestWrite8(t *testing.T) {
+func TestWrite_Uint8(t *testing.T) {
 	t.Parallel()
-	tests := []writeTestcase[uint8]{
+	runWriteTests(t, []writeTestCase[uint8]{
 		{0, []byte{0x00}},
 		{200, []byte{0x81, 0x48}},
-	}
-	for _, tc := range tests {
-		t.Run(strconv.FormatUint(uint64(tc.value), 10), func(t *testing.T) {
-			t.Parallel()
-			testWrite(t, tc)
-		})
-	}
+		{math.MaxUint8, []byte{0x81, 0x7f}},
+	})
 }
 
-// limitedByteWriter accepts n bytes and then fails.
+// limitedByteWriter accepts n bytes before returning errWriteLimit.
 type limitedByteWriter struct{ n int }
 
 var errWriteLimit = errors.New("write limit reached")
@@ -174,11 +147,9 @@ func (w *limitedByteWriter) WriteByte(byte) error {
 func TestWrite_Error(t *testing.T) {
 	t.Parallel()
 	for accepted := range 2 {
-		n, err := Write(&limitedByteWriter{accepted}, uint(300))
+		n, err := vlq.Write(&limitedByteWriter{accepted}, uint(300))
 		if err != errWriteLimit || n != accepted {
-			t.Errorf("Write() with %d accepted bytes = %d, %v, want %d, %v", accepted, n, err, accepted, errWriteLimit)
+			t.Errorf("Write() with %d accepted bytes = (%d, %v), want (%d, %v)", accepted, n, err, accepted, errWriteLimit)
 		}
 	}
 }
-
-//endregion

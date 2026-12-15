@@ -1,0 +1,258 @@
+// Copyright 2026 Kim Wittenburg. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package options_test
+
+import (
+	"testing"
+
+	"codello.dev/asn1/internal/options"
+)
+
+func boolSetter(f options.Flag) func(bool) options.Option {
+	return func(v bool) options.Option {
+		if v {
+			return f | options.True
+		}
+		return f | options.False
+	}
+}
+
+func TestFlags(t *testing.T) {
+	t.Parallel()
+
+	t.Run("DistinctBits", func(t *testing.T) {
+		t.Parallel()
+		flags := []options.Flag{
+			options.FlagReserved,
+			options.FlagTLVMinimalLength,
+			options.FlagTLVDefiniteLength,
+			options.FlagTLVIndefiniteLength,
+			options.FlagBERSortedSetOf,
+			options.FlagBERCanonicalTimes,
+			options.FlagBERZeroUnusedBits,
+			options.FlagBERNormalizedReals,
+		}
+		var seen options.Flag
+		for _, f := range flags {
+			if f == 0 || f&(f-1) != 0 {
+				t.Errorf("flag %#x is not a single bit", uint64(f))
+			}
+			if seen&f != 0 {
+				t.Errorf("flag %#x collides with another flag", uint64(f))
+			}
+			seen |= f
+		}
+	})
+
+	t.Run("SetClearAndOverride", func(t *testing.T) {
+		t.Parallel()
+		setSorted := boolSetter(options.FlagBERSortedSetOf)
+
+		var zero options.Options
+		if v, ok := options.Get(zero, setSorted); v || ok || options.Test(zero, options.FlagBERSortedSetOf) {
+			t.Errorf("zero Options: Get=(%v, %v), Test=%v, want (false, false), false", v, ok, options.Test(zero, options.FlagBERSortedSetOf))
+		}
+
+		o := options.New(setSorted(true))
+		if v, ok := options.Get(o, setSorted); !v || !ok || !options.Test(o, options.FlagBERSortedSetOf) {
+			t.Errorf("set true: Get=(%v, %v), Test=%v, want (true, true), true", v, ok, options.Test(o, options.FlagBERSortedSetOf))
+		}
+
+		// Explicitly setting false marks the option present with value false.
+		o = options.New(setSorted(true), setSorted(false))
+		if v, ok := options.Get(o, setSorted); v || !ok || options.Test(o, options.FlagBERSortedSetOf) {
+			t.Errorf("override false: Get=(%v, %v), Test=%v, want (false, true), false", v, ok, options.Test(o, options.FlagBERSortedSetOf))
+		}
+	})
+
+	t.Run("MutualExclusion", func(t *testing.T) {
+		t.Parallel()
+		setDef := boolSetter(options.FlagTLVDefiniteLength)
+		setIndef := boolSetter(options.FlagTLVIndefiniteLength)
+
+		tests := map[string]struct {
+			opts      []options.Option
+			wantDef   bool
+			defOK     bool
+			wantIndef bool
+			indefOK   bool
+		}{
+			"DefiniteClearsIndefinite": {
+				opts:    []options.Option{setIndef(true), setDef(true)},
+				wantDef: true, defOK: true, wantIndef: false, indefOK: true,
+			},
+			"IndefiniteClearsDefinite": {
+				opts:    []options.Option{setDef(true), setIndef(true)},
+				wantDef: false, defOK: true, wantIndef: true, indefOK: true,
+			},
+			"FalseDoesNotTouchExclusive": {
+				opts:    []options.Option{setDef(true), setIndef(false)},
+				wantDef: true, defOK: true, wantIndef: false, indefOK: true,
+			},
+			"FalseAloneLeavesExclusiveUnset": {
+				opts:    []options.Option{setDef(false)},
+				wantDef: false, defOK: true, wantIndef: false, indefOK: false,
+			},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				o := options.New(tc.opts...)
+				if v, ok := options.Get(o, setDef); v != tc.wantDef || ok != tc.defOK {
+					t.Errorf("Definite = (%v, %v), want (%v, %v)", v, ok, tc.wantDef, tc.defOK)
+				}
+				if v, ok := options.Get(o, setIndef); v != tc.wantIndef || ok != tc.indefOK {
+					t.Errorf("Indefinite = (%v, %v), want (%v, %v)", v, ok, tc.wantIndef, tc.indefOK)
+				}
+			})
+		}
+	})
+}
+
+func TestMergeOptions(t *testing.T) {
+	t.Parallel()
+	setSorted := boolSetter(options.FlagBERSortedSetOf)
+	setCanon := boolSetter(options.FlagBERCanonicalTimes)
+
+	base := options.New(
+		setSorted(true),
+		setCanon(true),
+		options.WithTrueByte(0x01),
+		options.WithSegmentSize(500),
+	)
+	overlay := options.New(
+		setSorted(false),
+		options.WithTrueByte(0xFF),
+	)
+	merged := options.New(base, overlay)
+
+	// Unmentioned options in overlay keep base values; mentioned ones override.
+	if v, ok := options.Get(merged, setSorted); v || !ok {
+		t.Errorf("SortedSetOf = (%v, %v), want (false, true)", v, ok)
+	}
+	if v, ok := options.Get(merged, setCanon); !v || !ok {
+		t.Errorf("CanonicalTimes = (%v, %v), want (true, true)", v, ok)
+	}
+	if got := options.TrueByte(merged); got != 0xFF {
+		t.Errorf("TrueByte = %#x, want 0xff", got)
+	}
+	if got := options.SegmentSize(merged); got != 500 {
+		t.Errorf("SegmentSize = %d, want 500", got)
+	}
+}
+
+func TestBEROptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("TrueByte", func(t *testing.T) {
+		t.Parallel()
+		var zero options.Options
+		if v, ok := options.Get(zero, options.WithTrueByte); v != 0 || ok {
+			t.Errorf("zero TrueByte = (%#x, %v), want (0, false)", v, ok)
+		}
+		o := options.New(options.WithTrueByte(0x42))
+		if v, ok := options.Get(o, options.WithTrueByte); v != 0x42 || !ok || options.TrueByte(o) != 0x42 {
+			t.Errorf("TrueByte = (%#x, %v, %#x), want (0x42, true, 0x42)", v, ok, options.TrueByte(o))
+		}
+		o = options.New[options.Option](o, options.WithTrueByte(0))
+		if v, ok := options.Get(o, options.WithTrueByte); v != 0 || ok {
+			t.Errorf("cleared TrueByte = (%#x, %v), want (0, false)", v, ok)
+		}
+	})
+
+	t.Run("SegmentSizeAndPrimitiveStrings", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			opts    []options.Option
+			rawSize int
+			segVal  int
+			segOK   bool
+			primVal bool
+			primOK  bool
+		}{
+			"Unset": {},
+			"SegmentSize": {
+				opts:    []options.Option{options.WithSegmentSize(1000)},
+				rawSize: 1000, segVal: 1000, segOK: true, primVal: false, primOK: true,
+			},
+			"PrimitiveTrue": {
+				opts:    []options.Option{options.PrimitiveStrings(true)},
+				rawSize: options.SegmentSizePrimitive, segVal: 0, segOK: false, primVal: true, primOK: true,
+			},
+			"PrimitiveFalseClearsPrimitive": {
+				opts: []options.Option{options.PrimitiveStrings(true), options.PrimitiveStrings(false)},
+			},
+			"PrimitiveFalsePreservesSegmentSize": {
+				opts:    []options.Option{options.WithSegmentSize(1000), options.PrimitiveStrings(false)},
+				rawSize: 1000, segVal: 1000, segOK: true, primVal: false, primOK: true,
+			},
+			"SegmentSizeOverridesPrimitive": {
+				opts:    []options.Option{options.PrimitiveStrings(true), options.WithSegmentSize(500)},
+				rawSize: 500, segVal: 500, segOK: true, primVal: false, primOK: true,
+			},
+			"PrimitiveOverridesSegmentSize": {
+				opts:    []options.Option{options.WithSegmentSize(500), options.PrimitiveStrings(true)},
+				rawSize: options.SegmentSizePrimitive, segVal: 0, segOK: false, primVal: true, primOK: true,
+			},
+			"SegmentSizeZeroClearsPrimitive": {
+				opts: []options.Option{options.PrimitiveStrings(true), options.WithSegmentSize(0)},
+			},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				o := options.New(tc.opts...)
+				if got := options.SegmentSize(o); got != tc.rawSize {
+					t.Errorf("SegmentSize() = %d, want %d", got, tc.rawSize)
+				}
+				if v, ok := options.Get(o, options.WithSegmentSize); v != tc.segVal || ok != tc.segOK {
+					t.Errorf("Get(WithSegmentSize) = (%d, %v), want (%d, %v)", v, ok, tc.segVal, tc.segOK)
+				}
+				if v, ok := options.Get(o, options.PrimitiveStrings); v != tc.primVal || ok != tc.primOK {
+					t.Errorf("Get(PrimitiveStrings) = (%v, %v), want (%v, %v)", v, ok, tc.primVal, tc.primOK)
+				}
+			})
+		}
+	})
+}
+
+func TestTypeOptions(t *testing.T) {
+	t.Parallel()
+	schema1, schema2 := new(int), new(int)
+
+	// TypeOptions do not affect an Options set.
+	if o := options.New(options.WithSchema(schema1), options.Implicit(5), options.Explicit(6)); o != (options.Options{}) {
+		t.Errorf("New(TypeOptions...) = %+v, want zero", o)
+	}
+
+	// Non-TypeOptions are ignored, and later TypeOptions override earlier ones.
+	got := options.NewTypeOptions[options.Option](
+		options.WithTrueByte(0xFF),
+		options.WithSchema(schema1),
+		options.Explicit(3),
+		options.Implicit(4),
+		options.WithSchema(schema2),
+	)
+	want := options.TypeOptions{Tag: 4, Explicit: false, Schema: schema2}
+	if got != want {
+		t.Errorf("NewTypeOptions() = %+v, want %+v", got, want)
+	}
+
+	got = options.NewTypeOptions(options.Implicit(4), options.Explicit(7))
+	want = options.TypeOptions{Tag: 7, Explicit: true}
+	if got != want {
+		t.Errorf("NewTypeOptions(Implicit, Explicit) = %+v, want %+v", got, want)
+	}
+}
+
+func TestGet_UnknownOptionPanics(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if r := recover(); r == nil {
+			t.Error("Get(unknown) did not panic")
+		}
+	}()
+	options.Get(options.Options{}, func(uint16) options.Option { return options.Implicit(1) })
+}

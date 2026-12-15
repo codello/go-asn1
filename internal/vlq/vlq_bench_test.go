@@ -2,12 +2,16 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package vlq
+package vlq_test
 
-import "testing"
+import (
+	"testing"
 
-func BenchmarkLength(b *testing.B) {
+	"codello.dev/asn1/internal/vlq"
+)
+
+func BenchmarkSize(b *testing.B) {
 	for b.Loop() {
-		Size(uint8(200))
+		vlq.Size(uint8(200))
 	}
 }

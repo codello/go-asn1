@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package ber
+package ber_test
 
 import (
 	"math/big"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"codello.dev/asn1"
+	"codello.dev/asn1/ber"
 	"codello.dev/asn1/tlv"
 )
 
@@ -48,7 +49,7 @@ func BenchmarkMarshal(b *testing.B) {
 	v := newBenchStruct()
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Marshal(v); err != nil {
+		if _, err := ber.Marshal(v); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -61,8 +62,8 @@ type benchRecord struct {
 	OK   bool
 }
 
-func (r *benchRecord) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) {
-	var s Sequence
+func (r *benchRecord) MarshalBER(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
+	var s ber.Sequence
 	s.Append(r.ID)
 	s.Append(r.Name)
 	s.Append(r.OK, asn1.Implicit(asn1.ClassContextSpecific|0))
@@ -76,7 +77,7 @@ func BenchmarkMarshal_Sequence(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := Marshal(v); err != nil {
+		if _, err := ber.Marshal(v); err != nil {
 			b.Fatal(err)
 		}
 	}

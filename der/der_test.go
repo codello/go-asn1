@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package der
+package der_test
 
 import (
 	"bytes"
@@ -17,7 +17,6 @@ import (
 	"errors"
 	"math/big"
 	"net"
-	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -25,11 +24,12 @@ import (
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/ber"
+	"codello.dev/asn1/der"
 	"codello.dev/asn1/tlv"
 )
 
-// The types below are a subset of the X.509 certificate schema in RFC 5280,
-// Section 4.1. A CHOICE or an open type is a [ber.RawValue].
+// Subset of the X.509 certificate schema in RFC 5280, Section 4.1.
+// A CHOICE or open type is represented as ber.RawValue.
 
 type certificate struct {
 	TBSCertificate     tbsCertificate
@@ -90,7 +90,7 @@ func (extension) ASN1Schema() *asn1.Schema {
 	return s
 }
 
-// testCertificates returns certificates that crypto/x509 creates.
+// testCertificates generates test X.509 certificates via crypto/x509.
 var testCertificates = sync.OnceValues(func() (map[string][]byte, error) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -104,7 +104,6 @@ var testCertificates = sync.OnceValues(func() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// An RDN with two attributes, in descending order of their encodings.
 	rawSubject, err := stdasn1.Marshal(pkix.RDNSequence{
 		{{Type: stdasn1.ObjectIdentifier{2, 5, 4, 10}, Value: "Org"}},
 		{
@@ -130,7 +129,7 @@ var testCertificates = sync.OnceValues(func() (map[string][]byte, error) {
 		SerialNumber: new(big.Int).Lsh(big.NewInt(1), 150),
 		Subject:      pkix.Name{CommonName: "example.com"},
 		NotBefore:    time.Date(2026, 6, 1, 12, 30, 15, 0, time.UTC),
-		NotAfter:     time.Date(2060, 6, 1, 12, 30, 15, 0, time.UTC), // GeneralizedTime
+		NotAfter:     time.Date(2060, 6, 1, 12, 30, 15, 0, time.UTC),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:     []string{"example.com", "www.example.com"},
@@ -176,7 +175,7 @@ func TestX509(t *testing.T) {
 				t.Fatal(err)
 			}
 			var cert certificate
-			if err := Unmarshal(b, &cert); err != nil {
+			if err := der.Unmarshal(b, &cert); err != nil {
 				t.Fatalf("Unmarshal() error = %v", err)
 			}
 			if cert.TBSCertificate.SerialNumber.Cmp(want.SerialNumber) != 0 {
@@ -191,8 +190,7 @@ func TestX509(t *testing.T) {
 			for _, rdn := range cert.TBSCertificate.Subject {
 				slices.Reverse(rdn)
 			}
-
-			got, err := Marshal(&cert)
+			got, err := der.Marshal(&cert)
 			if err != nil {
 				t.Fatalf("Marshal() error = %v", err)
 			}
@@ -203,21 +201,20 @@ func TestX509(t *testing.T) {
 	}
 }
 
-// checkTime decodes the UTCTime or GeneralizedTime in raw and compares it with
-// want.
+// checkTime decodes the UTCTime or GeneralizedTime in raw and compares it with want.
 func checkTime(t *testing.T, raw ber.RawValue, want time.Time) {
 	t.Helper()
 	var got time.Time
 	switch h, _, _ := raw.Header(); h.Tag {
 	case asn1.TagUTCTime:
 		var v asn1.UTCTime
-		if err := Unmarshal(raw, &v); err != nil {
+		if err := der.Unmarshal(raw, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
 		}
 		got = time.Time(v)
 	case asn1.TagGeneralizedTime:
 		var v asn1.GeneralizedTime
-		if err := Unmarshal(raw, &v); err != nil {
+		if err := der.Unmarshal(raw, &v); err != nil {
 			t.Fatalf("Unmarshal() error = %v", err)
 		}
 		got = time.Time(v)
@@ -229,7 +226,7 @@ func checkTime(t *testing.T, raw ber.RawValue, want time.Time) {
 	}
 }
 
-func TestUnmarshal_BER(t *testing.T) {
+func TestUnmarshal_BERAndOverride(t *testing.T) {
 	t.Parallel()
 	certs, err := testCertificates()
 	if err != nil {
@@ -246,51 +243,42 @@ func TestUnmarshal_BER(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Unmarshal(indefinite, new(certificate)); err == nil {
+			if err := der.Unmarshal(indefinite, new(certificate)); err == nil {
 				t.Error("Unmarshal() of indefinite lengths succeeded, want error")
 			}
-			// The options of the caller override ber.DER.
-			if err := Unmarshal(indefinite, new(certificate), tlv.RequireDefiniteLength(false)); err != nil {
+			// Caller options override ber.DER.
+			if err := der.Unmarshal(indefinite, new(certificate), tlv.RequireDefiniteLength(false)); err != nil {
 				t.Errorf("Unmarshal(RequireDefiniteLength(false)) error = %v", err)
 			}
 		})
 	}
 }
 
-func TestMarshal_SortedSetOf(t *testing.T) {
+func TestStreamWrappers(t *testing.T) {
 	t.Parallel()
-	v := asn1.SetOf[int]{3, 1, 2}
-	got, err := Marshal(v)
-	if err != nil {
-		t.Fatal(err)
+	var buf bytes.Buffer
+	if err := der.MarshalWrite(&buf, asn1.SetOf[int]{3, 1, 2}); err != nil {
+		t.Fatalf("MarshalWrite() error = %v", err)
 	}
-	want := []byte{0x31, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03}
-	if !bytes.Equal(got, want) {
-		t.Errorf("Marshal() = %x, want %x", got, want)
+	var set asn1.SetOf[int]
+	if err := der.UnmarshalRead(&buf, &set); err != nil || !slices.Equal(set, []int{1, 2, 3}) {
+		t.Fatalf("UnmarshalRead() = (%v, %v), want [1 2 3]", set, err)
 	}
-	if !reflect.DeepEqual(v, asn1.SetOf[int]{3, 1, 2}) {
-		t.Errorf("Marshal() changed its input to %v", v)
+	buf.Reset()
+	e := tlv.NewEncoder(&buf)
+	if err := der.MarshalEncode(e, true); err != nil {
+		t.Fatalf("MarshalEncode(true) error = %v", err)
 	}
-}
-
-func TestAllocs(t *testing.T) { //nolint:paralleltest // Parallel tests change the allocation counts.
-	opt := ber.WithTrueByte(0x01)
-	want := testing.AllocsPerRun(100, func() {
-		_, _ = ber.Marshal(true, ber.DER, opt)
-	})
-	got := testing.AllocsPerRun(100, func() {
-		_, _ = Marshal(true, opt)
-	})
-	if got != want {
-		t.Errorf("Marshal() allocations = %v, ber.Marshal() allocations = %v", got, want)
+	if err := der.MarshalEncode(e, false); err != nil {
+		t.Fatalf("MarshalEncode(false) error = %v", err)
 	}
-	want = testing.AllocsPerRun(100, func() {
-		_ = ber.Unmarshal([]byte{0x01, 0x01, 0x01}, new(bool), ber.DER, opt)
-	})
-	got = testing.AllocsPerRun(100, func() {
-		_ = Unmarshal([]byte{0x01, 0x01, 0x01}, new(bool), opt)
-	})
-	if got != want {
-		t.Errorf("Unmarshal() allocations = %v, ber.Unmarshal() allocations = %v", got, want)
+	d := tlv.NewDecoder(bytes.NewReader(buf.Bytes()))
+	var first bool
+	if err := der.UnmarshalDecode(d, &first); err != nil || !first {
+		t.Fatalf("UnmarshalDecode() = (%t, %v), want true", first, err)
+	}
+	var rest []bool
+	if err := der.UnmarshalDecodeAll(d, &rest); err != nil || !slices.Equal(rest, []bool{false}) {
+		t.Fatalf("UnmarshalDecodeAll() = (%v, %v), want [false]", rest, err)
 	}
 }

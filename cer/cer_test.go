@@ -2,13 +2,16 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-package cer
+package cer_test
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"codello.dev/asn1/ber"
+	"codello.dev/asn1/cer"
+	"codello.dev/asn1/tlv"
 )
 
 func TestMarshal(t *testing.T) {
@@ -25,15 +28,14 @@ func TestMarshal(t *testing.T) {
 		v    any
 		want []byte
 	}{
-		"Sequence": {struct{ A, B bool }{true, false},
-			[]byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x00}},
+		"Sequence":    {struct{ A, B bool }{true, false}, []byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x00}},
 		"ShortString": {[]byte{1, 2}, []byte{0x04, 0x02, 1, 2}},
 		"LongString":  {long, longCER},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := Marshal(tt.v)
+			got, err := cer.Marshal(tt.v)
 			if err != nil {
 				t.Fatalf("Marshal() error = %v", err)
 			}
@@ -60,7 +62,7 @@ func TestUnmarshal(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := Unmarshal(tt.b, tt.v)
+			err := cer.Unmarshal(tt.b, tt.v)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Unmarshal() error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -68,26 +70,57 @@ func TestUnmarshal(t *testing.T) {
 	}
 }
 
-func TestRoundTrip(t *testing.T) {
+func TestRoundTripAndStream(t *testing.T) {
 	t.Parallel()
 	type value struct {
 		Data  []byte
 		Items []string
 	}
 	in := value{bytes.Repeat([]byte{0x42}, 3000), []string{"a", "b"}}
-	b, err := Marshal(in)
+	b, err := cer.Marshal(in)
 	if err != nil {
 		t.Fatalf("Marshal() error = %v", err)
 	}
 	var out value
-	if err := Unmarshal(b, &out); err != nil {
+	if err := cer.Unmarshal(b, &out); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if !bytes.Equal(out.Data, in.Data) || len(out.Items) != 2 {
+	if !bytes.Equal(out.Data, in.Data) || !slices.Equal(out.Items, in.Items) {
 		t.Errorf("Unmarshal() = %v, want %v", out, in)
 	}
 	// BER decoding accepts CER.
 	if err := ber.Unmarshal(b, new(value)); err != nil {
 		t.Errorf("ber.Unmarshal() error = %v", err)
+	}
+
+	// Streaming wrappers and caller option overrides.
+	var buf bytes.Buffer
+	if err := cer.MarshalWrite(&buf, struct{ A int }{5}); err != nil {
+		t.Fatalf("MarshalWrite() error = %v", err)
+	}
+	var s struct{ A int }
+	if err := cer.UnmarshalRead(&buf, &s); err != nil || s.A != 5 {
+		t.Fatalf("UnmarshalRead() = (%+v, %v), want {A:5}", s, err)
+	}
+	buf.Reset()
+	e := tlv.NewEncoder(&buf)
+	if err := cer.MarshalEncode(e, 1); err != nil {
+		t.Fatalf("MarshalEncode(1) error = %v", err)
+	}
+	if err := cer.MarshalEncode(e, 2); err != nil {
+		t.Fatalf("MarshalEncode(2) error = %v", err)
+	}
+	d := tlv.NewDecoder(bytes.NewReader(buf.Bytes()))
+	var first int
+	if err := cer.UnmarshalDecode(d, &first); err != nil || first != 1 {
+		t.Fatalf("UnmarshalDecode() = (%d, %v), want 1", first, err)
+	}
+	var rest []int
+	if err := cer.UnmarshalDecodeAll(d, &rest); err != nil || !slices.Equal(rest, []int{2}) {
+		t.Fatalf("UnmarshalDecodeAll() = (%v, %v), want [2]", rest, err)
+	}
+	// Caller option overrides CER preset.
+	if err := cer.Unmarshal([]byte{0x30, 0x03, 0x01, 0x01, 0xFF}, new(struct{ A bool }), tlv.RequireIndefiniteLength(false)); err != nil {
+		t.Errorf("Unmarshal(override) error = %v", err)
 	}
 }

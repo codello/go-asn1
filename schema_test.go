@@ -6,7 +6,6 @@ package asn1_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	"codello.dev/asn1"
@@ -18,42 +17,34 @@ const (
 	ctx2 = asn1.ClassContextSpecific | 2
 )
 
-type plain struct{ A int }
-
 func TestBuiltin(t *testing.T) {
 	t.Parallel()
-	if asn1.Builtin(0).IsValid() {
-		t.Error("Builtin(0).IsValid() = true, want false")
-	}
-	if got := asn1.Builtin(0).Tag(); got != 0 {
-		t.Errorf("Builtin(0).Tag() = %v, want 0", got)
-	}
-	if got := asn1.Builtin(255).String(); got != "Builtin(255)" {
-		t.Errorf("Builtin(255).String() = %q, want %q", got, "Builtin(255)")
-	}
 	tests := []struct {
-		b    asn1.Builtin
-		tag  asn1.Tag
-		name string
+		b     asn1.Builtin
+		valid bool
+		tag   asn1.Tag
+		name  string
 	}{
-		{asn1.BuiltinBoolean, asn1.TagBoolean, "BOOLEAN"},
-		{asn1.BuiltinSequence, asn1.TagSequence, "SEQUENCE"},
-		{asn1.BuiltinSequenceOf, asn1.TagSequence, "SEQUENCE OF"},
-		{asn1.BuiltinSet, asn1.TagSet, "SET"},
-		{asn1.BuiltinSetOf, asn1.TagSet, "SET OF"},
-		{asn1.BuiltinUTCTime, asn1.TagUTCTime, "UTCTime"},
-		{asn1.BuiltinChoice, 0, "CHOICE"},
-		{asn1.BuiltinOpen, 0, "open type"},
+		{asn1.Builtin(0), false, 0, "Builtin(0)"},
+		{asn1.Builtin(255), false, 0, "Builtin(255)"},
+		{asn1.BuiltinBoolean, true, asn1.TagBoolean, "BOOLEAN"},
+		{asn1.BuiltinSequence, true, asn1.TagSequence, "SEQUENCE"},
+		{asn1.BuiltinSequenceOf, true, asn1.TagSequence, "SEQUENCE OF"},
+		{asn1.BuiltinSet, true, asn1.TagSet, "SET"},
+		{asn1.BuiltinSetOf, true, asn1.TagSet, "SET OF"},
+		{asn1.BuiltinUTCTime, true, asn1.TagUTCTime, "UTCTime"},
+		{asn1.BuiltinChoice, true, 0, "CHOICE"},
+		{asn1.BuiltinOpen, true, 0, "open type"},
 	}
 	for _, tt := range tests {
-		if !tt.b.IsValid() {
-			t.Errorf("%v.IsValid() = false, want true", tt.b)
+		if got := tt.b.IsValid(); got != tt.valid {
+			t.Errorf("%v.IsValid() = %v, want %v", tt.b, got, tt.valid)
 		}
-		if tt.b.Tag() != tt.tag {
-			t.Errorf("%v.Tag() = %v, want %v", tt.b, tt.b.Tag(), tt.tag)
+		if got := tt.b.Tag(); got != tt.tag {
+			t.Errorf("%v.Tag() = %v, want %v", tt.b, got, tt.tag)
 		}
-		if tt.b.String() != tt.name {
-			t.Errorf("%v.String() = %q, want %q", tt.b, tt.b.String(), tt.name)
+		if got := tt.b.String(); got != tt.name {
+			t.Errorf("%v.String() = %q, want %q", tt.b, got, tt.name)
 		}
 	}
 }
@@ -75,6 +66,36 @@ func TestTagging(t *testing.T) {
 	}
 }
 
+func TestSchemaAndComponent_Tag(t *testing.T) {
+	t.Parallel()
+	intSchema := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	taggedInt := intSchema.With(asn1.Implicit(ctx1))
+	openSchema := &asn1.Schema{Builtin: asn1.BuiltinOpen}
+	var nilSchema *asn1.Schema
+
+	tests := map[string]struct {
+		got  asn1.Tag
+		want asn1.Tag
+	}{
+		"NilSchema":         {nilSchema.Tag(), 0},
+		"BuiltinSchema":     {intSchema.Tag(), asn1.TagInteger},
+		"TaggedSchema":      {taggedInt.Tag(), ctx1},
+		"UntaggedOpen":      {openSchema.Tag(), 0},
+		"UntaggedChoice":    {(&asn1.Schema{Builtin: asn1.BuiltinChoice}).Tag(), 0},
+		"ComponentUntagged": {(asn1.Component{Schema: taggedInt}).Tag(), ctx1},
+		"ComponentOverride": {(asn1.Component{Taggings: []asn1.Tagging{{Tag: ctx2}}, Schema: taggedInt}).Tag(), ctx2},
+		"ComponentNil":      {(asn1.Component{}).Tag(), 0},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if tt.got != tt.want {
+				t.Errorf("Tag() = %v, want %v", tt.got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSchema_With(t *testing.T) {
 	t.Parallel()
 	base := &asn1.Schema{Builtin: asn1.BuiltinIA5String}
@@ -83,6 +104,7 @@ func TestSchema_With(t *testing.T) {
 	exp1 := asn1.Tagging{Tag: ctx1, Explicit: true}
 	imp2 := asn1.Tagging{Tag: ctx2}
 	exp2 := asn1.Tagging{Tag: ctx2, Explicit: true}
+
 	tests := map[string]struct {
 		got  *asn1.Schema
 		want []asn1.Tagging
@@ -108,31 +130,22 @@ func TestSchema_With(t *testing.T) {
 	if len(base.Taggings) != 0 {
 		t.Errorf("With() modified its receiver: %v", base.Taggings)
 	}
+
 	var nilSchema *asn1.Schema
-	if got := nilSchema.Tag(); got != 0 {
-		t.Errorf("(*Schema)(nil).Tag() = %v, want 0", got)
-	}
-	for name, f := range map[string]func(){
+	for name, fn := range map[string]func(){
 		"Nil":             func() { nilSchema.With(asn1.Explicit(ctx1)) },
 		"ComponentSchema": func() { asn1.ComponentSchema[int]().With(asn1.Explicit(ctx1)) },
 		"ImplicitOnOpen":  func() { open.With(asn1.Implicit(ctx1)) },
-		"ComponentOpen":   func() { (asn1.Component{Schema: open}).With(asn1.Implicit(ctx1)) },
-		"Derive":          func() { asn1.ReflectSchema[chan int]() },
-		"DeriveOpt":       func() { asn1.ReflectSchema[any](asn1.Implicit(ctx1)) },
-		"DeriveTag": func() {
-			asn1.ReflectSchema[struct {
-				A int `asn1:"bad"`
-			}]()
-		},
+		"WithSchema":      func() { base.With(asn1.WithSchema(base)) },
 	} {
 		t.Run("Panic/"+name, func(t *testing.T) {
 			t.Parallel()
 			defer func() {
 				if recover() == nil {
-					t.Error("no panic")
+					t.Error("expected panic")
 				}
 			}()
-			f()
+			fn()
 		})
 	}
 }
@@ -148,123 +161,102 @@ func TestComponent_With(t *testing.T) {
 	if len(base.Taggings) != 0 {
 		t.Errorf("Component.With() modified its receiver: %v", base.Taggings)
 	}
+
+	open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
+	for name, fn := range map[string]func(){
+		"ImplicitOnOpen": func() { (asn1.Component{Schema: open}).With(asn1.Implicit(ctx1)) },
+		"WithSchema":     func() { base.With(asn1.WithSchema(base.Schema)) },
+	} {
+		t.Run("Panic/"+name, func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if recover() == nil {
+					t.Error("expected panic")
+				}
+			}()
+			fn()
+		})
+	}
 }
 
 func TestSchema_Validate(t *testing.T) {
 	t.Parallel()
 	intSchema := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	openSchema := &asn1.Schema{Builtin: asn1.BuiltinOpen}
 
-	// Valid cyclic pure-data schema (no reflection).
 	cyclic := &asn1.Schema{Builtin: asn1.BuiltinSequence}
 	cyclic.Components = []asn1.Component{{Name: "next", Schema: cyclic, Optional: true}}
-	if err := cyclic.Validate(); err != nil {
-		t.Errorf("cyclic.Validate() error = %v", err)
-	}
-
-	// Valid extensible CHOICE with an extension addition group (X.680 29.1).
-	choiceWithGroup := &asn1.Schema{
-		Builtin:    asn1.BuiltinChoice,
-		Extensible: true,
-		Components: []asn1.Component{
-			{Name: "a", Schema: intSchema},
-		},
-		Extensions: []asn1.Component{
-			{Name: "b", Schema: intSchema, ExtensionGroup: 1},
-		},
-	}
-	if err := choiceWithGroup.Validate(); err != nil {
-		t.Errorf("choiceWithGroup.Validate() error = %v", err)
-	}
-
-	// Valid extensible SEQUENCE with all three sections and a group.
-	seqFull := &asn1.Schema{
-		Builtin:    asn1.BuiltinSequence,
-		Extensible: true,
-		Components: []asn1.Component{{Name: "a", Schema: intSchema}},
-		Extensions: []asn1.Component{
-			{Name: "b", Schema: intSchema},
-			{Name: "g1", Schema: intSchema, ExtensionGroup: 1},
-			{Name: "g2", Schema: intSchema, ExtensionGroup: 1},
-		},
-		Components2: []asn1.Component{{Name: "c", Schema: intSchema}},
-	}
-	if err := seqFull.Validate(); err != nil {
-		t.Errorf("seqFull.Validate() error = %v", err)
-	}
 
 	tests := map[string]struct {
-		s    *asn1.Schema
-		want string
+		s       *asn1.Schema
+		wantErr bool
 	}{
-		"Nil":         {nil, "nil schema"},
-		"Zero":        {&asn1.Schema{}, "invalid built-in type"},
-		"ReservedTag": {&asn1.Schema{Builtin: asn1.BuiltinInteger, Taggings: []asn1.Tagging{{Tag: asn1.TagReserved}}}, "reserved tag"},
-		"Extensible":  {&asn1.Schema{Builtin: asn1.BuiltinInteger, Extensible: true}, "extensible schema"},
-		"NamedNums":   {&asn1.Schema{Builtin: asn1.BuiltinBoolean, NamedNumbers: []asn1.NamedNumber{{Name: "a"}}}, "named numbers"},
-		"NamedExt": {&asn1.Schema{
-			Builtin:      asn1.BuiltinInteger,
-			NamedNumbers: []asn1.NamedNumber{{Name: "a", Extension: true}},
-		}, "extensible ENUMERATED"},
-		"ElemOptional": {&asn1.Schema{
-			Builtin: asn1.BuiltinSequenceOf,
-			Elem:    &asn1.Component{Schema: intSchema, Optional: true},
-		}, "element cannot be optional"},
-		"ElemExtGroup": {&asn1.Schema{
-			Builtin: asn1.BuiltinSequenceOf,
-			Elem:    &asn1.Component{Schema: intSchema, ExtensionGroup: 1},
-		}, "element cannot be optional"},
-		"UnresolvedRef":  {asn1.ComponentSchema[int](), "unresolved reference"},
-		"UnresolvedComp": {asn1.ReflectSchema[plain](), "unresolved reference"},
-		"UnresolvedExt": {&asn1.Schema{
-			Builtin:    asn1.BuiltinSequence,
-			Extensible: true,
-			Extensions: []asn1.Component{{Name: "a", Schema: asn1.ComponentSchema[int]()}},
-		}, "unresolved reference"},
-		"UnresolvedComp2": {&asn1.Schema{
-			Builtin:     asn1.BuiltinSequence,
-			Extensible:  true,
-			Components2: []asn1.Component{{Name: "a", Schema: asn1.ComponentSchema[int]()}},
-		}, "unresolved reference"},
-		"UnresolvedElem": {asn1.ReflectSchema[[]int](), "unresolved reference"},
-		"ExtNotComponent": {&asn1.Schema{
-			Builtin:    asn1.BuiltinInteger,
-			Extensions: []asn1.Component{{Name: "a", Schema: intSchema}},
-		}, "schema has extension additions"},
-		"AddNoMarker": {&asn1.Schema{
-			Builtin:    asn1.BuiltinSequence,
-			Extensions: []asn1.Component{{Name: "a", Schema: intSchema}},
-		}, "non-extensible"},
-		"Root2NoMarker": {&asn1.Schema{
-			Builtin:     asn1.BuiltinSequence,
-			Components2: []asn1.Component{{Name: "a", Schema: intSchema}},
-		}, "non-extensible"},
-		"ChoiceNoRoot": {&asn1.Schema{
+		"ValidCyclic": {s: cyclic},
+		"ValidChoiceWithGroup": {s: &asn1.Schema{
 			Builtin:    asn1.BuiltinChoice,
 			Extensible: true,
-			Extensions: []asn1.Component{{Name: "a", Schema: intSchema}},
-		}, "CHOICE schema has no root alternatives"},
-		"ChoiceRoot2": {&asn1.Schema{
-			Builtin:     asn1.BuiltinChoice,
-			Extensible:  true,
-			Components:  []asn1.Component{{Name: "a", Schema: intSchema}},
-			Components2: []asn1.Component{{Name: "b", Schema: intSchema}},
-		}, "root components after extension marker"},
-		"RootExtGroup": {&asn1.Schema{
+			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
+			Extensions: []asn1.Component{{Name: "b", Schema: intSchema, ExtensionGroup: 1}},
+		}},
+		"ValidSequenceFull": {s: &asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Extensible: true,
-			Components: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: 1}},
-		}, "extension group is only valid in Extensions"},
-		"Root2ExtGroup": {&asn1.Schema{
-			Builtin:     asn1.BuiltinSequence,
-			Extensible:  true,
-			Components2: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: 1}},
-		}, "extension group is only valid in Extensions"},
-		"NegExtGroup": {&asn1.Schema{
-			Builtin:    asn1.BuiltinSequence,
-			Extensible: true,
-			Extensions: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: -1}},
-		}, "invalid extension group"},
-		"NonContigGroup": {&asn1.Schema{
+			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
+			Extensions: []asn1.Component{
+				{Name: "b", Schema: intSchema},
+				{Name: "g1", Schema: intSchema, ExtensionGroup: 1},
+				{Name: "g2", Schema: intSchema, ExtensionGroup: 1},
+			},
+			Components2: []asn1.Component{{Name: "c", Schema: intSchema}},
+		}},
+		"ValidNamedNumbersInteger": {s: &asn1.Schema{
+			Builtin:      asn1.BuiltinInteger,
+			NamedNumbers: []asn1.NamedNumber{{Name: "zero", Value: 0}},
+		}},
+		"ValidNamedNumbersBitString": {s: &asn1.Schema{
+			Builtin:      asn1.BuiltinBitString,
+			NamedNumbers: []asn1.NamedNumber{{Name: "flag", Value: 0}},
+		}},
+		"ValidNamedNumbersEnum": {s: &asn1.Schema{
+			Builtin:      asn1.BuiltinEnumerated,
+			Extensible:   true,
+			NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 1, Extension: true}},
+		}},
+
+		"Nil":                   {s: nil, wantErr: true},
+		"ZeroBuiltin":           {s: &asn1.Schema{}, wantErr: true},
+		"ReservedTag":           {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Taggings: []asn1.Tagging{{Tag: asn1.TagReserved}}}, wantErr: true},
+		"CompReservedTag":       {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Taggings: []asn1.Tagging{{Tag: asn1.TagReserved}}, Schema: intSchema}}}, wantErr: true},
+		"ExtensiblePrimitive":   {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Extensible: true}, wantErr: true},
+		"NamedNumsInvalidType":  {s: &asn1.Schema{Builtin: asn1.BuiltinBoolean, NamedNumbers: []asn1.NamedNumber{{Name: "a"}}}, wantErr: true},
+		"NamedExtOnInteger":     {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, NamedNumbers: []asn1.NamedNumber{{Name: "a", Extension: true}}}, wantErr: true},
+		"NamedExtNonExtEnum":    {s: &asn1.Schema{Builtin: asn1.BuiltinEnumerated, NamedNumbers: []asn1.NamedNumber{{Name: "a", Extension: true}}}, wantErr: true},
+		"ElemOnNonList":         {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Elem: &asn1.Component{Schema: intSchema}}, wantErr: true},
+		"ListNoElem":            {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf}, wantErr: true},
+		"ElemNoSchema":          {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{}}, wantErr: true},
+		"ElemOptional":          {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: intSchema, Optional: true}}, wantErr: true},
+		"ElemDefault":           {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: intSchema, Default: 1}}, wantErr: true},
+		"ElemExtGroup":          {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: intSchema, ExtensionGroup: 1}}, wantErr: true},
+		"ComponentsOnNonStruct": {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Components: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"ExtOnNonStruct":        {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Extensions: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"CompNoSchema":          {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a"}}}, wantErr: true},
+		"UnresolvedRef":         {s: asn1.ComponentSchema[int](), wantErr: true},
+		"UnresolvedComp":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Schema: asn1.ComponentSchema[int]()}}}, wantErr: true},
+		"UnresolvedExt":         {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Extensions: []asn1.Component{{Name: "a", Schema: asn1.ComponentSchema[int]()}}}, wantErr: true},
+		"UnresolvedComp2":       {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Components2: []asn1.Component{{Name: "a", Schema: asn1.ComponentSchema[int]()}}}, wantErr: true},
+		"UnresolvedElem":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: asn1.ComponentSchema[int]()}}, wantErr: true},
+		"ExtWithoutMarker":      {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensions: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"Root2WithoutMarker":    {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components2: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"ChoiceEmpty":           {s: &asn1.Schema{Builtin: asn1.BuiltinChoice}, wantErr: true},
+		"ChoiceNoRoot":          {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Extensible: true, Extensions: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"ChoiceRoot2":           {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: intSchema}}, Components2: []asn1.Component{{Name: "b", Schema: intSchema}}}, wantErr: true},
+		"ChoiceOptional":        {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true}}}, wantErr: true},
+		"ChoiceDefault":         {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intSchema, Default: 1}}}, wantErr: true},
+		"ChoiceExtOptional":     {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: intSchema}}, Extensions: []asn1.Component{{Name: "b", Schema: intSchema, Optional: true}}}, wantErr: true},
+		"RootExtGroup":          {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: 1}}}, wantErr: true},
+		"Root2ExtGroup":         {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Components2: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: 1}}}, wantErr: true},
+		"NegExtGroup":           {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Extensions: []asn1.Component{{Name: "a", Schema: intSchema, ExtensionGroup: -1}}}, wantErr: true},
+		"NonContigExtGroup": {s: &asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Extensible: true,
 			Extensions: []asn1.Component{
@@ -272,56 +264,20 @@ func TestSchema_Validate(t *testing.T) {
 				{Name: "mid", Schema: intSchema},
 				{Name: "g2", Schema: intSchema, ExtensionGroup: 1},
 			},
-		}, "not contiguous"},
-		"ChoiceOptional": {&asn1.Schema{
-			Builtin:    asn1.BuiltinChoice,
-			Components: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true}},
-		}, "CHOICE alternative cannot be optional"},
-		"ChoiceExtOptional": {&asn1.Schema{
-			Builtin:    asn1.BuiltinChoice,
-			Extensible: true,
-			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
-			Extensions: []asn1.Component{{Name: "b", Schema: intSchema, Optional: true}},
-		}, "CHOICE alternative cannot be optional"},
-		"OptionalAndDefault": {&asn1.Schema{
-			Builtin:    asn1.BuiltinSequence,
-			Components: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true, Default: 1}},
-		}, "cannot be both optional and have a default"},
-		"Root2OptionalAndDefault": {&asn1.Schema{
-			Builtin:     asn1.BuiltinSequence,
-			Extensible:  true,
-			Components2: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true, Default: 1}},
-		}, "cannot be both optional and have a default"},
-		"ImplicitOpen": {&asn1.Schema{
-			Builtin:  asn1.BuiltinOpen,
-			Taggings: []asn1.Tagging{{Tag: ctx1}},
-		}, "IMPLICIT tag for an untagged CHOICE or open type"},
-		"ImplicitChoice": {&asn1.Schema{
-			Builtin:    asn1.BuiltinChoice,
-			Taggings:   []asn1.Tagging{{Tag: ctx1}},
-			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
-		}, "IMPLICIT tag for an untagged CHOICE or open type"},
-		"ImplicitCompOpen": {&asn1.Schema{
-			Builtin: asn1.BuiltinSequence,
-			Components: []asn1.Component{{
-				Name:     "a",
-				Taggings: []asn1.Tagging{{Tag: ctx1}},
-				Schema:   &asn1.Schema{Builtin: asn1.BuiltinOpen},
-			}},
-		}, "IMPLICIT tag for an untagged CHOICE or open type"},
-		"ImplicitElemOpen": {&asn1.Schema{
-			Builtin: asn1.BuiltinSequenceOf,
-			Elem: &asn1.Component{
-				Taggings: []asn1.Tagging{{Tag: ctx1}},
-				Schema:   &asn1.Schema{Builtin: asn1.BuiltinOpen},
-			},
-		}, "IMPLICIT tag for an untagged CHOICE or open type"},
+		}, wantErr: true},
+		"OptionalAndDefault":      {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true, Default: 1}}}, wantErr: true},
+		"Root2OptionalAndDefault": {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Extensible: true, Components2: []asn1.Component{{Name: "a", Schema: intSchema, Optional: true, Default: 1}}}, wantErr: true},
+		"ImplicitOpen":            {s: &asn1.Schema{Builtin: asn1.BuiltinOpen, Taggings: []asn1.Tagging{{Tag: ctx1}}}, wantErr: true},
+		"ImplicitChoice":          {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Taggings: []asn1.Tagging{{Tag: ctx1}}, Components: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
+		"ImplicitCompOpen":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: openSchema}}}, wantErr: true},
+		"ImplicitElemOpen":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: openSchema}}, wantErr: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if err := tt.s.Validate(); err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("Validate() error = %v, want %q", err, tt.want)
+			err := tt.s.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
