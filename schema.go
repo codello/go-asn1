@@ -25,6 +25,12 @@ import (
 // Supported native types are listed in the documentation of each [Builtin]
 // constant. Any type convertible to one of the listed types is a native type,
 // as are pointers to them.
+//
+// Some more exotic ASN.1 types like EMBEDDED PDV have no built-in Go value
+// mapping. To use one of these types, model its underlying ASN.1 definition as
+// a custom [Schema] (for example, an implicitly tagged [BuiltinGraphicString]
+// or [BuiltinSequence] via [SchemaDefiner] or [WithSchema]), or implement
+// encoding-rule-specific marshaling and unmarshaling interfaces.
 type Builtin uint8
 
 // Predefined [Builtin] constants for ASN.1 built-in and useful types.
