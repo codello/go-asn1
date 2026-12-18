@@ -27,6 +27,7 @@ type Options struct {
 
 	// ber.go
 	berTrueByte    byte
+	berSetOrder    uint8
 	berSegmentSize int
 }
 
@@ -45,6 +46,9 @@ func (o Options) apply(dst Options) Options {
 	dst.values = dst.values&^o.present | o.values
 	if o.berTrueByte != 0 {
 		dst.berTrueByte = o.berTrueByte
+	}
+	if o.berSetOrder != 0 {
+		dst.berSetOrder = o.berSetOrder
 	}
 	if o.berSegmentSize != 0 {
 		dst.berSegmentSize = o.berSegmentSize

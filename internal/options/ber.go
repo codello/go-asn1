@@ -29,6 +29,33 @@ func (b trueByte) apply(o Options) Options {
 
 func (trueByte) get(o Options) (byte, bool) { return o.berTrueByte, o.berTrueByte != 0 }
 
+// SetOrder returns the SET component ordering rule in o. If o does not contain
+// the option, SetOrder returns 0.
+func SetOrder[T ~uint8](o Options) T {
+	if o.berSetOrder == 0 {
+		return 0
+	}
+	return T(o.berSetOrder - 1)
+}
+
+// WithSetOrder returns an Option that sets the ordering rule for SET
+// components. See [codello.dev/asn1/ber.WithSetOrder].
+func WithSetOrder[T ~uint8](order T) Option { return setOrder[T](order) }
+
+type setOrder[T ~uint8] uint8
+
+func (s setOrder[T]) apply(o Options) Options {
+	o.berSetOrder = uint8(s) + 1
+	return o
+}
+
+func (setOrder[T]) get(o Options) (T, bool) {
+	if o.berSetOrder == 0 {
+		return 0, false
+	}
+	return T(o.berSetOrder - 1), true
+}
+
 // SegmentSizePrimitive is the segment size that requires the primitive form.
 const SegmentSizePrimitive = -1
 

@@ -50,7 +50,7 @@
 //     Component.Schema, [Component.AllocField], and Component.SetDefault.
 //   - CHOICE: match an alternative in Components or Extensions and call
 //     SetChoice.
-//   - SEQUENCE OF and SET OF: Elem via Reset, Append, and Finish.
+//   - SEQUENCE OF and SET OF: Elem via Reset, Append, and Finalize.
 //   - Scalars: decode to Binding.Kind and assign via Set.
 package binding
 
@@ -123,13 +123,13 @@ type Binding[C any] struct {
 	SetChoice func(v reflect.Value, comp *Component[C], set func(target reflect.Value) error) error
 
 	// SEQUENCE OF, SET OF.
-	Elem   Use[C]
-	Len    func(v reflect.Value) int                               // -1 if not known (iter.Seq)
-	Index  func(v reflect.Value, i int) reflect.Value              // encoding fixed-length lists (nil for iter.Seq)
-	Elems  func(v reflect.Value) iter.Seq[reflect.Value]           // encoding lists of unknown length (nil for slices and arrays)
-	Reset  func(v reflect.Value)                                   // decoding: prepare slice before appending (nil for arrays and iter.Seq)
-	Append func(v reflect.Value, index int) (reflect.Value, error) // decoding: return addressable element slot (nil if not decodable)
-	Finish func(v reflect.Value, count int) error                  // decoding: verify final count (nil for slices)
+	Elem     Use[C]
+	Len      func(v reflect.Value) int                               // -1 if not known (iter.Seq)
+	Index    func(v reflect.Value, i int) reflect.Value              // encoding fixed-length lists (nil for iter.Seq)
+	Elems    func(v reflect.Value) iter.Seq[reflect.Value]           // encoding lists of unknown length (nil for slices and arrays)
+	Reset    func(v reflect.Value)                                   // decoding: prepare slice before appending (nil for arrays and iter.Seq)
+	Append   func(v reflect.Value, index int) (reflect.Value, error) // decoding: return addressable element slot (nil if not decodable)
+	Finalize func(v reflect.Value, count int) error                  // decoding: verify final count (nil for slices)
 }
 
 // IsDeferred reports whether b is a deferred binding (an interface type other
@@ -154,8 +154,9 @@ type Use[C any] struct {
 	ValueTag     asn1.Tag   // innermost value tag, or 0 for CHOICE and open types
 }
 
-// Tag returns the outermost tag of u, or 0 for an untagged CHOICE or open type.
-func (u Use[C]) Tag() asn1.Tag {
+// OuterTag returns the outermost tag of u, or 0 for an untagged CHOICE or open
+// type.
+func (u Use[C]) OuterTag() asn1.Tag {
 	if len(u.ExplicitTags) > 0 {
 		return u.ExplicitTags[0]
 	}
@@ -163,27 +164,62 @@ func (u Use[C]) Tag() asn1.Tag {
 }
 
 // MatchesTag reports whether tag is accepted by u. A tag is accepted if it
-// matches [Use.Tag] or it matches the tag of any of the choice alternatives of
-// u.
+// matches [Use.OuterTag] or it matches the tag of any of the choice
+// alternatives of u.
 func (u Use[C]) MatchesTag(tag asn1.Tag) bool {
-	if want := u.Tag(); want != 0 {
+	if want := u.OuterTag(); want != 0 {
 		return tag == want
 	}
-	return matchesSchemaTag(u.Binding.Schema, tag, 0, nil)
+	for t := range u.acceptedTags() {
+		if t == 0 || t == tag {
+			return true
+		}
+	}
+	return false
 }
 
-func matchesSchemaTag(s *asn1.Schema, tag asn1.Tag, depth int, seen map[*asn1.Schema]bool) bool {
+// MinAcceptedTag returns the smallest canonical tag (Rec. ITU-T X.680, section
+// 8.6) accepted by u, or 0 for an untagged open type.
+func (u Use[C]) MinAcceptedTag() asn1.Tag {
+	if tag := u.OuterTag(); tag != 0 {
+		return tag
+	}
+	var best asn1.Tag
+	for t := range u.acceptedTags() {
+		if t == 0 {
+			return 0
+		}
+		if best == 0 || t < best {
+			best = t
+		}
+	}
+	return best
+}
+
+// acceptedTags iterates the possible outermost tags accepted by u, yielding 0
+// for an untagged open type.
+func (u Use[C]) acceptedTags() iter.Seq[asn1.Tag] {
+	return func(yield func(asn1.Tag) bool) {
+		if tag := u.OuterTag(); tag != 0 {
+			yield(tag)
+			return
+		}
+		walkAcceptedTags(u.Binding.Schema, 0, nil, yield)
+	}
+}
+
+func walkAcceptedTags(s *asn1.Schema, depth int, seen map[*asn1.Schema]bool, yield func(asn1.Tag) bool) bool {
 	if s == nil {
-		return false
-	}
-	if want := s.Tag(); want != 0 {
-		return tag == want
-	}
-	if s.Builtin == asn1.BuiltinOpen {
 		return true
 	}
+	if tag := s.Tag(); tag != 0 {
+		return yield(tag)
+	}
+	if s.Builtin == asn1.BuiltinOpen {
+		return yield(0)
+	}
 	if s.Builtin != asn1.BuiltinChoice || seen[s] {
-		return false
+		return true
 	}
 	if depth >= startDetectingCyclesAfter {
 		if seen == nil {
@@ -195,18 +231,18 @@ func matchesSchemaTag(s *asn1.Schema, tag asn1.Tag, depth int, seen map[*asn1.Sc
 	for _, list := range [2][]asn1.Component{s.Components, s.Extensions} {
 		for i := range list {
 			c := &list[i]
-			if want := c.Tag(); want != 0 {
-				if tag == want {
-					return true
+			if tag := c.Tag(); tag != 0 {
+				if !yield(tag) {
+					return false
 				}
 				continue
 			}
-			if matchesSchemaTag(c.Schema, tag, depth+1, seen) {
-				return true
+			if !walkAcceptedTags(c.Schema, depth+1, seen, yield) {
+				return false
 			}
 		}
 	}
-	return false
+	return true
 }
 
 // Component binds one component of a SEQUENCE, SET, or CHOICE schema to a Go
@@ -408,7 +444,7 @@ func (c *Cache[C]) BindDecodeAll(v reflect.Value, opts options.TypeOptions) (Bin
 		b.Append = sliceAppend
 	} else {
 		b.Append = arrayAppend
-		b.Finish = arrayFinish
+		b.Finalize = arrayFinalize
 	}
 	return b, target, nil
 }
@@ -1121,11 +1157,11 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (Binding[C], [
 	case reflect.Array:
 		elemNode := c.nodeFor(t.Elem(), s.Elem.Schema)
 		b := Binding[C]{
-			Elem:   newUse(&elemNode.binding, s.Elem),
-			Len:    reflect.Value.Len,
-			Index:  reflect.Value.Index,
-			Append: arrayAppend,
-			Finish: arrayFinish,
+			Elem:     newUse(&elemNode.binding, s.Elem),
+			Len:      reflect.Value.Len,
+			Index:    reflect.Value.Index,
+			Append:   arrayAppend,
+			Finalize: arrayFinalize,
 		}
 		return b, []*bindingNode[C]{elemNode}, nil
 
@@ -1185,8 +1221,8 @@ func arrayAppend(v reflect.Value, index int) (reflect.Value, error) {
 	return elem, nil
 }
 
-// arrayFinish checks that all elements of array v were decoded.
-func arrayFinish(v reflect.Value, count int) error {
+// arrayFinalize checks that all elements of array v were decoded.
+func arrayFinalize(v reflect.Value, count int) error {
 	if count < v.Len() {
 		return fmt.Errorf("not enough elements for %s: got %d, want %d", v.Type(), count, v.Len())
 	}

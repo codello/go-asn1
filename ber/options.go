@@ -17,6 +17,7 @@ var (
 		tlv.RequireMinimalLength(true),
 		tlv.RequireDefiniteLength(true),
 		WithTrueByte(0xFF),
+		WithSetOrder(SetOrderDER),
 		RequireSortedSetOf(true),
 		RequireCanonicalTimes(true),
 		RequireZeroUnusedBits(true),
@@ -27,6 +28,7 @@ var (
 		tlv.RequireMinimalLength(true),
 		tlv.RequireIndefiniteLength(true),
 		WithTrueByte(0xFF),
+		WithSetOrder(SetOrderCER),
 		RequireSortedSetOf(true),
 		RequireCanonicalTimes(true),
 		RequireZeroUnusedBits(true),
@@ -50,6 +52,37 @@ var CER asn1.Option = &cerOptions
 // 0x00 and b are rejected. If b is 0, all non-zero values are valid TRUE
 // values.
 func WithTrueByte(b byte) asn1.Option { return options.WithTrueByte(b) }
+
+// SetOrder specifies the component order required for ASN.1 SET values.
+type SetOrder uint8
+
+// Predefined [SetOrder] values.
+const (
+	// SetOrderAny places no order requirement on SET components (BER, Rec.
+	// ITU-T X.690, section 8.11).
+	SetOrderAny SetOrder = iota
+
+	// SetOrderDER orders SET components by their encoded outermost tag in
+	// canonical tag order (DER, Rec. ITU-T X.690, section 10.3).
+	SetOrderDER
+
+	// SetOrderCER orders SET components in canonical tag order, using the
+	// smallest tag among its alternatives for each untagged CHOICE component
+	// (CER, Rec. ITU-T X.690, section 9.3).
+	SetOrderCER
+)
+
+// WithSetOrder returns an option that sets the ordering rule for SET
+// components. WithSetOrder panics if order is not a valid [SetOrder].
+//
+// During encoding, present components are written in the requested order.
+// During decoding, out-of-order components are rejected.
+func WithSetOrder(order SetOrder) asn1.Option {
+	if order > SetOrderCER {
+		panic("ber: invalid set order")
+	}
+	return options.WithSetOrder(order)
+}
 
 // RequireSortedSetOf returns an option that requires the elements of a SET OF
 // value in ascending order of their encodings. Rec. ITU-T X.690, section 11.6

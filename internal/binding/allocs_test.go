@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"testing"
 
+	"codello.dev/asn1"
 	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
 )
@@ -86,6 +87,28 @@ func TestAllocs(t *testing.T) {
 			_ = binding.Float64Value(1.5).Float64()
 			_ = binding.StringValue(s).Str()
 			_ = binding.BytesValue(bs).Bytes()
+		})
+	})
+
+	t.Run("ChoiceTags", func(t *testing.T) {
+		type inner struct {
+			asn1.Choice
+			A *int `asn1:"tag:0"`
+			B *int `asn1:"tag:1"`
+		}
+		type outer struct {
+			asn1.Choice
+			Inner *inner
+			C     *int `asn1:"tag:2"`
+		}
+		bnd, err := c.BindType(reflect.TypeFor[outer](), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := bnd.DefaultUse()
+		assertZeroAllocs(t, func() {
+			_ = u.MatchesTag(asn1.ClassContextSpecific | 2)
+			_ = u.MinAcceptedTag()
 		})
 	})
 }

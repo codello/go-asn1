@@ -28,6 +28,24 @@ import (
 // marker.
 type Extensible struct{}
 
+// Set marks a Go struct as an ASN.1 SET for [ReflectSchema]. For details see
+// Rec. ITU-T X.680, section 27.
+//
+//	// Person ::= SET {
+//	//     name UTF8String,
+//	//     age  INTEGER OPTIONAL
+//	// }
+//	type Person struct {
+//		asn1.Set
+//		Name string
+//		Age  *int `asn1:"optional"`
+//	}
+//
+// A struct with a Set field follows the same rules as a SEQUENCE, except that
+// every component must have a distinct tag. An embedded, inline, or group
+// struct must not have a Set field. Set is mutually exclusive with [Choice].
+type Set struct{}
+
 // Choice marks a Go struct as an ASN.1 CHOICE for [ReflectSchema] (and as the
 // alternatives type for [ChoiceOf]). For details see Rec. ITU-T X.680, section
 // 29.
@@ -45,7 +63,7 @@ type Extensible struct{}
 // Each exported field must have a nilable type (pointer, slice, interface, or
 // [iter.Seq]). iter.Seq is supported only for encoding. Embedded and inline
 // structs, optional fields, extension groups, and a second [Extensible] marker
-// are not permitted.
+// are not permitted. Choice is mutually exclusive with [Set].
 type Choice struct{}
 
 // ChoiceOf marks a Go interface as a choice interface whose alternatives are
@@ -204,13 +222,14 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //     (SEQUENCE OF).
 //   - Choice structs (see [Choice]) map to [BuiltinChoice] (CHOICE).
 //   - Choice interfaces (see [ChoiceOf]) map to [BuiltinChoice] (CHOICE).
+//   - Structs with a [Set] field map to [BuiltinSet] (SET).
 //   - Other struct types map to [BuiltinSequence] (SEQUENCE).
 //   - Other interface types map to [BuiltinOpen] (open type).
 //
-// Exported struct fields define the components of a SEQUENCE or alternatives of
-// the CHOICE in order of definition, following the struct layout rules
-// described in the package documentation. Fields of type [Extensible] place an
-// ASN.1 extension marker at that position.
+// Exported struct fields define the components of a SEQUENCE or SET, or the
+// alternatives of a CHOICE, in order of definition, following the struct layout
+// rules described in the package documentation. Fields of type [Extensible]
+// place an ASN.1 extension marker at that position.
 //
 // Struct fields may carry an `asn1` struct tag with comma-separated options:
 //
@@ -248,6 +267,7 @@ func ComponentSchema[T any]() *Schema {
 
 func init() {
 	fields.ExtensibleType = reflect.TypeFor[Extensible]()
+	fields.SetType = reflect.TypeFor[Set]()
 	fields.ChoiceType = reflect.TypeFor[Choice]()
 	fields.ChoiceSpecType = reflect.TypeFor[choiceSpec]()
 }
@@ -324,8 +344,11 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 			return nil, err
 		}
 		builtin := BuiltinSequence
-		if layout.Choice {
+		switch {
+		case layout.Choice:
 			builtin = BuiltinChoice
+		case layout.Set:
+			builtin = BuiltinSet
 		}
 		return &Schema{
 			Builtin:     builtin,

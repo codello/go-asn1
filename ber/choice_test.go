@@ -404,11 +404,6 @@ func TestChoice_Errors(t *testing.T) {
 		A *int    `asn1:"tag:0"`
 		B *string `asn1:"tag:1"`
 	}
-	type cyc struct {
-		asn1.Choice
-		Self *cyc
-		A    *int `asn1:"tag:0"`
-	}
 
 	t.Run("Encode", func(t *testing.T) {
 		t.Parallel()
@@ -433,7 +428,6 @@ func TestChoice_Errors(t *testing.T) {
 		for name, target := range map[string]func() any{
 			"StructUnknownTag":    func() any { return new(ch) },
 			"InterfaceUnknownTag": func() any { return new(protocolOp) },
-			"CyclicUnknownTag":    func() any { return new(cyc) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()

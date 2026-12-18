@@ -85,6 +85,7 @@ func TestOf(t *testing.T) {
 		value      any
 		wantNames  []string
 		wantGroups []int
+		set        bool
 		choice     bool
 		extensible bool
 		extStart   int
@@ -249,6 +250,21 @@ func TestOf(t *testing.T) {
 			choice:    true,
 			extStart:  1, extEnd: 1,
 		},
+		"Set": {
+			value: struct {
+				asn1.Set
+				A int
+				B *string `asn1:"optional"`
+				_ asn1.Extensible
+				G *Embedded `asn1:"group"`
+				_ asn1.Extensible
+				C bool
+			}{},
+			wantNames:  []string{"A", "B", "A", "B", "C"},
+			wantGroups: []int{0, 0, 1, 1, 0},
+			set:        true,
+			extensible: true, extStart: 2, extEnd: 4,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -272,6 +288,9 @@ func TestOf(t *testing.T) {
 			}
 			if !slices.Equal(gotGroups, wantGroups) {
 				t.Errorf("field groups = %v, want %v", gotGroups, wantGroups)
+			}
+			if layout.Set != tt.set {
+				t.Errorf("Set = %t, want %t", layout.Set, tt.set)
 			}
 			if layout.Choice != tt.choice {
 				t.Errorf("Choice = %t, want %t", layout.Choice, tt.choice)
@@ -308,6 +327,10 @@ func TestOf_Errors(t *testing.T) {
 	type choiceStruct struct {
 		asn1.Choice
 		A *int
+	}
+	type setStruct struct {
+		asn1.Set
+		A int
 	}
 	type unexported struct{ A int }
 
@@ -464,6 +487,37 @@ func TestOf_Errors(t *testing.T) {
 			B *int
 			_ asn1.Extensible
 			C *int
+		}{},
+		"Set/Pointer": struct {
+			*asn1.Set
+			A int
+		}{},
+		"Set/Duplicate": struct {
+			asn1.Set
+			_ asn1.Set
+			A int
+		}{},
+		"Set/WithTag": struct {
+			_ asn1.Set `asn1:"tag:0"`
+			A int
+		}{},
+		"Set/EmbeddedInSeq": struct{ setStruct }{},
+		"Set/InlineInSeq": struct {
+			S setStruct `asn1:"inline"`
+		}{},
+		"Set/GroupInSeq": struct {
+			asn1.Extensible
+			S *setStruct `asn1:"group"`
+		}{},
+		"Set/WithChoice": struct {
+			asn1.Set
+			asn1.Choice
+			A *int
+		}{},
+		"Set/ChoiceThenSet": struct {
+			asn1.Choice
+			asn1.Set
+			A *int
 		}{},
 	}
 	for name, v := range tests {

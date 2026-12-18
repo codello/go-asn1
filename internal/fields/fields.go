@@ -123,9 +123,11 @@ func (p *Parameters[T]) Validate() error {
 	return nil
 }
 
-// ExtensibleType, ChoiceType, and ChoiceSpecType are set by the asn1 package.
+// ExtensibleType, SetType, ChoiceType, and ChoiceSpecType are set by the asn1
+// package.
 var (
 	ExtensibleType reflect.Type
+	SetType        reflect.Type
 	ChoiceType     reflect.Type
 	ChoiceSpecType reflect.Type
 )
@@ -174,6 +176,7 @@ func FindChoiceStruct(t reflect.Type) (reflect.Type, error) {
 
 // StructLayout is the resolved ASN.1 layout of a Go struct type.
 type StructLayout[T ~uint16] struct {
+	Set        bool
 	Choice     bool
 	Extensible bool
 	Fields     []Field[T]
@@ -225,6 +228,7 @@ type layoutBuilder[T ~uint16] struct {
 	layout        StructLayout[T]
 	outer         []reflect.Type // enclosing struct types for cycle and depth checks
 	extMarkers    int
+	setMarkers    int
 	choiceMarkers int
 	nextGroup     int
 }
@@ -264,7 +268,7 @@ func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, group
 		if err != nil {
 			return fmt.Errorf("struct field %s has invalid asn1 tag: %w", field.Name, err)
 		}
-		if field.Type == ChoiceType || field.Type == ExtensibleType {
+		if field.Type == ChoiceType || field.Type == SetType || field.Type == ExtensibleType {
 			if err = b.handleMarker(field, params); err != nil {
 				return err
 			}
@@ -274,7 +278,7 @@ func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, group
 		if ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
-		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType && ft != ChoiceType
+		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType && ft != ChoiceType && ft != SetType
 		if params.Ignore || !field.IsExported() && !embedded {
 			continue
 		}
@@ -317,11 +321,12 @@ func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, group
 	return nil
 }
 
-// handleMarker validates and records an asn1.Choice or asn1.Extensible marker
-// field.
+// handleMarker validates and records an asn1.Choice, asn1.Set, or
+// asn1.Extensible marker field.
 func (b *layoutBuilder[T]) handleMarker(field reflect.StructField, params Parameters[T]) error {
 	t := b.outer[len(b.outer)-1]
-	if field.Type == ChoiceType {
+	switch field.Type {
+	case ChoiceType:
 		b.choiceMarkers++
 		switch {
 		case len(b.outer) > 1:
@@ -331,6 +336,20 @@ func (b *layoutBuilder[T]) handleMarker(field reflect.StructField, params Parame
 		case params != (Parameters[T]{}):
 			return fmt.Errorf("struct field %s of type asn1.Choice cannot have options", field.Name)
 		}
+		return nil
+	case SetType:
+		b.setMarkers++
+		switch {
+		case len(b.outer) > 1:
+			return fmt.Errorf("embedded, inline, or group struct %s cannot be a SET", t)
+		case b.layout.Choice:
+			return fmt.Errorf("struct %s cannot have both asn1.Choice and asn1.Set", t)
+		case b.setMarkers > 1:
+			return fmt.Errorf("struct field %s is a second asn1.Set marker", field.Name)
+		case params != (Parameters[T]{}):
+			return fmt.Errorf("struct field %s of type asn1.Set cannot have options", field.Name)
+		}
+		b.layout.Set = true
 		return nil
 	}
 	b.extMarkers++
@@ -364,6 +383,8 @@ func (b *layoutBuilder[T]) validateField(field reflect.StructField, ft reflect.T
 	switch {
 	case ft == ExtensibleType:
 		return fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
+	case ft == SetType:
+		return fmt.Errorf("struct field %s has type %s, use asn1.Set", field.Name, field.Type)
 	case ft == ChoiceType:
 		return fmt.Errorf("struct field %s has type %s, use asn1.Choice", field.Name, field.Type)
 	case b.layout.Choice && (embedded || params.Inline):

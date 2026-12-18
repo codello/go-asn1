@@ -13,6 +13,7 @@ import (
 
 const (
 	app0 = asn1.ClassApplication | 0
+	ctx0 = asn1.ClassContextSpecific | 0
 	ctx1 = asn1.ClassContextSpecific | 1
 	ctx2 = asn1.ClassContextSpecific | 2
 )
@@ -187,6 +188,27 @@ func TestSchema_Validate(t *testing.T) {
 	cyclic := &asn1.Schema{Builtin: asn1.BuiltinSequence}
 	cyclic.Components = []asn1.Component{{Name: "next", Schema: cyclic, Optional: true}}
 
+	cyclicChoice := &asn1.Schema{Builtin: asn1.BuiltinChoice}
+	cyclicChoice.Components = []asn1.Component{
+		{Name: "a", Taggings: []asn1.Tagging{{Tag: ctx0}}, Schema: intSchema},
+		{Name: "self", Schema: cyclicChoice},
+	}
+
+	pureCyclicChoice := &asn1.Schema{Builtin: asn1.BuiltinChoice}
+	pureCyclicChoice.Components = []asn1.Component{{Name: "self", Schema: pureCyclicChoice}}
+
+	nestedChoice := &asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{Name: "x", Taggings: []asn1.Tagging{{Tag: ctx0}}, Schema: intSchema},
+			{Name: "y", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: intSchema},
+		},
+	}
+	openChoice := &asn1.Schema{
+		Builtin:    asn1.BuiltinChoice,
+		Components: []asn1.Component{{Name: "open", Schema: openSchema}},
+	}
+
 	tests := map[string]struct {
 		s       *asn1.Schema
 		wantErr bool
@@ -196,7 +218,26 @@ func TestSchema_Validate(t *testing.T) {
 			Builtin:    asn1.BuiltinChoice,
 			Extensible: true,
 			Components: []asn1.Component{{Name: "a", Schema: intSchema}},
-			Extensions: []asn1.Component{{Name: "b", Schema: intSchema, ExtensionGroup: 1}},
+			Extensions: []asn1.Component{{Name: "b", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: intSchema, ExtensionGroup: 1}},
+		}},
+		"ValidSetNestedChoice": {s: &asn1.Schema{
+			Builtin: asn1.BuiltinSet,
+			Components: []asn1.Component{
+				{Name: "c", Schema: nestedChoice},
+				{Name: "z", Taggings: []asn1.Tagging{{Tag: ctx2}}, Schema: intSchema},
+			},
+		}},
+		"ValidChoiceSingleOpen": {s: openChoice},
+		"ValidSetSingleOpen": {s: &asn1.Schema{
+			Builtin:    asn1.BuiltinSet,
+			Components: []asn1.Component{{Name: "open", Schema: openSchema}},
+		}},
+		"ValidSetTaggedOpens": {s: &asn1.Schema{
+			Builtin: asn1.BuiltinSet,
+			Components: []asn1.Component{
+				{Name: "a", Taggings: []asn1.Tagging{{Tag: ctx0, Explicit: true}}, Schema: openSchema},
+				{Name: "b", Taggings: []asn1.Tagging{{Tag: ctx1, Explicit: true}}, Schema: openSchema},
+			},
 		}},
 		"ValidSequenceFull": {s: &asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
@@ -271,6 +312,20 @@ func TestSchema_Validate(t *testing.T) {
 		"ImplicitChoice":          {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Taggings: []asn1.Tagging{{Tag: ctx1}}, Components: []asn1.Component{{Name: "a", Schema: intSchema}}}, wantErr: true},
 		"ImplicitCompOpen":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: openSchema}}}, wantErr: true},
 		"ImplicitElemOpen":        {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: openSchema}}, wantErr: true},
+		"ChoiceDupTag":            {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intSchema}, {Name: "b", Schema: intSchema}}}, wantErr: true},
+		"ChoiceExtDupTag":         {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: intSchema}}, Extensions: []asn1.Component{{Name: "b", Schema: intSchema}}}, wantErr: true},
+		"ChoiceNestedDupTag":      {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "c", Schema: nestedChoice}, {Name: "d", Taggings: []asn1.Tagging{{Tag: ctx1}}, Schema: intSchema}}}, wantErr: true},
+		"ChoiceCyclicDupTag":      {s: cyclicChoice, wantErr: true},
+		"ChoicePureCycle":         {s: pureCyclicChoice, wantErr: true},
+		"SetSharedChoiceDupTag":   {s: &asn1.Schema{Builtin: asn1.BuiltinSet, Components: []asn1.Component{{Name: "a", Schema: nestedChoice}, {Name: "b", Schema: nestedChoice}}}, wantErr: true},
+		"ChoiceOpenWithOther":     {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: openSchema}, {Name: "b", Taggings: []asn1.Tagging{{Tag: ctx0}}, Schema: intSchema}}}, wantErr: true},
+		"ChoiceExtensibleOpen":    {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: openSchema}}}, wantErr: true},
+		"ChoiceNestedOpen":        {s: &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: openChoice}, {Name: "b", Taggings: []asn1.Tagging{{Tag: ctx0}}, Schema: intSchema}}}, wantErr: true},
+		"SetDupTag":               {s: &asn1.Schema{Builtin: asn1.BuiltinSet, Components: []asn1.Component{{Name: "a", Schema: intSchema}, {Name: "b", Schema: intSchema}}}, wantErr: true},
+		"SetRoot2DupTag":          {s: &asn1.Schema{Builtin: asn1.BuiltinSet, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: intSchema}}, Components2: []asn1.Component{{Name: "b", Schema: intSchema}}}, wantErr: true},
+		"SetExtensibleOpen":       {s: &asn1.Schema{Builtin: asn1.BuiltinSet, Extensible: true, Components: []asn1.Component{{Name: "a", Schema: openSchema}}}, wantErr: true},
+		"NamedNumsDupEnum":        {s: &asn1.Schema{Builtin: asn1.BuiltinEnumerated, Extensible: true, NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 0, Extension: true}}}, wantErr: true},
+		"NamedNumsNegBit":         {s: &asn1.Schema{Builtin: asn1.BuiltinBitString, NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: -1}}}, wantErr: true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

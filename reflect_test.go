@@ -353,7 +353,8 @@ func (nestedChoice) ASN1Schema() *asn1.Schema {
 				},
 			},
 			{
-				Name: "pair",
+				Name:     "pair",
+				Taggings: []asn1.Tagging{{Tag: ctx1}},
 				Schema: &asn1.Schema{
 					Builtin:    asn1.BuiltinSequence,
 					Extensible: true,
@@ -670,5 +671,29 @@ func TestSchemaFor_Choice(t *testing.T) {
 				t.Error("SchemaFor() error = nil, want error")
 			}
 		})
+	}
+}
+
+func TestSchemaFor_Set(t *testing.T) {
+	t.Parallel()
+	type extGroup struct {
+		X int `asn1:"tag:10"`
+	}
+	type person struct {
+		asn1.Set
+		Name   string
+		Age    *int `asn1:"optional"`
+		_      asn1.Extensible
+		Ext    *extGroup `asn1:"group"`
+		_      asn1.Extensible
+		Active bool
+	}
+
+	ps := schemaFor[person](t)
+	if ps.Builtin != asn1.BuiltinSet || ps.Tag() != asn1.TagSet || !ps.Extensible {
+		t.Fatalf("person = %+v, want extensible SET", ps)
+	}
+	if len(ps.Components) != 2 || len(ps.Extensions) != 1 || len(ps.Components2) != 1 {
+		t.Fatalf("person counts = (%d, %d, %d), want (2, 1, 1)", len(ps.Components), len(ps.Extensions), len(ps.Components2))
 	}
 }

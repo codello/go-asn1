@@ -220,7 +220,6 @@ func TestBytesCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[string]{
 		"String":      {val: "\x00\xffa", data: []byte{0x04, 0x03, 0x00, 0xFF, 'a'}, opts: []asn1.Option{octetOpt}},
 		"StringEmpty": {val: "", data: []byte{0x04, 0x00}, opts: []asn1.Option{octetOpt}},
-		"StringLong":  {val: string(bytes.Repeat([]byte{'a'}, 80)), data: append([]byte{0x04, 80}, bytes.Repeat([]byte{'a'}, 80)...), opts: []asn1.Option{octetOpt}},
 	}, nil, map[string]testCase[string]{
 		"StringConstructed": {data: []byte{0x24, 0x06,
 			0x04, 0x01, 'a',

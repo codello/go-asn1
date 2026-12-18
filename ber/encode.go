@@ -271,8 +271,10 @@ func planConcrete(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value
 		return planValuer(p, b, dv, valueTag)
 	}
 	switch b.Schema.Builtin {
-	case asn1.BuiltinSequence, asn1.BuiltinSet:
-		return planStruct(p, b, dv, valueTag)
+	case asn1.BuiltinSequence:
+		return planSequence(p, b, dv, valueTag)
+	case asn1.BuiltinSet:
+		return planSet(p, b, dv, valueTag)
 	case asn1.BuiltinSequenceOf, asn1.BuiltinSetOf:
 		return planList(p, b, dv, valueTag)
 	case asn1.BuiltinChoice:
@@ -293,8 +295,9 @@ func planValuer(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	return planValue(p, u, rv)
 }
 
-// planStruct plans the BER encoding of a SEQUENCE or SET struct value dv.
-func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+// planSequence plans the BER encoding of a SEQUENCE or unsorted SET struct
+// value dv.
+func planSequence(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
 	p.beginConstructed(valueTag)
 	for _, list := range [3][]binding.Component[*berCodec]{b.Components, b.Extensions, b.Components2} {
 		for i := range list {
@@ -313,6 +316,97 @@ func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 			if err = planValue(p, comp.Use, fv); err != nil {
 				return err
 			}
+		}
+	}
+	p.endConstructed()
+	return nil
+}
+
+// setItem holds one present component of a SET while sorting it for DER or CER.
+type setItem struct {
+	tag  asn1.Tag
+	comp *binding.Component[*berCodec]
+	fv   reflect.Value
+}
+
+// planSet plans the BER, DER, or CER encoding of a SET struct value dv.
+func planSet(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+	order := options.SetOrder[SetOrder](p.opts)
+	if order == SetOrderAny {
+		return planSequence(p, b, dv, valueTag)
+	}
+	var buf [16]setItem
+	items := buf[:0]
+	hasDynamic := false
+	for _, list := range [3][]binding.Component[*berCodec]{b.Components, b.Extensions, b.Components2} {
+		for i := range list {
+			comp := &list[i]
+			present, err := comp.Present(dv)
+			if err != nil {
+				return &EncodeError{dv, err}
+			}
+			if !present {
+				continue
+			}
+			fv, err := comp.Field(dv)
+			if err != nil {
+				return &EncodeError{dv, err}
+			}
+			var tag asn1.Tag
+			if order == SetOrderCER {
+				tag = comp.MinAcceptedTag()
+			} else {
+				tag = comp.OuterTag()
+				hasDynamic = hasDynamic || tag == 0
+			}
+			items = append(items, setItem{tag: tag, comp: comp, fv: fv})
+		}
+	}
+	if hasDynamic {
+		return planDynamicSet(p, items, valueTag)
+	}
+	slices.SortFunc(items, func(a, b setItem) int { return cmp.Compare(a.tag, b.tag) })
+	p.beginConstructed(valueTag)
+	for i := range items {
+		if err := planValue(p, items[i].comp.Use, items[i].fv); err != nil {
+			return err
+		}
+	}
+	p.endConstructed()
+	return nil
+}
+
+// planDynamicSet plans a DER SET containing at least one untagged CHOICE or
+// open component, sorting the planned component spans by their encoded tag.
+func planDynamicSet(p *encodePlan, items []setItem, valueTag asn1.Tag) error {
+	type span struct {
+		tag        asn1.Tag
+		start, end int
+	}
+	p.beginConstructed(valueTag)
+	var spanBuf [16]span
+	spans := spanBuf[:0]
+	sorted := true
+	var prevTag asn1.Tag
+	for i := range items {
+		start := len(p.values)
+		if err := planValue(p, items[i].comp.Use, items[i].fv); err != nil {
+			return err
+		}
+		tag := p.values[start].h.Tag
+		if len(spans) > 0 && tag < prevTag {
+			sorted = false
+		}
+		prevTag = tag
+		spans = append(spans, span{tag: tag, start: start, end: len(p.values)})
+	}
+	if !sorted {
+		base := spans[0].start
+		slices.SortFunc(spans, func(a, b span) int { return cmp.Compare(a.tag, b.tag) })
+		orig := slices.Clone(p.values[base:])
+		dst := base
+		for _, sp := range spans {
+			dst += copy(p.values[dst:], orig[sp.start-base:sp.end-base])
 		}
 	}
 	p.endConstructed()

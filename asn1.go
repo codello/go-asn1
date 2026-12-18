@@ -129,7 +129,8 @@ import (
 //
 //	TagMyType := asn1.ClassApplication | 15
 //
-// The default (zero) class is [ClassUniversal].
+// The default (zero) class is [ClassUniversal]. Tag values are ordered in the
+// canonical order of tags (Rec. ITU-T X.680, section 8.6).
 //
 // Note that the raw bits of the class and tag are different from the identifier
 // bits in the BER encoding.

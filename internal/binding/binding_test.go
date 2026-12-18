@@ -477,7 +477,7 @@ func TestBindEntryPoints(t *testing.T) {
 		// Concrete value with explicit open schema binds as deferred (any).
 		open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
 		u, err := cache.BindEncode(reflect.ValueOf(42), options.TypeOptions{Schema: open, Tag: uint16(ctx1), Explicit: true})
-		if err != nil || !u.Binding.IsDeferred() || u.Tag() != ctx1 {
+		if err != nil || !u.Binding.IsDeferred() || u.OuterTag() != ctx1 {
 			t.Fatalf("BindEncode(42, open) = (%+v, %v)", u, err)
 		}
 	})
@@ -497,7 +497,7 @@ func TestBindEntryPoints(t *testing.T) {
 		}
 		var x int
 		u, elem, err := cache.BindDecode(reflect.ValueOf(&x), options.TypeOptions{Tag: uint16(ctx1)})
-		if err != nil || u.Tag() != ctx1 || !elem.CanSet() {
+		if err != nil || u.OuterTag() != ctx1 || !elem.CanSet() {
 			t.Fatalf("BindDecode(&x) = (%+v, %v, %v)", u, elem, err)
 		}
 	})
@@ -514,12 +514,12 @@ func TestBindEntryPoints(t *testing.T) {
 		}
 		var sl []int
 		bs, target, err := cache.BindDecodeAll(reflect.ValueOf(&sl), options.TypeOptions{Tag: uint16(ctx1)})
-		if err != nil || bs.Reset == nil || bs.Append == nil || bs.Finish != nil || bs.Elem.Tag() != ctx1 || !target.CanSet() {
+		if err != nil || bs.Reset == nil || bs.Append == nil || bs.Finalize != nil || bs.Elem.OuterTag() != ctx1 || !target.CanSet() {
 			t.Fatalf("BindDecodeAll(&[]int) = (%+v, %v)", bs, err)
 		}
 		var arr [2]int
 		ba, _, err := cache.BindDecodeAll(reflect.ValueOf(&arr), options.TypeOptions{})
-		if err != nil || ba.Reset != nil || ba.Append == nil || ba.Finish == nil {
+		if err != nil || ba.Reset != nil || ba.Append == nil || ba.Finalize == nil {
 			t.Fatalf("BindDecodeAll(&[2]int) = (%+v, %v)", ba, err)
 		}
 	})
@@ -955,16 +955,16 @@ func TestLists(t *testing.T) {
 		}
 		s0, _ := b.Append(rv, 0)
 		s0.SetInt(1)
-		if err := b.Finish(rv, 1); err == nil {
-			t.Error("Finish(1) = nil, want underflow error")
+		if err := b.Finalize(rv, 1); err == nil {
+			t.Error("Finalize(1) = nil, want underflow error")
 		}
 		s1, _ := b.Append(rv, 1)
 		s1.SetInt(2)
 		if _, err := b.Append(rv, 2); err == nil {
 			t.Error("Append(2) = nil, want overflow error")
 		}
-		if err := b.Finish(rv, 2); err != nil || arr != [2]int{1, 2} {
-			t.Fatalf("Finish(2) = (%v, %v)", arr, err)
+		if err := b.Finalize(rv, 2); err != nil || arr != [2]int{1, 2} {
+			t.Fatalf("Finalize(2) = (%v, %v)", arr, err)
 		}
 	})
 
@@ -1047,9 +1047,9 @@ func TestTags(t *testing.T) {
 			if tt.wantErr {
 				return
 			}
-			if !slices.Equal(u.ExplicitTags, tt.wantExplicit) || u.ValueTag != tt.wantValue || u.Tag() != tt.wantTag {
-				t.Errorf("Use = (Explicit:%v Value:%v Tag:%v), want (%v, %v, %v)",
-					u.ExplicitTags, u.ValueTag, u.Tag(), tt.wantExplicit, tt.wantValue, tt.wantTag)
+			if !slices.Equal(u.ExplicitTags, tt.wantExplicit) || u.ValueTag != tt.wantValue || u.OuterTag() != tt.wantTag {
+				t.Errorf("Use = (Explicit:%v Value:%v OuterTag:%v), want (%v, %v, %v)",
+					u.ExplicitTags, u.ValueTag, u.OuterTag(), tt.wantExplicit, tt.wantValue, tt.wantTag)
 			}
 		})
 	}
@@ -1413,10 +1413,14 @@ func TestChoice(t *testing.T) {
 
 	t.Run("MatchesTag", func(t *testing.T) {
 		t.Parallel()
-		type Rec struct {
+		type Inner struct {
 			asn1.Choice
 			Leaf *int `asn1:"tag:0"`
-			Nest *Rec
+		}
+		type Outer struct {
+			asn1.Choice
+			Nest *Inner
+			B    *string `asn1:"tag:1"`
 		}
 		intU := mustBind[int](t, &cache, nil).DefaultUse()
 		if !intU.MatchesTag(asn1.TagInteger) || intU.MatchesTag(asn1.TagBoolean) {
@@ -1426,9 +1430,18 @@ func TestChoice(t *testing.T) {
 		if !openU.MatchesTag(asn1.TagBoolean) || !openU.MatchesTag(asn1.ClassContextSpecific|9) {
 			t.Errorf("open MatchesTag mismatch")
 		}
-		recU := mustBind[Rec](t, &cache, nil).DefaultUse()
-		if !recU.MatchesTag(asn1.ClassContextSpecific|0) || recU.MatchesTag(asn1.ClassContextSpecific|1) {
-			t.Errorf("recursive CHOICE MatchesTag mismatch")
+		outerU := mustBind[Outer](t, &cache, nil).DefaultUse()
+		if !outerU.MatchesTag(asn1.ClassContextSpecific|0) || !outerU.MatchesTag(asn1.ClassContextSpecific|1) || outerU.MatchesTag(asn1.ClassContextSpecific|2) {
+			t.Errorf("nested CHOICE MatchesTag mismatch")
+		}
+		if got := outerU.MinAcceptedTag(); got != asn1.ClassContextSpecific|0 {
+			t.Errorf("nested CHOICE MinAcceptedTag = %s, want [0]", got)
+		}
+		if got := intU.MinAcceptedTag(); got != asn1.TagInteger {
+			t.Errorf("int MinAcceptedTag = %s, want [UNIVERSAL 2]", got)
+		}
+		if got := openU.MinAcceptedTag(); got != 0 {
+			t.Errorf("open MinAcceptedTag = %s, want 0", got)
 		}
 		customChoiceU := mustBind[valuerSetterMap](t, &cache, &asn1.Schema{
 			Builtin: asn1.BuiltinChoice,

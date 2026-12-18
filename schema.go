@@ -386,6 +386,11 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 			return fmt.Errorf("component %s: %w", c.Name, err)
 		}
 	}
+	if s.Builtin == BuiltinSet || s.Builtin == BuiltinChoice {
+		if err := s.validateDistinctTags(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -429,10 +434,21 @@ func (s *Schema) validateLevel() error {
 	if err := validateTaggings(s.Taggings, s.Builtin.Tag()); err != nil {
 		return err
 	}
+	var seenNumbers map[int64]bool
+	if len(s.NamedNumbers) > 0 {
+		seenNumbers = make(map[int64]bool, len(s.NamedNumbers))
+	}
 	for _, nn := range s.NamedNumbers {
 		if nn.Extension && (s.Builtin != BuiltinEnumerated || !s.Extensible) {
 			return fmt.Errorf("named number %s: extension addition is only valid in an extensible ENUMERATED", nn.Name)
 		}
+		if s.Builtin == BuiltinBitString && nn.Value < 0 {
+			return fmt.Errorf("named bit %s: negative bit index %d", nn.Name, nn.Value)
+		}
+		if seenNumbers[nn.Value] {
+			return fmt.Errorf("named number %s: duplicate value %d", nn.Name, nn.Value)
+		}
+		seenNumbers[nn.Value] = true
 	}
 	for _, list := range [2][]Component{s.Components, s.Components2} {
 		for _, c := range list {
@@ -491,4 +507,56 @@ func validateTaggings(taggings []Tagging, base Tag) error {
 		return errors.New("IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 	}
 	return nil
+}
+
+// validateDistinctTags checks that all components of a SET or alternatives of a
+// CHOICE have distinct tags (Rec. ITU-T X.680, sections 27.3 and 29.2).
+func (s *Schema) validateDistinctTags() error {
+	count := len(s.Components) + len(s.Extensions) + len(s.Components2)
+	seen := make(map[Tag]bool, count)
+	hasOpen, err := s.collectAcceptedTags(seen, make(map[*Schema]bool))
+	if err != nil {
+		return err
+	}
+	if hasOpen && count > 1 {
+		return fmt.Errorf("untagged open type cannot be combined with other components in %s", s.Builtin)
+	}
+	if hasOpen && s.Extensible {
+		return fmt.Errorf("untagged open type cannot be used in extensible %s", s.Builtin)
+	}
+	return nil
+}
+
+// collectAcceptedTags adds the tags accepted by s's components to seen,
+// returning an error on duplicate tags or untagged CHOICE cycles. It reports
+// whether any component accepts all tags via an untagged open type.
+func (s *Schema) collectAcceptedTags(seen map[Tag]bool, visited map[*Schema]bool) (bool, error) {
+	if visited[s] {
+		return false, errors.New("cyclic untagged CHOICE")
+	}
+	visited[s] = true
+	defer delete(visited, s)
+	hasOpen := false
+	for c := range s.components() {
+		if tag := c.Tag(); tag != 0 {
+			if seen[tag] {
+				return false, fmt.Errorf("component %s: duplicate tag %s", c.Name, tag)
+			}
+			seen[tag] = true
+			continue
+		}
+		switch c.Schema.Builtin {
+		case BuiltinOpen:
+			hasOpen = true
+		case BuiltinChoice:
+			open, err := c.Schema.collectAcceptedTags(seen, visited)
+			if err != nil {
+				return false, fmt.Errorf("component %s: %w", c.Name, err)
+			}
+			hasOpen = hasOpen || open
+		default:
+			panic("unreachable")
+		}
+	}
+	return hasOpen, nil
 }

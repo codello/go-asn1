@@ -187,4 +187,36 @@ func TestAllocs(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("SetDER", func(t *testing.T) {
+		type allocSet struct {
+			asn1.Set
+			C int  `asn1:"tag:2"`
+			A int  `asn1:"tag:0"`
+			B bool `asn1:"tag:1"`
+		}
+		v := allocSet{C: 3, A: 1, B: true}
+		if err := ber.MarshalWrite(io.Discard, &v, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &v, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := ber.Marshal(&v, ber.DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst allocSet
+		if err := ber.Unmarshal(data, &dst, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &dst, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }

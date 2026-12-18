@@ -543,3 +543,47 @@ func TestRawValue_Options(t *testing.T) {
 		})
 	}
 }
+
+func TestWithSetOrder(t *testing.T) {
+	t.Parallel()
+	if got, ok := asn1.GetOption(asn1.Options{}, ber.WithSetOrder); got != ber.SetOrderAny || ok {
+		t.Errorf("GetOption(zero) = (%v, %t), want (SetOrderAny, false)", got, ok)
+	}
+	o := tlv.NewEncoder(io.Discard, ber.DER).Options()
+	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderDER || !ok {
+		t.Errorf("GetOption(DER) = (%v, %t), want (SetOrderDER, true)", got, ok)
+	}
+	o = tlv.NewEncoder(io.Discard, ber.CER).Options()
+	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderCER || !ok {
+		t.Errorf("GetOption(CER) = (%v, %t), want (SetOrderCER, true)", got, ok)
+	}
+	o = tlv.NewEncoder(io.Discard, ber.DER, ber.WithSetOrder(ber.SetOrderAny)).Options()
+	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderAny || !ok {
+		t.Errorf("GetOption(reset) = (%v, %t), want (SetOrderAny, true)", got, ok)
+	}
+
+	// Per-call SetOrderAny overrides DER on an existing encoder and decoder.
+	type pair struct {
+		asn1.Set
+		B int `asn1:"tag:1"`
+		A int `asn1:"tag:0"`
+	}
+	unsorted := []byte{0x31, 0x06, 0x81, 0x01, 0x02, 0x80, 0x01, 0x01}
+	var buf bytes.Buffer
+	enc := tlv.NewEncoder(&buf, ber.DER)
+	if err := ber.MarshalEncode(enc, pair{B: 2, A: 1}, ber.WithSetOrder(ber.SetOrderAny)); err != nil || !bytes.Equal(buf.Bytes(), unsorted) {
+		t.Errorf("MarshalEncode(SetOrderAny on DER encoder) = (% X, %v), want % X", buf.Bytes(), err, unsorted)
+	}
+	dec := tlv.NewDecoder(bytes.NewReader(unsorted), ber.DER)
+	var got pair
+	if err := ber.UnmarshalDecode(dec, &got, ber.WithSetOrder(ber.SetOrderAny)); err != nil || got != (pair{B: 2, A: 1}) {
+		t.Errorf("UnmarshalDecode(SetOrderAny on DER decoder) = (%+v, %v), want {B:2 A:1}", got, err)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("WithSetOrder(invalid) did not panic")
+		}
+	}()
+	ber.WithSetOrder(ber.SetOrder(99))
+}
