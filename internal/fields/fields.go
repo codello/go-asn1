@@ -123,11 +123,58 @@ func (p *Parameters[T]) Validate() error {
 	return nil
 }
 
-// ExtensibleType is the type of asn1.Extensible. The asn1 package sets it.
-var ExtensibleType reflect.Type
+// ExtensibleType, ChoiceType, and ChoiceSpecType are set by the asn1 package.
+var (
+	ExtensibleType reflect.Type
+	ChoiceType     reflect.Type
+	ChoiceSpecType reflect.Type
+)
+
+// FindChoiceStruct inspects the interface type t for a CHOICE marker method
+// taking an asn1.ChoiceOf[T] parameter. It returns (T, nil) if found, (nil, nil)
+// if t is not a choice interface, or an error if the marker method is invalid.
+func FindChoiceStruct(t reflect.Type) (reflect.Type, error) {
+	var spec reflect.Type
+	if t.Kind() != reflect.Interface || ChoiceSpecType == nil {
+		return spec, nil
+	}
+	for m := range t.Methods() {
+		mt := m.Type
+		for in := range mt.Ins() {
+			if in.Implements(ChoiceSpecType) {
+				if mt.NumIn() != 1 || mt.NumOut() != 0 {
+					return nil, fmt.Errorf("CHOICE marker method %s must take a single asn1.ChoiceOf parameter and return nothing", m.Name)
+				}
+				if spec != nil {
+					return nil, fmt.Errorf("interface %s has multiple asn1.ChoiceOf marker methods", t)
+				}
+				spec = in
+			}
+		}
+		for out := range mt.Outs() {
+			if out.Implements(ChoiceSpecType) {
+				return nil, fmt.Errorf("CHOICE marker method %s must take asn1.ChoiceOf as a parameter, not return it", m.Name)
+			}
+		}
+	}
+	if spec == nil {
+		return spec, nil
+	}
+	// Only ChoiceOf[T] implements choiceSpec without pointer or embedding promotion.
+	if spec.Kind() != reflect.Struct || spec.NumField() != 1 || spec.Field(0).Anonymous {
+		return nil, fmt.Errorf("CHOICE marker parameter %s must be an asn1.ChoiceOf[T] value", spec)
+	}
+	// asn1.ChoiceOf[T] is struct{ _ func(T) }.
+	alts := spec.Field(0).Type.In(0)
+	if alts.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("asn1.ChoiceOf type argument %s must be a struct", alts)
+	}
+	return alts, nil
+}
 
 // StructLayout is the resolved ASN.1 layout of a Go struct type.
 type StructLayout[T ~uint16] struct {
+	Choice     bool
 	Extensible bool
 	Fields     []Field[T]
 	ExtStart   int // index in Fields where extension additions start, inclusive
@@ -159,11 +206,11 @@ var fieldCache sync.Map
 func Of[T ~uint16](t reflect.Type) (StructLayout[T], error) {
 	v, ok := fieldCache.Load(t)
 	if !ok {
-		var layout StructLayout[T]
-		if err := layout.appendFields(t, nil, nil, 0, 0); err != nil {
+		var b layoutBuilder[T]
+		if err := b.build(t); err != nil {
 			v = err
 		} else {
-			v = layout
+			v = b.layout
 		}
 		v, _ = fieldCache.LoadOrStore(t, v)
 	}
@@ -173,14 +220,40 @@ func Of[T ~uint16](t reflect.Type) (StructLayout[T], error) {
 	return v.(StructLayout[T]), nil
 }
 
-// appendFields appends the fields of struct type t to l. index is the index
-// sequence of t in the containing struct. outer contains the struct types
-// enclosing t for cycle detection. group and groupDepth are inherited from an
-// enclosing group, embedded, or inline struct.
-func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []reflect.Type, group, groupDepth int) error {
-	outer = append(slices.Clip(outer), t)
-	markers := 0
-	nextGroup := 0
+// layoutBuilder accumulates a [StructLayout] while traversing struct fields.
+type layoutBuilder[T ~uint16] struct {
+	layout        StructLayout[T]
+	outer         []reflect.Type // enclosing struct types for cycle and depth checks
+	extMarkers    int
+	choiceMarkers int
+	nextGroup     int
+}
+
+// build populates b.layout from the top-level struct type t.
+func (b *layoutBuilder[T]) build(t reflect.Type) error {
+	for f := range t.Fields() {
+		if f.Type == ChoiceType {
+			b.layout.Choice = true
+			break
+		}
+	}
+	if err := b.buildFields(t, nil, 0, 0); err != nil {
+		return err
+	}
+	if b.extMarkers == 0 {
+		b.layout.ExtStart = len(b.layout.Fields)
+	}
+	if b.extMarkers < 2 {
+		b.layout.ExtEnd = len(b.layout.Fields)
+	}
+	return nil
+}
+
+// buildFields appends the fields of struct type t to b.layout. index is the
+// index sequence of t in the containing struct. group and groupDepth are
+// inherited from an enclosing group, embedded, or inline struct.
+func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, groupDepth int) error {
+	b.outer = append(b.outer, t)
 	for i := range t.NumField() {
 		field := t.Field(i)
 		rawTag, hasTag := field.Tag.Lookup("asn1")
@@ -191,52 +264,26 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 		if err != nil {
 			return fmt.Errorf("struct field %s has invalid asn1 tag: %w", field.Name, err)
 		}
+		if field.Type == ChoiceType || field.Type == ExtensibleType {
+			if err = b.handleMarker(field, params); err != nil {
+				return err
+			}
+			continue
+		}
 		ft := field.Type
 		if ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
-		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType
-		if params.Ignore || !field.IsExported() && !embedded && field.Type != ExtensibleType {
+		embedded := field.Anonymous && params.Tag == 0 && ft.Kind() == reflect.Struct && ft != ExtensibleType && ft != ChoiceType
+		if params.Ignore || !field.IsExported() && !embedded {
 			continue
 		}
-		if field.Type == ExtensibleType {
-			markers++
-		}
-		switch {
-		case ft == ExtensibleType && field.Type != ExtensibleType:
-			return fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
-		case markers > 0 && len(outer) > 1:
-			// An embedded or inline struct is like COMPONENTS OF, which does
-			// not include extension markers (Rec. ITU-T X.680, section 25.5).
-			return fmt.Errorf("embedded or inline struct %s has an extension marker", t)
-		case markers > 2:
-			// Rec. ITU-T X.680, section 25.1 allows one extension marker or a pair.
-			return fmt.Errorf("struct field %s is a third extension marker", field.Name)
-		case params.Group && (field.Type.Kind() != reflect.Pointer || ft.Kind() != reflect.Struct):
-			return fmt.Errorf("group struct field %s must be a pointer to a struct", field.Name)
-		case params.Group && markers != 1:
-			// Rec. ITU-T X.680, section 25.1 allows groups only as extension additions.
-			return fmt.Errorf("group struct field %s is not an extension addition", field.Name)
-		case params.Inline && (ft.Kind() != reflect.Struct || ft == ExtensibleType):
-			return fmt.Errorf("inline struct field %s must be a struct or a pointer to a struct", field.Name)
-		case params == Parameters[T]{}, params.Group, params.Inline:
-		case embedded:
-			return fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)
-		case field.Type == ExtensibleType:
-			return fmt.Errorf("struct field %s of type asn1.Extensible cannot have options", field.Name)
-		}
-		if field.Type == ExtensibleType {
-			l.Extensible = true
-			if markers == 1 {
-				l.ExtStart = len(l.Fields)
-			} else {
-				l.ExtEnd = len(l.Fields)
-			}
-			continue
+		if err = b.validateField(field, ft, params, embedded); err != nil {
+			return err
 		}
 		fi := append(slices.Clip(index), i)
 		if !params.Group && !embedded && !params.Inline {
-			l.Fields = append(l.Fields, Field[T]{
+			b.layout.Fields = append(b.layout.Fields, Field[T]{
 				Name:       field.Name,
 				Index:      fi,
 				Type:       field.Type,
@@ -249,30 +296,93 @@ func (l *StructLayout[T]) appendFields(t reflect.Type, index []int, outer []refl
 			continue
 		}
 		// Flatten fields of an embedded, inline, or group struct.
-		if slices.Contains(outer, ft) {
+		if slices.Contains(b.outer, ft) {
 			return fmt.Errorf("struct field %s makes a cycle", field.Name)
 		}
 		childGroup, childGroupDepth := group, groupDepth
 		if params.Group {
-			nextGroup++
-			childGroup = nextGroup
+			b.nextGroup++
+			childGroup = b.nextGroup
 			childGroupDepth = len(fi)
 		}
-		n := len(l.Fields)
-		if err = l.appendFields(ft, fi, outer, childGroup, childGroupDepth); err != nil {
+		n := len(b.layout.Fields)
+		if err = b.buildFields(ft, fi, childGroup, childGroupDepth); err != nil {
 			return err
 		}
-		if params.Group && len(l.Fields) == n {
+		if params.Group && len(b.layout.Fields) == n {
 			return fmt.Errorf("group struct field %s has no fields", field.Name)
 		}
 	}
-	if len(outer) == 1 {
-		if markers == 0 {
-			l.ExtStart = len(l.Fields)
+	b.outer = b.outer[:len(b.outer)-1]
+	return nil
+}
+
+// handleMarker validates and records an asn1.Choice or asn1.Extensible marker
+// field.
+func (b *layoutBuilder[T]) handleMarker(field reflect.StructField, params Parameters[T]) error {
+	t := b.outer[len(b.outer)-1]
+	if field.Type == ChoiceType {
+		b.choiceMarkers++
+		switch {
+		case len(b.outer) > 1:
+			return fmt.Errorf("embedded, inline, or group struct %s cannot be a CHOICE", t)
+		case b.choiceMarkers > 1:
+			return fmt.Errorf("struct field %s is a second asn1.Choice marker", field.Name)
+		case params != (Parameters[T]{}):
+			return fmt.Errorf("struct field %s of type asn1.Choice cannot have options", field.Name)
 		}
-		if markers < 2 {
-			l.ExtEnd = len(l.Fields)
-		}
+		return nil
+	}
+	b.extMarkers++
+	switch {
+	case len(b.outer) > 1:
+		// An embedded or inline struct is like COMPONENTS OF, which does
+		// not include extension markers (Rec. ITU-T X.680, section 25.5).
+		return fmt.Errorf("embedded or inline struct %s has an extension marker", t)
+	case b.layout.Choice && b.extMarkers > 1:
+		// Rec. ITU-T X.680, section 29.1 allows only one extension marker in CHOICE.
+		return fmt.Errorf("CHOICE struct %s cannot have a second extension marker", t)
+	case b.extMarkers > 2:
+		// Rec. ITU-T X.680, section 25.1 allows one extension marker or a pair.
+		return fmt.Errorf("struct field %s is a third extension marker", field.Name)
+	case params != (Parameters[T]{}):
+		return fmt.Errorf("struct field %s of type asn1.Extensible cannot have options", field.Name)
+	}
+	b.layout.Extensible = true
+	if b.extMarkers == 1 {
+		b.layout.ExtStart = len(b.layout.Fields)
+	} else {
+		b.layout.ExtEnd = len(b.layout.Fields)
+	}
+	return nil
+}
+
+// validateField checks that a non-marker struct field and its parsed tag
+// parameters are valid.
+func (b *layoutBuilder[T]) validateField(field reflect.StructField, ft reflect.Type, params Parameters[T], embedded bool) error {
+	t := b.outer[len(b.outer)-1]
+	switch {
+	case ft == ExtensibleType:
+		return fmt.Errorf("struct field %s has type %s, use asn1.Extensible", field.Name, field.Type)
+	case ft == ChoiceType:
+		return fmt.Errorf("struct field %s has type %s, use asn1.Choice", field.Name, field.Type)
+	case b.layout.Choice && (embedded || params.Inline):
+		return fmt.Errorf("CHOICE struct %s cannot have embedded or inline struct field %s", t, field.Name)
+	case b.layout.Choice && params.Optional:
+		return fmt.Errorf("CHOICE alternative %s cannot be optional", field.Name)
+	case b.layout.Choice && params.Group:
+		return fmt.Errorf("CHOICE alternative %s cannot be an extension addition group", field.Name)
+	case b.layout.Choice && !isNilable(field.Type.Kind()):
+		return fmt.Errorf("CHOICE alternative %s of type %s must be nilable", field.Name, field.Type)
+	case params.Group && (field.Type.Kind() != reflect.Pointer || ft.Kind() != reflect.Struct):
+		return fmt.Errorf("group struct field %s must be a pointer to a struct", field.Name)
+	case params.Group && (len(b.outer) > 1 || b.extMarkers != 1):
+		// Rec. ITU-T X.680, section 25.1 allows groups only as extension additions.
+		return fmt.Errorf("group struct field %s is not an extension addition", field.Name)
+	case params.Inline && ft.Kind() != reflect.Struct:
+		return fmt.Errorf("inline struct field %s must be a struct or a pointer to a struct", field.Name)
+	case embedded && params != (Parameters[T]{}) && !params.Group && !params.Inline:
+		return fmt.Errorf("embedded struct field %s cannot have options without a tag number", field.Name)
 	}
 	return nil
 }
@@ -314,4 +424,9 @@ func lookupSlow(v reflect.Value, index []int, groupDepth int, alloc bool) (refle
 		v = v.Field(x)
 	}
 	return v, nil
+}
+
+// isNilable reports whether values of kind k can be nil.
+func isNilable(k reflect.Kind) bool {
+	return k == reflect.Pointer || k == reflect.Slice || k == reflect.Interface || k == reflect.Func || k == reflect.Map
 }

@@ -18,14 +18,6 @@ const startDetectingCyclesAfter = 8
 // concrete non-pointer, non-interface value. It returns an error if v contains
 // a nil pointer, a nil interface, or a pointer cycle.
 func Deref(v reflect.Value) (reflect.Value, error) {
-	if k := v.Kind(); k != reflect.Pointer && k != reflect.Interface && k != reflect.Invalid {
-		return v, nil
-	}
-	return derefSlow(v)
-}
-
-// derefSlow handles invalid, pointer, and interface values for [Deref].
-func derefSlow(v reflect.Value) (reflect.Value, error) {
 	if !v.IsValid() {
 		return reflect.Value{}, errors.New("invalid value")
 	}
@@ -51,104 +43,31 @@ func derefSlow(v reflect.Value) (reflect.Value, error) {
 	}
 }
 
-// Alloc follows pointers and interface values in v, allocating nil pointers on
-// the way. It returns a settable concrete value, or a settable interface value.
-// An interface value may be nil or hold a non-pointer concrete value.
+// Alloc follows pointer indirections in v, allocating nil pointers on the way.
+// It returns a settable non-pointer value (concrete or interface).
 func Alloc(v reflect.Value) (reflect.Value, error) {
-	if k := v.Kind(); k != reflect.Pointer && k != reflect.Interface && v.CanSet() {
-		return v, nil
-	}
-	return allocSlow(v)
-}
-
-// allocSlow handles pointer, interface, and unsettable values for [Alloc].
-func allocSlow(v reflect.Value) (reflect.Value, error) {
 	if !v.IsValid() {
 		return reflect.Value{}, errors.New("invalid value")
 	}
 	var seen map[uintptr]struct{}
-	var lastIface reflect.Value
-loop:
-	for steps := 0; ; steps++ {
-		switch v.Kind() {
-		case reflect.Pointer:
-			if v.IsNil() {
-				if !v.CanSet() {
-					return reflect.Value{}, fmt.Errorf("cannot allocate unsettable pointer %s", v.Type())
-				}
-				v.Set(reflect.New(v.Type().Elem()))
-				v = v.Elem()
-				continue
+	for steps := 0; v.Kind() == reflect.Pointer; steps++ {
+		if v.IsNil() {
+			if !v.CanSet() {
+				return reflect.Value{}, fmt.Errorf("cannot allocate unsettable pointer %s", v.Type())
 			}
-			if steps >= startDetectingCyclesAfter && detectCycle(&seen, v) {
-				if !lastIface.IsValid() {
-					return reflect.Value{}, errors.New("cyclic pointer")
-				}
-				if !lastIface.CanSet() {
-					return reflect.Value{}, fmt.Errorf("cannot clear cyclic unsettable interface %s", lastIface.Type())
-				}
-				lastIface.SetZero()
-				return lastIface, nil
-			}
+			v.Set(reflect.New(v.Type().Elem()))
 			v = v.Elem()
-		case reflect.Interface:
-			if v.IsNil() || v.Elem().Kind() != reflect.Pointer {
-				break loop
-			}
-			e := v.Elem()
-			if e.IsNil() {
-				if !v.CanSet() {
-					return reflect.Value{}, fmt.Errorf("cannot allocate unsettable interface %s", v.Type())
-				}
-				p := reflect.New(e.Type().Elem())
-				v.Set(p)
-				v = p.Elem()
-				continue
-			}
-			lastIface = v
-			v = e
-		default:
-			break loop
+			continue
 		}
+		if steps >= startDetectingCyclesAfter && detectCycle(&seen, v) {
+			return reflect.Value{}, errors.New("cyclic pointer")
+		}
+		v = v.Elem()
 	}
 	if !v.CanSet() {
 		return reflect.Value{}, fmt.Errorf("value of type %s is not settable", v.Type())
 	}
 	return v, nil
-}
-
-// DynamicType inspects v without modifying it and returns the dereferenced
-// concrete type held inside v, or nil if v is nil, holds a nil interface, or
-// exceeds the indirection limit.
-func DynamicType(v reflect.Value) reflect.Type {
-	for range startDetectingCyclesAfter {
-		switch v.Kind() {
-		case reflect.Pointer:
-			if v.IsNil() {
-				return nil
-			}
-			v = v.Elem()
-		case reflect.Interface:
-			if v.IsNil() {
-				return nil
-			}
-			v = v.Elem()
-			if v.Kind() == reflect.Pointer && v.IsNil() {
-				// Non-nil interface holding a typed nil pointer (e.g. any((*int)(nil))).
-				t := v.Type()
-				for t.Kind() == reflect.Pointer {
-					t = t.Elem()
-				}
-				if t.Kind() == reflect.Interface {
-					return nil
-				}
-				return t
-			}
-		default:
-			return v.Type()
-		}
-	}
-	return nil
 }
 
 // detectCycle records v's pointer address in *seen and reports whether it was

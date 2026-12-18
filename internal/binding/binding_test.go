@@ -413,23 +413,19 @@ func TestDerefAndAlloc(t *testing.T) {
 			t.Fatalf("after Alloc+SetInt: pp = %v", pp)
 		}
 
-		// Allocates nil concrete pointer stored inside an interface.
-		var anyNilInt any = (*int)(nil)
-		dvInt, err := binding.Alloc(reflect.ValueOf(&anyNilInt).Elem())
-		if err != nil || dvInt.Kind() != reflect.Int {
-			t.Fatalf("Alloc(any((*int)(nil))) = (%v, %v)", dvInt, err)
-		}
-		dvInt.SetInt(99)
-		if p, ok := anyNilInt.(*int); !ok || p == nil || *p != 99 {
-			t.Fatalf("anyNilInt = %#v, want *99", anyNilInt)
+		// Stops at interface without unwrapping its dynamic value.
+		var anyPtr any = new(5)
+		dvIface, err := binding.Alloc(reflect.ValueOf(&anyPtr).Elem())
+		if err != nil || dvIface.Kind() != reflect.Interface {
+			t.Fatalf("Alloc(any(*int)) = (%v, %v), want interface", dvIface, err)
 		}
 
-		// Breaks self-referential *any cycle by clearing interface to nil.
+		// Self-referential *any stops at the interface without looping.
 		var selfAny any
 		selfAny = &selfAny
 		av, err := binding.Alloc(reflect.ValueOf(selfAny.(*any)))
-		if err != nil || av.Kind() != reflect.Interface || !av.IsNil() {
-			t.Fatalf("Alloc(self-ref *any) = (%v, %v), want nil interface", av, err)
+		if err != nil || av.Kind() != reflect.Interface {
+			t.Fatalf("Alloc(self-ref *any) = (%v, %v), want interface", av, err)
 		}
 
 		// Self-referential concrete pointer type fails.
@@ -540,17 +536,10 @@ func TestDeferred(t *testing.T) {
 			return u.Binding.Set(target, binding.Int64Value(42))
 		}
 
-		// Pointer inside interface: decodes directly into pointed-to value.
-		n := 0
-		var vPtr any = &n
-		if err := bAnyInt.DecodeDeferred(reflect.ValueOf(&vPtr).Elem(), set42, nil); err != nil || n != 42 {
-			t.Errorf("DecodeDeferred(*int) = (%d, %v), want 42", n, err)
-		}
-
-		// Non-pointer value inside interface: decodes into copy of same type and writes back.
+		// Populated any with typed schema overwrites with default Go type.
 		var vVal any = int16(0)
-		if err := bAnyInt.DecodeDeferred(reflect.ValueOf(&vVal).Elem(), set42, nil); err != nil || vVal != int16(42) {
-			t.Errorf("DecodeDeferred(int16) = (%#v, %v), want int16(42)", vVal, err)
+		if err := bAnyInt.DecodeDeferred(reflect.ValueOf(&vVal).Elem(), set42, nil); err != nil || vVal != int(42) {
+			t.Errorf("DecodeDeferred(any(int16), INTEGER) = (%#v, %v), want int(42)", vVal, err)
 		}
 
 		// Nil any with typed schema uses default Go type.
@@ -559,10 +548,10 @@ func TestDeferred(t *testing.T) {
 			t.Errorf("DecodeDeferred(nil any, INTEGER) = (%#v, %v), want int(42)", vNil, err)
 		}
 
-		// Nil any with open schema delegates to openAny (or errors if nil).
+		// Open schema delegates to openAny (or errors if nil).
 		var vOpen any
 		if err := bOpen.DecodeDeferred(reflect.ValueOf(&vOpen).Elem(), set42, nil); err == nil {
-			t.Error("DecodeDeferred(nil any, open, nil callback) = nil, want error")
+			t.Error("DecodeDeferred(any, open, nil callback) = nil, want error")
 		}
 		if err := bOpen.DecodeDeferred(reflect.ValueOf(&vOpen).Elem(), set42, func(dv reflect.Value) error {
 			dv.Set(reflect.ValueOf("chosen"))
@@ -571,11 +560,11 @@ func TestDeferred(t *testing.T) {
 			t.Errorf("DecodeDeferred(openAny) = (%#v, %v), want \"chosen\"", vOpen, err)
 		}
 
-		// Nil non-empty interface cannot choose a dynamic type.
+		// Non-empty non-CHOICE interface is not decodable (even when populated).
 		bReader := mustBind[io.Reader](t, &cache, intSchema)
 		var r io.Reader
 		if err := bReader.DecodeDeferred(reflect.ValueOf(&r).Elem(), set42, nil); err == nil {
-			t.Error("DecodeDeferred(nil io.Reader) = nil, want error")
+			t.Error("DecodeDeferred(io.Reader) = nil, want error")
 		}
 	})
 }
@@ -851,50 +840,11 @@ func TestComponent_Default(t *testing.T) {
 		t.Errorf("SetDefault after mutating schema slice = %v, %v", dstClone.Bytes, err)
 	}
 
-	// SetDefault into pre-populated/nested/cyclic any targets.
+	// SetDefault into a pre-populated any overwrites without mutating the previous target.
 	strTarget := "old"
-	var innerNil any
-	for name, tc := range map[string]struct {
-		setup func(*S)
-		ok    func(*S) bool
-	}{
-		"NonNilValue": {
-			setup: func(s *S) { s.Open = "old" },
-			ok:    func(s *S) bool { return s.Open == "hi" },
-		},
-		"PtrInAny": {
-			setup: func(s *S) { s.Open = &strTarget },
-			ok:    func(*S) bool { return strTarget == "hi" },
-		},
-		"PtrToNilAny": {
-			setup: func(s *S) { s.Open = &innerNil },
-			ok:    func(s *S) bool { return innerNil == "hi" && s.Open == &innerNil },
-		},
-		"NilPtrToAny": {
-			setup: func(s *S) { s.Open = (*any)(nil) },
-			ok: func(s *S) bool {
-				p, ok := s.Open.(*any)
-				return ok && p != nil && *p == "hi"
-			},
-		},
-		"SelfCycle": {
-			setup: func(s *S) { s.Open = &s.Open },
-			ok:    func(s *S) bool { return s.Open == "hi" },
-		},
-		"TwoStepCycle": {
-			setup: func(s *S) {
-				var other any
-				s.Open = &other
-				other = &s.Open
-			},
-			ok: func(s *S) bool { return s.Open == "hi" },
-		},
-	} {
-		var s S
-		tc.setup(&s)
-		if err := b.Components[4].SetDefault(reflect.ValueOf(&s).Elem()); err != nil || !tc.ok(&s) {
-			t.Errorf("%s: SetDefault = (%#v, %v)", name, s.Open, err)
-		}
+	s := S{Open: &strTarget}
+	if err := b.Components[4].SetDefault(reflect.ValueOf(&s).Elem()); err != nil || s.Open != "hi" || strTarget != "old" {
+		t.Errorf("SetDefault(pre-populated any) = (%#v, target=%q, %v), want \"hi\", target=\"old\"", s.Open, strTarget, err)
 	}
 
 	// Default Go type selection and overflow for nil any, and non-empty interface rejection.
@@ -1183,6 +1133,30 @@ func TestBindType_Errors(t *testing.T) {
 	intS := &asn1.Schema{Builtin: asn1.BuiltinInteger}
 	seqOfInt := &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: intS}}
 
+	choiceOneInt := &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intS}}}
+	choiceTwoInt := &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intS}, {Name: "b", Schema: intS}}}
+	type dupChoiceAlts struct {
+		asn1.Choice
+		A *int
+		B *int
+	}
+	type dupChoiceIface interface {
+		isDup(_ asn1.ChoiceOf[dupChoiceAlts])
+	}
+	type unimplChoiceAlts struct {
+		asn1.Choice
+		A *int
+	}
+	type unimplChoiceIface interface {
+		isUnimpl(_ asn1.ChoiceOf[unimplChoiceAlts])
+	}
+	type ifaceAltAlts struct {
+		asn1.Choice
+		A any
+	}
+	type ifaceAltChoice interface {
+		isIfaceAlt(_ asn1.ChoiceOf[ifaceAltAlts])
+	}
 	cases := map[string]struct {
 		typ reflect.Type
 		s   *asn1.Schema
@@ -1196,20 +1170,36 @@ func TestBindType_Errors(t *testing.T) {
 		"NonStructSequence":  {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinSequence}},
 		"NonListSequenceOf":  {reflect.TypeFor[int](), seqOfInt},
 		"IterSeq2":           {reflect.TypeFor[iter.Seq2[int, int]](), seqOfInt},
-		"ChoiceUnsupported":  {reflect.TypeFor[struct{ A *int }](), &asn1.Schema{Builtin: asn1.BuiltinChoice, Components: []asn1.Component{{Name: "a", Schema: intS}}}},
-		"External":           {reflect.TypeFor[struct{}](), &asn1.Schema{Builtin: asn1.BuiltinExternal}},
-		"ConcreteOpen":       {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOpen}},
-		"WrongBool":          {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinBoolean}},
-		"WrongInt":           {reflect.TypeFor[string](), intS},
-		"WrongReal":          {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinReal}},
-		"WrongOctetString":   {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOctetString}},
-		"WrongNull":          {reflect.TypeFor[struct{ A int }](), &asn1.Schema{Builtin: asn1.BuiltinNull}},
-		"WrongBitString":     {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinBitString}},
-		"WrongOID":           {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOID}},
-		"WrongRelativeOID":   {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinRelativeOID}},
-		"WrongString":        {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinUTF8String}},
-		"WrongTime":          {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinUTCTime}},
-		"WrongDuration":      {reflect.TypeFor[int32](), &asn1.Schema{Builtin: asn1.BuiltinDuration}},
+		"ChoiceNonStruct":    {reflect.TypeFor[int](), choiceOneInt},
+		"ChoiceFieldCount":   {reflect.TypeFor[struct{ A *int }](), choiceTwoInt},
+		"ChoiceNonNilable":   {reflect.TypeFor[struct{ A int }](), choiceOneInt},
+		"ChoiceGroup": {reflect.TypeFor[struct {
+			A *int
+			asn1.Extensible
+			G *struct{ B *int } `asn1:"group"`
+		}](), &asn1.Schema{
+			Builtin:    asn1.BuiltinChoice,
+			Extensible: true,
+			Components: []asn1.Component{{Name: "a", Schema: intS}},
+			Extensions: []asn1.Component{{Name: "b", Schema: intS}},
+		}},
+		"ChoiceIfaceDuplicate":     {reflect.TypeFor[dupChoiceIface](), choiceTwoInt},
+		"ChoiceIfaceUnimplemented": {reflect.TypeFor[unimplChoiceIface](), choiceOneInt},
+		"ChoiceIfaceFieldCount":    {reflect.TypeFor[unimplChoiceIface](), choiceTwoInt},
+		"ChoiceIfaceAltIsIface":    {reflect.TypeFor[ifaceAltChoice](), choiceOneInt},
+		"External":                 {reflect.TypeFor[struct{}](), &asn1.Schema{Builtin: asn1.BuiltinExternal}},
+		"ConcreteOpen":             {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOpen}},
+		"WrongBool":                {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinBoolean}},
+		"WrongInt":                 {reflect.TypeFor[string](), intS},
+		"WrongReal":                {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinReal}},
+		"WrongOctetString":         {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOctetString}},
+		"WrongNull":                {reflect.TypeFor[struct{ A int }](), &asn1.Schema{Builtin: asn1.BuiltinNull}},
+		"WrongBitString":           {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinBitString}},
+		"WrongOID":                 {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinOID}},
+		"WrongRelativeOID":         {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinRelativeOID}},
+		"WrongString":              {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinUTF8String}},
+		"WrongTime":                {reflect.TypeFor[int](), &asn1.Schema{Builtin: asn1.BuiltinUTCTime}},
+		"WrongDuration":            {reflect.TypeFor[int32](), &asn1.Schema{Builtin: asn1.BuiltinDuration}},
 		"NonScalarDefault": {reflect.TypeFor[struct{ A []int }](), &asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Components: []asn1.Component{{Name: "a", Schema: seqOfInt, Default: []int{1}}},
@@ -1256,4 +1246,174 @@ func TestSet_UnaddressablePanics(t *testing.T) {
 			fn()
 		})
 	}
+}
+
+type (
+	choiceValAlt  string
+	choicePtrAlt  struct{ N int }
+	choiceBadAlt  int
+	choiceTestAlt struct {
+		asn1.Choice
+		Val *choiceValAlt `asn1:"tag:0"`
+		Ptr *choicePtrAlt `asn1:"tag:1"`
+		asn1.Extensible
+		Ext *choiceValAlt2 `asn1:"tag:2"`
+	}
+	choiceValAlt2 int
+	choiceIface   interface {
+		isChoiceIface(_ asn1.ChoiceOf[choiceTestAlt])
+	}
+)
+
+func (choiceValAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt])  {}
+func (*choicePtrAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt]) {}
+func (choiceValAlt2) isChoiceIface(asn1.ChoiceOf[choiceTestAlt]) {}
+func (choiceBadAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt])  {}
+
+func TestChoice(t *testing.T) {
+	t.Parallel()
+	var cache binding.Cache[struct{}]
+
+	t.Run("FatStruct", func(t *testing.T) {
+		t.Parallel()
+		type C struct {
+			asn1.Choice
+			A *int   `asn1:"tag:0"`
+			B []byte `asn1:"tag:1"`
+			asn1.Extensible
+			C *string `asn1:"tag:2"`
+		}
+		b := mustBind[C](t, &cache, nil)
+		if b.IsDeferred() || b.GetChoice == nil || b.SetChoice == nil {
+			t.Fatalf("unexpected CHOICE binding: deferred=%t", b.IsDeferred())
+		}
+		if len(b.Components) != 2 || len(b.Extensions) != 1 {
+			t.Fatalf("components=%d extensions=%d, want 2, 1", len(b.Components), len(b.Extensions))
+		}
+
+		// Select root and extension alternatives.
+		comp, val, err := b.GetChoice(reflect.ValueOf(C{A: new(5)}))
+		if err != nil || comp != &b.Components[0] || val.Elem().Int() != 5 {
+			t.Errorf("GetChoice(A) = (%v, %v, %v), want (&Components[0], *5, nil)", comp, val, err)
+		}
+		comp, val, err = b.GetChoice(reflect.ValueOf(C{C: new("x")}))
+		if err != nil || comp != &b.Extensions[0] || val.Elem().String() != "x" {
+			t.Errorf("GetChoice(C) = (%v, %v, %v), want (&Extensions[0], *x, nil)", comp, val, err)
+		}
+		if _, _, err := b.GetChoice(reflect.ValueOf(C{})); err == nil {
+			t.Error("GetChoice(empty) = nil, want error")
+		}
+		if _, _, err := b.GetChoice(reflect.ValueOf(C{A: new(1), B: []byte{}})); err == nil {
+			t.Error("GetChoice(multiple) = nil, want error")
+		}
+
+		// SetChoice clears previous alternative when switching.
+		c := C{A: new(7)}
+		altB := &b.Components[1]
+		err = b.SetChoice(reflect.ValueOf(&c).Elem(), altB, func(target reflect.Value) error {
+			return altB.Binding.Set(target, binding.BytesValue(nil))
+		})
+		if err != nil || c.A != nil || c.B == nil || len(c.B) != 0 {
+			t.Errorf("SetChoice(B empty) = %+v, err=%v, want A=nil, B=[]byte{}", c, err)
+		}
+	})
+
+	t.Run("Interface", func(t *testing.T) {
+		t.Parallel()
+		b := mustBind[choiceIface](t, &cache, nil)
+		if b.IsDeferred() || b.GetChoice == nil || b.SetChoice == nil {
+			t.Fatalf("unexpected CHOICE interface binding: deferred=%t", b.IsDeferred())
+		}
+
+		// Select value, pointer-to-value (dereferenced), pointer receiver, extension.
+		var v choiceIface = choiceValAlt("hi")
+		comp, dv, err := b.GetChoice(reflect.ValueOf(&v).Elem())
+		if err != nil || comp != &b.Components[0] || dv.String() != "hi" {
+			t.Errorf("GetChoice(val) = (%v, %v, %v), want (&Components[0], hi, nil)", comp, dv, err)
+		}
+		v = new(choiceValAlt("ptr"))
+		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
+		if err != nil || comp != &b.Components[0] || dv.String() != "ptr" {
+			t.Errorf("GetChoice(*val) = (%v, %v, %v), want (&Components[0], ptr, nil)", comp, dv, err)
+		}
+		v = &choicePtrAlt{N: 9}
+		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
+		if err != nil || comp != &b.Components[1] || dv.Field(0).Int() != 9 {
+			t.Errorf("GetChoice(*ptr) = (%v, %v, %v), want (&Components[1], {9}, nil)", comp, dv, err)
+		}
+		v = choiceValAlt2(4)
+		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
+		if err != nil || comp != &b.Extensions[0] || dv.Int() != 4 {
+			t.Errorf("GetChoice(ext) = (%v, %v, %v), want (&Extensions[0], 4, nil)", comp, dv, err)
+		}
+
+		// Errors: nil interface, typed nil, unlisted type.
+		var nilIface choiceIface
+		if _, _, err := b.GetChoice(reflect.ValueOf(&nilIface).Elem()); err == nil {
+			t.Error("GetChoice(nil) = nil, want error")
+		}
+		var typedNil choiceIface = (*choicePtrAlt)(nil)
+		if _, _, err := b.GetChoice(reflect.ValueOf(&typedNil).Elem()); err == nil {
+			t.Error("GetChoice(typed nil) = nil, want error")
+		}
+		var unlisted choiceIface = choiceBadAlt(1)
+		if _, _, err := b.GetChoice(reflect.ValueOf(&unlisted).Elem()); err == nil {
+			t.Error("GetChoice(unlisted) = nil, want error")
+		}
+
+		// SetChoice produces value for value receiver and pointer for pointer receiver,
+		// and replaces an existing pointer value without unwrapping into it.
+		var target choiceIface = &choicePtrAlt{N: 1}
+		alt0 := &b.Components[0]
+		err = b.SetChoice(reflect.ValueOf(&target).Elem(), alt0, func(dst reflect.Value) error {
+			return alt0.Binding.Set(dst, binding.StringValue("ok"))
+		})
+		if err != nil {
+			t.Fatalf("SetChoice(val) error = %v", err)
+		}
+		if got, ok := target.(choiceValAlt); !ok || got != "ok" {
+			t.Errorf("target = %#v, want choiceValAlt(\"ok\")", target)
+		}
+
+		err = b.SetChoice(reflect.ValueOf(&target).Elem(), &b.Components[1], func(dst reflect.Value) error {
+			dst.Field(0).SetInt(42)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("SetChoice(ptr) error = %v", err)
+		}
+		if got, ok := target.(*choicePtrAlt); !ok || got.N != 42 {
+			t.Errorf("target = %#v, want &choicePtrAlt{N: 42}", target)
+		}
+	})
+
+	t.Run("MatchesTag", func(t *testing.T) {
+		t.Parallel()
+		type Rec struct {
+			asn1.Choice
+			Leaf *int `asn1:"tag:0"`
+			Nest *Rec
+		}
+		intU := mustBind[int](t, &cache, nil).DefaultUse()
+		if !intU.MatchesTag(asn1.TagInteger) || intU.MatchesTag(asn1.TagBoolean) {
+			t.Errorf("int MatchesTag mismatch")
+		}
+		openU := mustBind[any](t, &cache, nil).DefaultUse()
+		if !openU.MatchesTag(asn1.TagBoolean) || !openU.MatchesTag(asn1.ClassContextSpecific|9) {
+			t.Errorf("open MatchesTag mismatch")
+		}
+		recU := mustBind[Rec](t, &cache, nil).DefaultUse()
+		if !recU.MatchesTag(asn1.ClassContextSpecific|0) || recU.MatchesTag(asn1.ClassContextSpecific|1) {
+			t.Errorf("recursive CHOICE MatchesTag mismatch")
+		}
+		customChoiceU := mustBind[valuerSetterMap](t, &cache, &asn1.Schema{
+			Builtin: asn1.BuiltinChoice,
+			Components: []asn1.Component{
+				{Name: "a", Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 0}}, Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
+			},
+		}).DefaultUse()
+		if !customChoiceU.MatchesTag(asn1.ClassContextSpecific|0) || customChoiceU.MatchesTag(asn1.TagInteger) {
+			t.Errorf("custom-codec CHOICE MatchesTag mismatch")
+		}
+	})
 }

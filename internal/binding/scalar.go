@@ -20,6 +20,10 @@ import (
 // values.
 type validator interface{ IsValid() bool }
 
+// emptyBytes is a shared non-nil empty byte slice used when decoding a
+// zero-length OCTET STRING into a nil []byte.
+var emptyBytes = []byte{}
+
 // isScalarBuiltin indicates whether the canonical representation of builtin
 // type b is a scalar value.
 func isScalarBuiltin(b asn1.Builtin) bool {
@@ -60,7 +64,7 @@ func isScalarBuiltin(b asn1.Builtin) bool {
 // newBoolBinding creates a [Binding] for the Go type t and ASN.1 BOOLEAN type.
 func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.Bool {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to BOOLEAN", t)
+		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
 		Kind: KindBool,
@@ -79,7 +83,7 @@ func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
 
 // newIntBinding creates a [Binding] for the Go type t and ASN.1 INTEGER or
 // ENUMERATED type.
-func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newIntBinding(t reflect.Type) (Binding[C], error) {
 	if t == reflect.TypeFor[big.Int]() {
 		return Binding[C]{
 			Kind: KindBigInt,
@@ -192,7 +196,7 @@ func (*Cache[C]) newIntBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 			},
 		}, nil
 	}
-	return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
+	return Binding[C]{}, errCannotBind
 }
 
 // newRealBinding creates a [Binding] for the Go type t and ASN.1 REAL type.
@@ -229,7 +233,7 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 	case reflect.Float64:
 		kind = KindFloat64
 	default:
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to REAL", t)
+		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
 		Kind: kind,
@@ -268,7 +272,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 	needAddrM, hasBinM := implements[encoding.BinaryMarshaler](t)
 	needAddrU, hasBinU := implements[encoding.BinaryUnmarshaler](t)
 	if !isByteSlice && !isByteArray && !hasBinA && !hasBinM && !hasBinU {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to OCTET STRING", t)
+		return Binding[C]{}, errCannotBind
 	}
 
 	b := Binding[C]{Kind: KindBytes}
@@ -283,6 +287,9 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 			}
 			bs := x.Bytes()
 			if v.IsNil() {
+				if bs == nil {
+					bs = emptyBytes
+				}
 				v.SetBytes(bs)
 			} else {
 				v.SetBytes(append(v.Bytes()[:0], bs...))
@@ -357,7 +364,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 // newNullBinding creates a [Binding] for the Go type t and ASN.1 NULL type.
 func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.Struct || t.NumField() != 0 {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to NULL", t)
+		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
 		Kind: KindNull,
@@ -377,7 +384,7 @@ func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
 // STRING type.
 func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.Struct || !t.ConvertibleTo(reflect.TypeFor[asn1.BitString]()) {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to BIT STRING", t)
+		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
 		Kind: KindBitString,
@@ -406,7 +413,7 @@ func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
 // IDENTIFIER or RELATIVE-OID type.
 func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.Slice || !t.ConvertibleTo(reflect.TypeFor[[]uint]()) {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
+		return Binding[C]{}, errCannotBind
 	}
 	if b == asn1.BuiltinOID {
 		return Binding[C]{
@@ -458,7 +465,7 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 // b.
 func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.String {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
+		return Binding[C]{}, errCannotBind
 	}
 	var validate func(string) bool
 	switch b {
@@ -503,7 +510,7 @@ func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], e
 // newTimeBinding creates a [Binding] for the Go type t and ASN.1 TIME type.
 func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
 	if !t.ConvertibleTo(reflect.TypeFor[time.Time]()) {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to %s", t, b)
+		return Binding[C]{}, errCannotBind
 	}
 	var validate func(time.Time) bool
 	switch b {
@@ -547,7 +554,7 @@ func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], err
 // type.
 func (*Cache[C]) newDurationBinding(t reflect.Type) (Binding[C], error) {
 	if t.Kind() != reflect.Int64 {
-		return Binding[C]{}, fmt.Errorf("cannot bind %s to DURATION", t)
+		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
 		Kind: KindDuration,

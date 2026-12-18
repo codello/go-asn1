@@ -367,38 +367,21 @@ func TestPointersAndInterfaces(t *testing.T) {
 		if err := ber.Unmarshal([]byte{0x30, 0x02, 0x05, 0x00}, &vNull); err != nil || vNull.A != (asn1.Null{}) {
 			t.Errorf("Unmarshal(Null into any) = (%#v, %v)", vNull.A, err)
 		}
-		// Pointer inside any.
-		var i int
-		vPtr := struct{ A any }{&i}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x05}, &vPtr); err != nil || i != 5 {
-			t.Errorf("Unmarshal(any(*int)) = (%d, %v)", i, err)
+		// Reusing an any field overwrites its previous value, even with a different type.
+		vReuse := struct{ A any }{int8(5)}
+		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &vReuse); err != nil || vReuse.A != 7 {
+			t.Errorf("Unmarshal(int into any(int8)) = (%#v, %v), want 7", vReuse.A, err)
 		}
-		// Non-pointer value keeps its dynamic type (and rejects mismatched tags).
-		vVal := struct{ A any }{int8(5)}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &vVal); err != nil || vVal.A != int8(7) {
-			t.Errorf("Unmarshal(any(int8)) = (%#v, %v)", vVal.A, err)
+		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x04, 0x01, 0x07}, &vReuse); err != nil || !bytes.Equal(vReuse.A.([]byte), []byte{0x07}) {
+			t.Errorf("Unmarshal(bytes into any(int)) = (%#v, %v), want [7]", vReuse.A, err)
 		}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x04, 0x01, 0x07}, &vVal); !errors.As(err, new(*ber.StructuralError)) {
-			t.Errorf("Unmarshal(mismatch into any(int8)) = %v, want StructuralError", err)
+		// Non-empty non-CHOICE interface can encode its dynamic value, but cannot decode.
+		if got, err := ber.Marshal(struct{ A fmt.Stringer }{asn1.ObjectIdentifier{1, 2, 3}}); err != nil || !bytes.Equal(got, []byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}) {
+			t.Errorf("Marshal(Stringer) = (% X, %v)", got, err)
 		}
-		// Nil concrete pointer inside any is allocated.
-		vNilPtr := struct{ A any }{(*int)(nil)}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &vNilPtr); err != nil {
-			t.Fatalf("Unmarshal(any((*int)(nil))) error = %v", err)
-		} else if p, ok := vNilPtr.A.(*int); !ok || p == nil || *p != 7 {
-			t.Errorf("Unmarshal(any((*int)(nil))) = %#v, want *7", vNilPtr.A)
-		}
-		// Decoding twice into same struct reuses dynamic type cleanly.
-		var vTwice struct{ A any }
-		for _, want := range []int{5, 7} {
-			if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, byte(want)}, &vTwice); err != nil || vTwice.A != want {
-				t.Errorf("Unmarshal twice = (%#v, %v), want %d", vTwice.A, err, want)
-			}
-		}
-		// Non-empty interface: populated succeeds, nil fails.
 		vStr := struct{ A fmt.Stringer }{asn1.ObjectIdentifier{1, 2}}
-		if err := ber.Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &vStr); err != nil || !reflect.DeepEqual(vStr.A, asn1.ObjectIdentifier{1, 2, 3}) {
-			t.Errorf("Unmarshal(Stringer) = (%v, %v)", vStr.A, err)
+		if err := ber.Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &vStr); !errors.As(err, new(*asn1.InvalidDecodeError)) {
+			t.Errorf("Unmarshal(populated Stringer) error = %v, want InvalidDecodeError", err)
 		}
 		if err := ber.Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, new(struct{ A fmt.Stringer })); !errors.As(err, new(*asn1.InvalidDecodeError)) {
 			t.Errorf("Unmarshal(nil Stringer) error = %v, want InvalidDecodeError", err)

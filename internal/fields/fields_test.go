@@ -85,6 +85,7 @@ func TestOf(t *testing.T) {
 		value      any
 		wantNames  []string
 		wantGroups []int
+		choice     bool
 		extensible bool
 		extStart   int
 		extEnd     int
@@ -171,14 +172,6 @@ func TestOf(t *testing.T) {
 			wantNames:  []string{"A", "B", "C"},
 			extensible: true, extStart: 1, extEnd: 2,
 		},
-		"IgnoredExtensionMarker": {
-			value: struct {
-				A int
-				_ asn1.Extensible `asn1:"-"`
-			}{},
-			wantNames: []string{"A"},
-			extStart:  1, extEnd: 1,
-		},
 		"Group": {
 			value: struct {
 				_ asn1.Extensible
@@ -225,6 +218,37 @@ func TestOf(t *testing.T) {
 			wantNames: []string{"X", "A", "B"},
 			extStart:  3, extEnd: 3,
 		},
+		"Choice": {
+			value: struct {
+				asn1.Choice
+				A *int
+				B []byte `asn1:"tag:0"`
+				C any    `asn1:"tag:1"`
+			}{},
+			wantNames: []string{"A", "B", "C"},
+			choice:    true,
+			extStart:  3, extEnd: 3,
+		},
+		"ChoiceExtensible": {
+			value: struct {
+				_ asn1.Choice
+				A *int
+				asn1.Extensible
+				B *string
+			}{},
+			wantNames:  []string{"A", "B"},
+			choice:     true,
+			extensible: true, extStart: 1, extEnd: 2,
+		},
+		"ChoiceTaggedEmbedded": {
+			value: struct {
+				asn1.Choice
+				*Embedded `asn1:"tag:0"`
+			}{},
+			wantNames: []string{"Embedded"},
+			choice:    true,
+			extStart:  1, extEnd: 1,
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -248,6 +272,9 @@ func TestOf(t *testing.T) {
 			}
 			if !slices.Equal(gotGroups, wantGroups) {
 				t.Errorf("field groups = %v, want %v", gotGroups, wantGroups)
+			}
+			if layout.Choice != tt.choice {
+				t.Errorf("Choice = %t, want %t", layout.Choice, tt.choice)
 			}
 			if layout.Extensible != tt.extensible || layout.ExtStart != tt.extStart || layout.ExtEnd != tt.extEnd {
 				t.Errorf("ext = (%t, %d, %d), want (%t, %d, %d)",
@@ -278,6 +305,10 @@ func TestOf_Errors(t *testing.T) {
 		*CycleA
 	}
 	type CycleB struct{ *CycleA }
+	type choiceStruct struct {
+		asn1.Choice
+		A *int
+	}
 	type unexported struct{ A int }
 
 	tests := map[string]any{
@@ -312,6 +343,10 @@ func TestOf_Errors(t *testing.T) {
 		"Extensible/EmbeddedPointer": struct{ *ext }{},
 		"Extensible/Pointer":         struct{ *asn1.Extensible }{},
 		"Extensible/NamedPointer":    struct{ E *asn1.Extensible }{},
+		"Extensible/Ignored": struct {
+			A int
+			_ asn1.Extensible `asn1:"-"`
+		}{},
 
 		"Group/NotPointer": struct {
 			asn1.Extensible
@@ -372,6 +407,64 @@ func TestOf_Errors(t *testing.T) {
 
 		"Cycle/Direct":   CycleA{},
 		"Cycle/Indirect": CycleB{},
+
+		"Choice/Pointer":      struct{ *asn1.Choice }{},
+		"Choice/NamedPointer": struct{ C *asn1.Choice }{},
+		"Choice/Duplicate": struct {
+			_ asn1.Choice
+			_ asn1.Choice
+			A *int
+		}{},
+		"Choice/WithOption": struct {
+			C asn1.Choice `asn1:"optional"`
+			A *int
+		}{},
+		"Choice/Ignored": struct {
+			_ asn1.Choice `asn1:"-"`
+			A *int
+		}{},
+		"Choice/EmbeddedInSeq": struct{ choiceStruct }{},
+		"Choice/InlineInSeq": struct {
+			C choiceStruct `asn1:"inline"`
+		}{},
+		"Choice/GroupInSeq": struct {
+			asn1.Extensible
+			C *choiceStruct `asn1:"group"`
+		}{},
+		"Choice/NonNilable": struct {
+			asn1.Choice
+			A int
+		}{},
+		"Choice/NonNilableBeforeMarker": struct {
+			A int
+			asn1.Choice
+		}{},
+		"Choice/Optional": struct {
+			asn1.Choice
+			A *int `asn1:"optional"`
+		}{},
+		"Choice/Group": struct {
+			asn1.Choice
+			A *int
+			asn1.Extensible
+			G *G `asn1:"group"`
+		}{},
+		"Choice/EmbeddedStruct": struct {
+			asn1.Choice
+			*A
+		}{},
+		"Choice/InlineStruct": struct {
+			asn1.Choice
+			A *A `asn1:"inline"`
+		}{},
+		"Choice/SecondExtensible": struct {
+			asn1.Choice
+			A *int
+			_ asn1.Extensible
+			B *int
+			_ asn1.Extensible
+			C *int
+		}{},
 	}
 	for name, v := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -456,4 +549,62 @@ func TestLookup(t *testing.T) {
 			t.Errorf("Lookup present group field = (%v, %v), want (9, nil)", fv, err)
 		}
 	})
+}
+
+func TestFindChoiceStruct(t *testing.T) {
+	t.Parallel()
+	type alts struct {
+		asn1.Choice
+		A *int
+	}
+	type goodIface interface {
+		Name() string
+		isGood(_ asn1.ChoiceOf[alts])
+	}
+	type multiIface interface {
+		isA(_ asn1.ChoiceOf[alts])
+		isB(_ asn1.ChoiceOf[alts])
+	}
+	type extraArgIface interface {
+		isBad(_ asn1.ChoiceOf[alts], _ int)
+	}
+	type returnIface interface {
+		isBad() asn1.ChoiceOf[alts]
+	}
+	type nonStructIface interface {
+		isBad(_ asn1.ChoiceOf[int])
+	}
+	type ptrSpecIface interface {
+		isBad(_ *asn1.ChoiceOf[alts])
+	}
+	type wrappedSpec struct{ asn1.ChoiceOf[alts] }
+	type wrappedSpecIface interface {
+		isBad(_ wrappedSpec)
+	}
+
+	got, err := fields.FindChoiceStruct(reflect.TypeFor[goodIface]())
+	if err != nil || got != reflect.TypeFor[alts]() {
+		t.Errorf("FindChoiceStruct(goodIface) = (%v, %v), want (%v, nil)", got, err, reflect.TypeFor[alts]())
+	}
+	if got, err := fields.FindChoiceStruct(reflect.TypeFor[any]()); err != nil || got != nil {
+		t.Errorf("FindChoiceStruct(any) = (%v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := fields.FindChoiceStruct(reflect.TypeFor[int]()); err != nil || got != nil {
+		t.Errorf("FindChoiceStruct(int) = (%v, %v), want (nil, nil)", got, err)
+	}
+	for name, typ := range map[string]reflect.Type{
+		"Multiple":  reflect.TypeFor[multiIface](),
+		"ExtraArg":  reflect.TypeFor[extraArgIface](),
+		"Returns":   reflect.TypeFor[returnIface](),
+		"NonStruct": reflect.TypeFor[nonStructIface](),
+		"Pointer":   reflect.TypeFor[ptrSpecIface](),
+		"Wrapped":   reflect.TypeFor[wrappedSpecIface](),
+	} {
+		t.Run("Error/"+name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := fields.FindChoiceStruct(typ); err == nil {
+				t.Errorf("FindChoiceStruct(%s) error = nil, want error", typ)
+			}
+		})
+	}
 }

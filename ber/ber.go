@@ -13,7 +13,7 @@
 // and [CER] options (or the [codello.dev/asn1/der] and [codello.dev/asn1/cer]
 // packages) to restrict BER to DER or CER.
 //
-// When decoding an open type ([asn1.BuiltinOpen]) into a nil any, BER decodes
+// When decoding an open type ([asn1.BuiltinOpen]) into any, BER decodes
 // recognized universal tags to their corresponding Go types. Unrecognized types
 // or non-universal tags are decoded as [RawValue].
 //

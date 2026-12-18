@@ -275,6 +275,8 @@ func planConcrete(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value
 		return planStruct(p, b, dv, valueTag)
 	case asn1.BuiltinSequenceOf, asn1.BuiltinSetOf:
 		return planList(p, b, dv, valueTag)
+	case asn1.BuiltinChoice:
+		return planChoice(p, b, dv)
 	}
 	if b.Get == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
@@ -304,7 +306,7 @@ func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 			if !present {
 				continue
 			}
-			fv, err := comp.Field(dv, false)
+			fv, err := comp.Field(dv)
 			if err != nil {
 				return &EncodeError{dv, err}
 			}
@@ -315,6 +317,18 @@ func planStruct(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	}
 	p.endConstructed()
 	return nil
+}
+
+// planChoice plans the BER encoding of a CHOICE value dv.
+func planChoice(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value) error {
+	if b.GetChoice == nil {
+		return &asn1.UnsupportedTypeError{Type: b.Type}
+	}
+	comp, av, err := b.GetChoice(dv)
+	if err != nil {
+		return &EncodeError{dv, err}
+	}
+	return planValue(p, comp.Use, av)
 }
 
 // planList plans the BER encoding of a SEQUENCE OF or SET OF value dv.

@@ -63,6 +63,15 @@
 // are ignored. Embedded structs without a tag number, as well as fields marked
 // with `asn1:"inline"`, are flattened into the surrounding struct.
 //
+// An ASN.1 CHOICE maps to one of two native Go representations:
+//
+//   - A choice struct ("fat struct") with one nilable exported field (pointer,
+//     slice, interface, or [iter.Seq]) per alternative, corresponding to
+//     [Schema.Components] and [Schema.Extensions]. The selected alternative is
+//     the unique non-nil value in the struct. iter.Seq cannot be decoded.
+//   - A choice interface (a Go interface with a [ChoiceOf] marker method). The
+//     selected alternative is the dynamic value of the interface.
+//
 // The following behavior applies to all encoding rules:
 //
 //   - A component with a DEFAULT value is omitted during encoding if its Go
@@ -86,9 +95,9 @@
 //     length to match the array length exactly.
 //   - For integer types used with [BuiltinInteger] or [BuiltinEnumerated], an
 //     IsValid() bool method is called to validate values.
-//   - For interface values, encoding uses the dynamic value. Decoding into a
-//     non-nil interface decodes into its dynamic type, while decoding into a
-//     nil empty interface chooses a default Go type for the ASN.1 type.
+//   - For non-choice interface values, encoding uses the dynamic value.
+//     Decoding into an empty interface (any) sets the interface to a default Go
+//     type for the ASN.1 type.
 //
 // A Go type whose layout does not match a native Go type for its [Schema] can
 // still participate in encoding and decoding in two ways:
@@ -101,9 +110,6 @@
 //
 // # Limitations
 //
-//   - Currently the ASN.1 CHOICE type is not natively supported. Support can be
-//     added by implementing custom encoding and decoding for the encoding rules in
-//     use.
 //   - DEFAULT values are only supported for scalar types.
 //   - The time types of this package can only represent values that [time.Time] can
 //     represent. Values outside of that range are not supported.

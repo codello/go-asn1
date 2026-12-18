@@ -469,9 +469,6 @@ func TestSchemaFor_Error(t *testing.T) {
 		"StructTag": schemaError[struct {
 			A int `asn1:"bad"`
 		}](),
-		"ImplicitOnOpen": schemaError[struct {
-			A any `asn1:"tag:0"`
-		}](),
 		"SelfPointer":       schemaError[selfPointer](),
 		"NilDefiner":        schemaError[nilDefiner](),
 		"DirectRef":         schemaError[directRef](),
@@ -550,5 +547,128 @@ func TestSchemaFor_Caching(t *testing.T) {
 		if got != schemas[0] {
 			t.Fatal("concurrent SchemaFor() returned different pointers")
 		}
+	}
+}
+
+type (
+	taggedChoiceAlts struct {
+		asn1.Choice
+		A *int    `asn1:"tag:0"`
+		B *string `asn1:"tag:1"`
+	}
+	taggedChoiceIface interface {
+		isTaggedChoice(_ asn1.ChoiceOf[taggedChoiceAlts])
+	}
+	plainDefinerAlts struct {
+		A int
+		B string
+	}
+	plainDefinerChoiceIface interface {
+		isPlainDefiner(_ asn1.ChoiceOf[plainDefinerAlts])
+	}
+	badChoiceBuiltinAlts struct {
+		asn1.Choice
+		A *int
+	}
+	badChoiceBuiltinIface interface {
+		isBadBuiltin(_ asn1.ChoiceOf[badChoiceBuiltinAlts])
+	}
+)
+
+func (taggedChoiceAlts) ASN1Schema() *asn1.Schema {
+	return asn1.ReflectSchema[taggedChoiceAlts](asn1.Explicit(app0))
+}
+func (plainDefinerAlts) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{Name: "a", Schema: asn1.ComponentSchema[int]()},
+			{Name: "b", Schema: asn1.ComponentSchema[string]()},
+		},
+	}
+}
+func (badChoiceBuiltinAlts) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{Builtin: asn1.BuiltinSequence}
+}
+
+func TestSchemaFor_Choice(t *testing.T) {
+	t.Parallel()
+	type filter struct {
+		asn1.Choice
+		And []filter `asn1:"tag:0"`
+		Not *filter  `asn1:"explicit,tag:2"`
+		asn1.Extensible
+		Eq *string `asn1:"tag:3"`
+	}
+	type opAlts struct {
+		asn1.Choice
+		Bind   *bindReq `asn1:"application,tag:0"`
+		Search *string  `asn1:"tag:3"`
+	}
+	type protocolOp interface {
+		isProtocolOp(_ asn1.ChoiceOf[opAlts])
+	}
+	type wrapper struct {
+		TaggedCh taggedChoiceIface `asn1:"tag:3"`
+	}
+
+	fs := schemaFor[filter](t)
+	if fs.Builtin != asn1.BuiltinChoice || fs.Tag() != 0 || !fs.Extensible {
+		t.Fatalf("filter = %+v, want untagged extensible CHOICE", fs)
+	}
+	if len(fs.Components) != 2 || len(fs.Extensions) != 1 {
+		t.Fatalf("filter components=%d extensions=%d, want 2, 1", len(fs.Components), len(fs.Extensions))
+	}
+	if not := fs.Components[1]; not.Schema != fs || !slices.Equal(not.Taggings, []asn1.Tagging{{Tag: ctx2, Explicit: true}}) {
+		t.Errorf("filter.Not = %+v, want recursive [2] EXPLICIT", not)
+	}
+
+	op := schemaFor[protocolOp](t)
+	if op.Builtin != asn1.BuiltinChoice || op.Name != "protocolOp" || len(op.Components) != 2 {
+		t.Errorf("protocolOp = %+v", op)
+	}
+
+	tc := schemaFor[taggedChoiceIface](t)
+	if tc.Builtin != asn1.BuiltinChoice || !slices.Equal(tc.Taggings, []asn1.Tagging{{Tag: app0, Explicit: true}}) {
+		t.Errorf("taggedChoiceIface = %+v, want [APPLICATION 0] EXPLICIT CHOICE", tc)
+	}
+	// ReflectSchema ignores SchemaDefiner on the alternatives struct.
+	if rs := asn1.ReflectSchema[taggedChoiceIface](); rs.Builtin != asn1.BuiltinChoice || len(rs.Taggings) != 0 {
+		t.Errorf("ReflectSchema[taggedChoiceIface] = %+v, want untagged CHOICE", rs)
+	}
+	// SchemaDefiner on T does not require asn1.Choice or nilable fields on T.
+	if pd := schemaFor[plainDefinerChoiceIface](t); pd.Builtin != asn1.BuiltinChoice || len(pd.Components) != 2 {
+		t.Errorf("plainDefinerChoiceIface = %+v, want 2-alternative CHOICE", pd)
+	}
+	if ws := schemaFor[wrapper](t); ws.Components[0].Taggings[0].Explicit {
+		t.Errorf("TaggedCh tagging = %v, want IMPLICIT (replaces outer tag)", ws.Components[0].Taggings)
+	}
+
+	type nonChoiceStruct struct{ A *int }
+	type missingMarkerIface interface {
+		isBad(_ asn1.ChoiceOf[nonChoiceStruct])
+	}
+	type implicitChoice struct {
+		F filter `asn1:"tag:0"`
+	}
+	type implicitIface struct {
+		Op protocolOp `asn1:"tag:0"`
+	}
+	type implicitOpen struct {
+		Open any `asn1:"tag:0"`
+	}
+	for name, err := range map[string]error{
+		"MissingChoice":  schemaError[missingMarkerIface](),
+		"AltsWrongType":  schemaError[badChoiceBuiltinIface](),
+		"ImplicitChoice": schemaError[implicitChoice](),
+		"ImplicitIface":  schemaError[implicitIface](),
+		"ImplicitOpen":   schemaError[implicitOpen](),
+	} {
+		t.Run("Error/"+name, func(t *testing.T) {
+			t.Parallel()
+			if err == nil {
+				t.Error("SchemaFor() error = nil, want error")
+			}
+		})
 	}
 }

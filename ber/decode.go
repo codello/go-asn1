@@ -36,10 +36,6 @@ type Unmarshaler interface {
 }
 
 var (
-	// errTagMismatch indicates that a Go type does not match a data value. It is
-	// returned before any part of the data value is read.
-	errTagMismatch = errors.New("tag does not match")
-
 	// errConstructed indicates the constructed encoding of a type that only
 	// supports the primitive encoding.
 	errConstructed = errors.New("constructed encoding")
@@ -136,9 +132,7 @@ func (e *StructuralError) Unwrap() error {
 
 //region decoding of data values
 
-// decodeValue decodes the next data value of d into v at use site u. If the
-// schema of u does not match the data value, decodeValue returns an error
-// wrapping errTagMismatch before reading any part of the data value.
+// decodeValue decodes the next data value of d into v at use site u.
 func decodeValue(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value) error {
 	h, err := d.PeekHeader()
 	if err != nil {
@@ -160,7 +154,7 @@ func decodeValueHeader(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value
 	if len(u.ExplicitTags) > 0 {
 		if h.Tag != u.ExplicitTags[0] {
 			return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s: %w", u.ExplicitTags[0], errTagMismatch)}
+				Err: fmt.Errorf("expected %s", u.ExplicitTags[0])}
 		}
 		return decodeExplicit(d, b, v, h, u.ExplicitTags, u.ValueTag)
 	}
@@ -199,7 +193,7 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 	case len(explicitTags) > 1:
 		if inner.Tag != explicitTags[1] {
 			return &StructuralError{Tag: inner.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s: %w", explicitTags[1], errTagMismatch)}
+				Err: fmt.Errorf("expected %s", explicitTags[1])}
 		}
 		if err = decodeExplicit(d, b, v, inner, explicitTags[1:], valueTag); err != nil {
 			return err
@@ -225,19 +219,18 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 func decodeUnwrapped(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, valueTag asn1.Tag) error {
 	if valueTag != 0 && h.Tag != valueTag {
 		return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-			Err: fmt.Errorf("expected %s: %w", valueTag, errTagMismatch)}
+			Err: fmt.Errorf("expected %s", valueTag)}
 	}
 	offset := d.InputOffset()
 	var err error
 	if b.IsDeferred() {
-		err = decodeDeferred(d, b, v, h)
+		err = b.DecodeDeferred(v, func(u binding.Use[*berCodec], target reflect.Value) error {
+			return decodeValue(d, u, target)
+		}, func(dv reflect.Value) error {
+			return decodeOpenAny(d, dv, h)
+		})
 	} else {
-		var dv reflect.Value
-		dv, err = binding.Alloc(v)
-		if err != nil {
-			return &asn1.InvalidDecodeError{Value: v, Err: err}
-		}
-		err = decodeConcrete(d, b, dv)
+		err = decodeConcrete(d, b, v, h)
 	}
 	if err == nil {
 		err = tlvinternal.FinishPrimitive(d)
@@ -253,41 +246,31 @@ func decodeUnwrapped(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Va
 	return err
 }
 
-// decodeDeferred decodes into an interface value v (possibly through pointers).
-func decodeDeferred(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
-	// For an untagged open type holding a concrete dynamic type, verify the
-	// concrete type's tag before allocating any nil pointers inside v.
-	var ct reflect.Type
-	if b.Schema.Builtin == asn1.BuiltinOpen {
-		ct = binding.DynamicType(v)
-	}
-	if ct != nil {
-		cb, err := bindings.BindType(ct, nil)
+// decodeConcrete decodes the next data value of d into v using non-deferred
+// binding b. h is the next header of d.
+func decodeConcrete(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+	if b.Codec != nil && b.Codec.unmarshal != nil {
+		dv, err := binding.Alloc(v)
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: v, Err: err}
 		}
-		if want := cb.Schema.Tag(); want != 0 && h.Tag != want {
-			return &StructuralError{Tag: h.Tag, Type: ct, ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s: %w", want, errTagMismatch)}
-		}
-	}
-	return b.DecodeDeferred(v, func(u binding.Use[*berCodec], target reflect.Value) error {
-		return decodeValue(d, u, target)
-	}, func(dv reflect.Value) error {
-		return decodeOpenAny(d, dv, h)
-	})
-}
-
-// decodeConcrete decodes the next data value of d into the settable concrete
-// value dv using binding b.
-func decodeConcrete(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
-	if b.Codec != nil && b.Codec.unmarshal != nil {
 		return b.Codec.unmarshal(d, dv)
 	}
 	if b.ValueSetter != nil {
+		dv, err := binding.Alloc(v)
+		if err != nil {
+			return &asn1.InvalidDecodeError{Value: v, Err: err}
+		}
 		return b.InvokeValueSetter(dv, func(u binding.Use[*berCodec], tdv reflect.Value) error {
 			return decodeValue(d, u, tdv)
 		})
+	}
+	if b.Schema.Builtin == asn1.BuiltinChoice {
+		return decodeChoice(d, b, v, h)
+	}
+	dv, err := binding.Alloc(v)
+	if err != nil {
+		return &asn1.InvalidDecodeError{Value: v, Err: err}
 	}
 	switch b.Schema.Builtin {
 	case asn1.BuiltinSequence, asn1.BuiltinSet:
@@ -336,7 +319,7 @@ var universalTypes = map[asn1.Tag]universalType{
 	asn1.TagDuration:        {reflect.TypeFor[time.Duration](), &asn1.Schema{Builtin: asn1.BuiltinDuration}},
 }
 
-// decodeOpenAny decodes the next data value of d into the nil any value v,
+// decodeOpenAny decodes the next data value of d into the any value v,
 // choosing the Go type from the wire tag h.Tag.
 func decodeOpenAny(d *tlv.Decoder, v reflect.Value, h tlv.Header) error {
 	ut, ok := universalTypes[h.Tag]
@@ -348,7 +331,7 @@ func decodeOpenAny(d *tlv.Decoder, v reflect.Value, h tlv.Header) error {
 		return &asn1.InvalidDecodeError{Value: v, Err: err}
 	}
 	x := reflect.New(ut.typ).Elem()
-	if err = decodeConcrete(d, cb, x); err != nil {
+	if err = decodeConcrete(d, cb, x, h); err != nil {
 		return err
 	}
 	v.Set(x)
@@ -372,7 +355,7 @@ func decodeStruct(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 		if err = decodeComponents(d, b.Type, dv, b.Extensions, true); err != nil {
 			return err
 		}
-		if err = skipExtensions(d, dv, b.Components2); err != nil {
+		if err = skipExtensions(d, b.Components2); err != nil {
 			return err
 		}
 		if err = decodeComponents(d, b.Type, dv, b.Components2, false); err != nil {
@@ -414,7 +397,7 @@ func decodeComponents(d *tlv.Decoder, typ reflect.Type, dv reflect.Value, comps 
 		if err != nil {
 			return err
 		}
-		if next.Tag == tlv.TagEndOfContents {
+		if next.Tag == tlv.TagEndOfContents || (optional && !comp.MatchesTag(next.Tag)) {
 			if !optional {
 				return &StructuralError{Type: typ, Err: errors.New("not enough values")}
 			}
@@ -427,21 +410,11 @@ func decodeComponents(d *tlv.Decoder, typ reflect.Type, dv reflect.Value, comps 
 			continue
 		}
 
-		fv, err := comp.Field(dv, true)
+		fv, err := comp.AllocField(dv)
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: dv, Err: err}
 		}
-		offset := d.InputOffset()
-		err = decodeValueHeader(d, comp.Use, fv, next)
-		if optional && errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
-			if comp.SetDefault != nil {
-				if err = comp.SetDefault(dv); err != nil {
-					return &StructuralError{Type: typ, Err: err}
-				}
-			}
-			i++
-			continue
-		} else if err != nil {
+		if err = decodeValueHeader(d, comp.Use, fv, next); err != nil {
 			return err
 		}
 		i++
@@ -465,21 +438,16 @@ func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*be
 		if err != nil {
 			return err
 		}
-		if h.Tag == tlv.TagEndOfContents || !matchesComponent(comp, dv, h.Tag) {
+		if h.Tag == tlv.TagEndOfContents || !comp.MatchesTag(h.Tag) {
 			missing = missing || !optional
 			continue
 		}
 		// Match found: allocate the group pointer on demand and decode.
-		fv, err := comp.Field(dv, true)
+		fv, err := comp.AllocField(dv)
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: dv, Err: err}
 		}
-		offset := d.InputOffset()
-		err = decodeValueHeader(d, comp.Use, fv, h)
-		if errors.Is(err, errTagMismatch) && d.InputOffset() == offset {
-			missing = missing || !optional
-			continue
-		} else if err != nil {
+		if err = decodeValueHeader(d, comp.Use, fv, h); err != nil {
 			return err
 		}
 		present = true
@@ -501,37 +469,31 @@ func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*be
 	return nil
 }
 
-// matchesComponent reports whether a data value with the given tag matches the
-// component comp in a struct value dv. This function does not allocate nil
-// pointers.
-func matchesComponent(comp *binding.Component[*berCodec], dv reflect.Value, tag asn1.Tag) bool {
-	if want := comp.Tag(); want != 0 {
-		return tag == want
+// decodeChoice decodes a BER CHOICE data value into v using binding b. h is the
+// header of the CHOICE data value peeked from d.
+func decodeChoice(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+	if b.SetChoice == nil {
+		return &asn1.InvalidDecodeError{Value: v}
 	}
-	if !comp.Binding.IsDeferred() {
-		return true
+	for _, list := range [2][]binding.Component[*berCodec]{b.Components, b.Extensions} {
+		for i := range list {
+			comp := &list[i]
+			if comp.MatchesTag(h.Tag) {
+				return b.SetChoice(v, comp, func(target reflect.Value) error {
+					return decodeValueHeader(d, comp.Use, target, h)
+				})
+			}
+		}
 	}
-	fv, err := comp.Field(dv, false)
-	if err != nil || !fv.IsValid() {
-		return true
-	}
-	ct := binding.DynamicType(fv)
-	if ct == nil {
-		return true
-	}
-	cb, err := bindings.BindType(ct, nil)
-	if err != nil {
-		return true
-	}
-	want := cb.Schema.Tag()
-	return want == 0 || tag == want
+	return &StructuralError{Tag: h.Tag, Type: b.Type, ByteOffset: d.InputOffset(),
+		Err: errors.New("unexpected tag for CHOICE")}
 }
 
 // skipExtensions skips unknown extension additions at the extension insertion
 // point, stopping at end-of-contents or when a tag matches a component in
 // remaining up to and including the first mandatory component (Rec. ITU-T
 // X.680, section 25.7).
-func skipExtensions(d *tlv.Decoder, dv reflect.Value, remaining []binding.Component[*berCodec]) error {
+func skipExtensions(d *tlv.Decoder, remaining []binding.Component[*berCodec]) error {
 	for {
 		h, err := d.PeekHeader()
 		if err != nil || h.Tag == tlv.TagEndOfContents {
@@ -539,7 +501,7 @@ func skipExtensions(d *tlv.Decoder, dv reflect.Value, remaining []binding.Compon
 		}
 		for i := range remaining {
 			comp := &remaining[i]
-			if matchesComponent(comp, dv, h.Tag) {
+			if comp.MatchesTag(h.Tag) {
 				return nil
 			}
 			sc := comp.Schema

@@ -21,12 +21,81 @@ import (
 // Extensible corresponds to the ASN.1 extension marker. A struct field of type
 // Extensible is an extension marker at the position of the field. The field can
 // be embedded or have the name "_". For details see Rec. ITU-T X.680, sections
-// 25 and 52.
+// 25, 29, and 52.
 //
 // During decoding, an extension addition can be absent, also if it is not
 // marked as optional. An embedded or inlined struct must not have an extension
 // marker.
 type Extensible struct{}
+
+// Choice marks a Go struct as an ASN.1 CHOICE for [ReflectSchema] (and as the
+// alternatives type for [ChoiceOf]). For details see Rec. ITU-T X.680, section
+// 29.
+//
+//	// GeneralName ::= CHOICE {
+//	//     dNSName   [2] IMPLICIT IA5String,
+//	//     iPAddress [7] IMPLICIT OCTET STRING
+//	// }
+//	type GeneralName struct {
+//		asn1.Choice
+//		DNSName   *asn1.IA5String `asn1:"tag:2"`
+//		IPAddress []byte          `asn1:"tag:7"`
+//	}
+//
+// Each exported field must have a nilable type (pointer, slice, interface, or
+// [iter.Seq]). iter.Seq is supported only for encoding. Embedded and inline
+// structs, optional fields, extension groups, and a second [Extensible] marker
+// are not permitted.
+type Choice struct{}
+
+// ChoiceOf marks a Go interface as a choice interface whose alternatives are
+// defined by the struct T. ChoiceOf is never instantiated at runtime.
+//
+// A choice interface must declare a marker method on the interface taking
+// ChoiceOf[T] as its single parameter. Each alternative type of the choice
+// implements that method:
+//
+//	type protocolOpAlts struct {
+//		asn1.Choice
+//		BindRequest   *BindRequest   `asn1:"application,tag:0"`
+//		SearchRequest *SearchRequest `asn1:"application,tag:3"`
+//	}
+//
+//	type ProtocolOp interface {
+//		isProtocolOp(asn1.ChoiceOf[protocolOpAlts])
+//	}
+//
+//	func (*BindRequest) isProtocolOp(asn1.ChoiceOf[protocolOpAlts])   {}
+//	func (*SearchRequest) isProtocolOp(asn1.ChoiceOf[protocolOpAlts]) {}
+//
+// T must follow the contract of [Choice] for [ReflectSchema], with these
+// additional restrictions:
+//
+//   - Each exported field of T must have a unique concrete type (after
+//     dereferencing pointers).
+//   - Each alternative type must implement the choice interface (with a value
+//     or pointer receiver).
+//
+// The receiver of the marker method determines the concrete Go type produced
+// during decoding. If T implements [SchemaDefiner], it must return a
+// [BuiltinChoice] schema that matches the fields of T.
+//
+// When passing a choice interface value to a function that accepts any (such as
+// an encoding function or [Valuer.ASN1Value]), pass a pointer to the interface
+// variable (for example, &op). Passing the interface value directly drops the
+// interface type and uses the dynamic value's type instead, which is usually
+// not what you want.
+type ChoiceOf[T any] struct {
+	_ func(T)
+}
+
+// choiceSpec is implemented by [ChoiceOf] so reflection can recognize CHOICE
+// interface marker methods without matching unrelated types.
+type choiceSpec interface {
+	isChoiceSpec()
+}
+
+func (ChoiceOf[T]) isChoiceSpec() {}
 
 // SchemaDefiner is implemented by types that define their own ASN.1 [Schema].
 // The ASN1Schema method is called on a zero value (or a pointer to a zero value
@@ -43,7 +112,8 @@ type SchemaDefiner interface {
 // Valuer is implemented by Go types that convert themselves to another Go value
 // for ASN.1 encoding. The type of the value returned from ASN1Value must be a
 // native type for the [Builtin] of the receiver's [Schema]. See [Builtin] for
-// an exhaustive list of native types.
+// an exhaustive list of native types. To return a choice interface value,
+// return a pointer to the interface variable (see [ChoiceOf]).
 //
 // ASN1Value must not have side effects.
 type Valuer interface {
@@ -127,18 +197,20 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //   - string maps to [BuiltinUTF8String] (UTF8String).
 //   - [time.Time] maps to [BuiltinTime] (TIME).
 //   - [time.Duration] maps to [BuiltinDuration] (DURATION).
-//   - Interface types map to [BuiltinOpen] (open type).
 //   - Byte slices, byte arrays, and types implementing
 //     [encoding.BinaryAppender], [encoding.BinaryMarshaler], or
 //     [encoding.BinaryUnmarshaler] map to [BuiltinOctetString] (OCTET STRING).
 //   - Other slices, arrays, and [iter.Seq] functions map to [BuiltinSequenceOf]
 //     (SEQUENCE OF).
-//   - Structs map to [BuiltinSequence] (SEQUENCE).
+//   - Choice structs (see [Choice]) map to [BuiltinChoice] (CHOICE).
+//   - Choice interfaces (see [ChoiceOf]) map to [BuiltinChoice] (CHOICE).
+//   - Other struct types map to [BuiltinSequence] (SEQUENCE).
+//   - Other interface types map to [BuiltinOpen] (open type).
 //
-// Exported struct fields define the components of the SEQUENCE in order of
-// definition, following the struct layout rules described in the package
-// documentation. Fields of type [Extensible] place an ASN.1 extension marker at
-// that position.
+// Exported struct fields define the components of a SEQUENCE or alternatives of
+// the CHOICE in order of definition, following the struct layout rules
+// described in the package documentation. Fields of type [Extensible] place an
+// ASN.1 extension marker at that position.
 //
 // Struct fields may carry an `asn1` struct tag with comma-separated options:
 //
@@ -174,7 +246,11 @@ func ComponentSchema[T any]() *Schema {
 	return &Schema{ref: schemas.nodeFor(reflect.TypeFor[T]())}
 }
 
-func init() { fields.ExtensibleType = reflect.TypeFor[Extensible]() }
+func init() {
+	fields.ExtensibleType = reflect.TypeFor[Extensible]()
+	fields.ChoiceType = reflect.TypeFor[Choice]()
+	fields.ChoiceSpecType = reflect.TypeFor[choiceSpec]()
+}
 
 // reflectSchema returns the schema derived from the Go type t. It ignores any
 // SchemaDefiner implementation on t and uses unresolved [ComponentSchema]
@@ -213,7 +289,26 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 	case reflect.String:
 		return &Schema{Builtin: BuiltinUTF8String}, nil
 	case reflect.Interface:
-		return &Schema{Builtin: BuiltinOpen}, nil
+		alts, err := fields.FindChoiceStruct(t)
+		if err != nil {
+			return nil, err
+		}
+		if alts == nil {
+			return &Schema{Builtin: BuiltinOpen}, nil
+		}
+		layout, err := fields.Of[Tag](alts)
+		if err != nil {
+			return nil, err
+		}
+		if !layout.Choice {
+			return nil, fmt.Errorf("asn1.ChoiceOf type argument %s must embed asn1.Choice", alts)
+		}
+		return &Schema{
+			Builtin:    BuiltinChoice,
+			Components: reflectComponents(layout.Fields[:layout.ExtStart]),
+			Extensible: layout.Extensible,
+			Extensions: reflectComponents(layout.Fields[layout.ExtStart:layout.ExtEnd]),
+		}, nil
 	case reflect.Slice, reflect.Array:
 		if t.Elem() == reflect.TypeFor[byte]() {
 			return &Schema{Builtin: BuiltinOctetString}, nil
@@ -228,8 +323,12 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 		if err != nil {
 			return nil, err
 		}
+		builtin := BuiltinSequence
+		if layout.Choice {
+			builtin = BuiltinChoice
+		}
 		return &Schema{
-			Builtin:     BuiltinSequence,
+			Builtin:     builtin,
 			Components:  reflectComponents(layout.Fields[:layout.ExtStart]),
 			Extensible:  layout.Extensible,
 			Extensions:  reflectComponents(layout.Fields[layout.ExtStart:layout.ExtEnd]),
@@ -329,19 +428,35 @@ func (n *schemaNode) resolve(resolved map[*schemaNode]bool) error {
 // build computes n.schema by either calling ASN1Schema on n.typ or deriving the
 // schema via [ReflectSchema]. Any error is recorded in n.err.
 func (n *schemaNode) build() {
+	// Record an error if ASN1Schema panics so subsequent SchemaFor calls
+	// don't observe an empty schema.
+	defer func() {
+		if r := recover(); r != nil {
+			n.err = fmt.Errorf("ASN1Schema panicked: %v", r)
+			panic(r)
+		}
+	}()
+	definer := n.typ
+	var alts reflect.Type
+	if n.typ.Kind() == reflect.Interface {
+		var err error
+		if alts, err = fields.FindChoiceStruct(n.typ); err != nil {
+			n.err = err
+			return
+		}
+		if alts != nil {
+			definer = alts
+		}
+	}
 	var s *Schema
-	if reflect.PointerTo(n.typ).Implements(reflect.TypeFor[SchemaDefiner]()) {
-		// Record an error if ASN1Schema panics so subsequent SchemaFor calls
-		// don't observe an empty schema.
-		defer func() {
-			if r := recover(); r != nil {
-				n.err = fmt.Errorf("ASN1Schema panicked: %v", r)
-				panic(r)
-			}
-		}()
-		s = reflect.New(n.typ).Interface().(SchemaDefiner).ASN1Schema()
+	if reflect.PointerTo(definer).Implements(reflect.TypeFor[SchemaDefiner]()) {
+		s = reflect.New(definer).Interface().(SchemaDefiner).ASN1Schema()
 		if s == nil {
 			n.err = errors.New("ASN1Schema returned nil")
+			return
+		}
+		if alts != nil && s.Builtin != BuiltinChoice {
+			n.err = fmt.Errorf("CHOICE alternatives schema must have BuiltinChoice, got %s", s.Builtin)
 			return
 		}
 	} else {

@@ -70,7 +70,7 @@ const (
 	BuiltinTimeOfDay                           // time.Time
 	BuiltinDateTime                            // time.Time
 	BuiltinDuration                            // time.Duration
-	BuiltinChoice                              // not natively supported
+	BuiltinChoice                              // choice struct, choice interface
 	BuiltinOpen                                // any
 
 	builtinEnd // sentinel for validation
