@@ -10,6 +10,12 @@ const (
 	FlagBERCanonicalTimes                             // time types use the canonical form
 	FlagBERZeroUnusedBits                             // the unused bits of a BIT STRING are zero
 	FlagBERNormalizedReals                            // REAL values are normalized
+
+	// Presence flags for non-bool options.
+	flagBERTrueByte
+	flagBERSetOrder
+	flagBERSegmentSize
+	flagBERPrimitiveStrings
 )
 
 // TrueByte returns the byte of the WithTrueByte option. If o does not contain
@@ -23,20 +29,16 @@ func WithTrueByte(b byte) Option { return trueByte(b) }
 type trueByte byte
 
 func (b trueByte) apply(o Options) Options {
+	o.present |= flagBERTrueByte
 	o.berTrueByte = byte(b)
 	return o
 }
 
-func (trueByte) get(o Options) (byte, bool) { return o.berTrueByte, o.berTrueByte != 0 }
+func (trueByte) get(o Options) (byte, bool) { return o.berTrueByte, o.present&flagBERTrueByte != 0 }
 
 // SetOrder returns the SET component ordering rule in o. If o does not contain
 // the option, SetOrder returns 0.
-func SetOrder[T ~uint8](o Options) T {
-	if o.berSetOrder == 0 {
-		return 0
-	}
-	return T(o.berSetOrder - 1)
-}
+func SetOrder[T ~uint8](o Options) T { return T(o.berSetOrder) }
 
 // WithSetOrder returns an Option that sets the ordering rule for SET
 // components. See [codello.dev/asn1/ber.WithSetOrder].
@@ -45,15 +47,13 @@ func WithSetOrder[T ~uint8](order T) Option { return setOrder[T](order) }
 type setOrder[T ~uint8] uint8
 
 func (s setOrder[T]) apply(o Options) Options {
-	o.berSetOrder = uint8(s) + 1
+	o.present |= flagBERSetOrder
+	o.berSetOrder = uint8(s)
 	return o
 }
 
 func (setOrder[T]) get(o Options) (T, bool) {
-	if o.berSetOrder == 0 {
-		return 0, false
-	}
-	return T(o.berSetOrder - 1), true
+	return T(o.berSetOrder), o.present&flagBERSetOrder != 0
 }
 
 // SegmentSizePrimitive is the segment size that requires the primitive form.
@@ -70,15 +70,16 @@ func WithSegmentSize(n int) Option { return segmentSize(n) }
 type segmentSize int
 
 func (n segmentSize) apply(o Options) Options {
+	o.present |= flagBERSegmentSize | flagBERPrimitiveStrings
 	o.berSegmentSize = int(n)
 	return o
 }
 
 func (segmentSize) get(o Options) (int, bool) {
-	if o.berSegmentSize == SegmentSizePrimitive {
+	if o.present&flagBERSegmentSize == 0 {
 		return 0, false
 	}
-	return o.berSegmentSize, o.berSegmentSize != 0
+	return o.berSegmentSize, true
 }
 
 // PrimitiveStrings returns an Option that requires the primitive form for
@@ -89,15 +90,18 @@ func PrimitiveStrings(v bool) Option { return primitiveStrings(v) }
 type primitiveStrings bool
 
 func (v primitiveStrings) apply(o Options) Options {
-	switch {
-	case bool(v):
+	if bool(v) {
+		o.present = o.present&^flagBERSegmentSize | flagBERPrimitiveStrings
 		o.berSegmentSize = SegmentSizePrimitive
-	case o.berSegmentSize == SegmentSizePrimitive:
+		return o
+	}
+	o.present |= flagBERPrimitiveStrings
+	if o.berSegmentSize == SegmentSizePrimitive {
 		o.berSegmentSize = 0
 	}
 	return o
 }
 
 func (primitiveStrings) get(o Options) (bool, bool) {
-	return o.berSegmentSize == SegmentSizePrimitive, o.berSegmentSize != 0
+	return o.berSegmentSize == SegmentSizePrimitive, o.present&flagBERPrimitiveStrings != 0
 }

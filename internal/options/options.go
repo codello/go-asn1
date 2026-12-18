@@ -44,14 +44,20 @@ func New[O Option](opts ...O) Options {
 func (o Options) apply(dst Options) Options {
 	dst.present |= o.present
 	dst.values = dst.values&^o.present | o.values
-	if o.berTrueByte != 0 {
+	if o.present&flagBERTrueByte != 0 {
 		dst.berTrueByte = o.berTrueByte
 	}
-	if o.berSetOrder != 0 {
+	if o.present&flagBERSetOrder != 0 {
 		dst.berSetOrder = o.berSetOrder
 	}
-	if o.berSegmentSize != 0 {
+	switch {
+	case o.present&flagBERSegmentSize != 0:
 		dst.berSegmentSize = o.berSegmentSize
+	case o.berSegmentSize == SegmentSizePrimitive:
+		dst.berSegmentSize = SegmentSizePrimitive
+		dst.present &^= flagBERSegmentSize
+	case o.present&flagBERPrimitiveStrings != 0 && dst.berSegmentSize == SegmentSizePrimitive:
+		dst.berSegmentSize = 0
 	}
 	return dst
 }

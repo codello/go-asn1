@@ -120,11 +120,13 @@ func TestMergeOptions(t *testing.T) {
 		setSorted(true),
 		setCanon(true),
 		options.WithTrueByte(0x01),
+		options.WithSetOrder[uint8](1),
 		options.WithSegmentSize(500),
 	)
 	overlay := options.New(
 		setSorted(false),
-		options.WithTrueByte(0xFF),
+		options.WithTrueByte(0),
+		options.WithSetOrder[uint8](0),
 	)
 	merged := options.New(base, overlay)
 
@@ -135,8 +137,11 @@ func TestMergeOptions(t *testing.T) {
 	if v, ok := options.Get(merged, setCanon); !v || !ok {
 		t.Errorf("CanonicalTimes = (%v, %v), want (true, true)", v, ok)
 	}
-	if got := options.TrueByte(merged); got != 0xFF {
-		t.Errorf("TrueByte = %#x, want 0xff", got)
+	if v, ok := options.Get(merged, options.WithTrueByte); v != 0 || !ok || options.TrueByte(merged) != 0 {
+		t.Errorf("TrueByte = (%#x, %v, %#x), want (0, true, 0)", v, ok, options.TrueByte(merged))
+	}
+	if v, ok := options.Get(merged, options.WithSetOrder[uint8]); v != 0 || !ok || options.SetOrder[uint8](merged) != 0 {
+		t.Errorf("SetOrder = (%d, %v, %d), want (0, true, 0)", v, ok, options.SetOrder[uint8](merged))
 	}
 	if got := options.SegmentSize(merged); got != 500 {
 		t.Errorf("SegmentSize = %d, want 500", got)
@@ -157,8 +162,8 @@ func TestBEROptions(t *testing.T) {
 			t.Errorf("TrueByte = (%#x, %v, %#x), want (0x42, true, 0x42)", v, ok, options.TrueByte(o))
 		}
 		o = options.New[options.Option](o, options.WithTrueByte(0))
-		if v, ok := options.Get(o, options.WithTrueByte); v != 0 || ok {
-			t.Errorf("cleared TrueByte = (%#x, %v), want (0, false)", v, ok)
+		if v, ok := options.Get(o, options.WithTrueByte); v != 0 || !ok {
+			t.Errorf("cleared TrueByte = (%#x, %v), want (0, true)", v, ok)
 		}
 	})
 
@@ -182,7 +187,8 @@ func TestBEROptions(t *testing.T) {
 				rawSize: options.SegmentSizePrimitive, segVal: 0, segOK: false, primVal: true, primOK: true,
 			},
 			"PrimitiveFalseClearsPrimitive": {
-				opts: []options.Option{options.PrimitiveStrings(true), options.PrimitiveStrings(false)},
+				opts:   []options.Option{options.PrimitiveStrings(true), options.PrimitiveStrings(false)},
+				primOK: true,
 			},
 			"PrimitiveFalsePreservesSegmentSize": {
 				opts:    []options.Option{options.WithSegmentSize(1000), options.PrimitiveStrings(false)},
@@ -197,13 +203,20 @@ func TestBEROptions(t *testing.T) {
 				rawSize: options.SegmentSizePrimitive, segVal: 0, segOK: false, primVal: true, primOK: true,
 			},
 			"SegmentSizeZeroClearsPrimitive": {
-				opts: []options.Option{options.PrimitiveStrings(true), options.WithSegmentSize(0)},
+				opts:   []options.Option{options.PrimitiveStrings(true), options.WithSegmentSize(0)},
+				segOK:  true,
+				primOK: true,
 			},
 		}
 		for name, tc := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				o := options.New(tc.opts...)
+				if len(tc.opts) == 2 {
+					if merged := options.New(options.New(tc.opts[0]), options.New(tc.opts[1])); merged != o {
+						t.Errorf("merged Options = %+v, want %+v", merged, o)
+					}
+				}
 				if got := options.SegmentSize(o); got != tc.rawSize {
 					t.Errorf("SegmentSize() = %d, want %d", got, tc.rawSize)
 				}

@@ -101,9 +101,9 @@ func TestWithSegmentSize(t *testing.T) {
 		"Primitive":               {[]asn1.Option{ber.RequirePrimitiveStrings(true)}, 0, false, true, true},
 		"PrimitiveReplaces":       {[]asn1.Option{ber.WithSegmentSize(1000), ber.RequirePrimitiveStrings(true)}, 0, false, true, true},
 		"SizeReplaces":            {[]asn1.Option{ber.RequirePrimitiveStrings(true), ber.WithSegmentSize(1000)}, 1000, true, false, true},
-		"PrimitiveFalse":          {[]asn1.Option{ber.RequirePrimitiveStrings(true), ber.RequirePrimitiveStrings(false)}, 0, false, false, false},
+		"PrimitiveFalse":          {[]asn1.Option{ber.RequirePrimitiveStrings(true), ber.RequirePrimitiveStrings(false)}, 0, false, false, true},
 		"PrimitiveFalseKeepsSize": {[]asn1.Option{ber.WithSegmentSize(1000), ber.RequirePrimitiveStrings(false)}, 1000, true, false, true},
-		"Zero":                    {[]asn1.Option{ber.WithSegmentSize(1000), ber.WithSegmentSize(0)}, 0, false, false, false},
+		"Zero":                    {[]asn1.Option{ber.WithSegmentSize(1000), ber.WithSegmentSize(0)}, 0, true, false, true},
 	} {
 		t.Run("GetOption/"+name, func(t *testing.T) {
 			t.Parallel()
