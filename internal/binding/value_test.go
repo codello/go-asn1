@@ -246,6 +246,10 @@ func TestValueEqual(t *testing.T) {
 		{"bytes nil==empty", binding.BytesValue(nil), binding.BytesValue([]byte{}), nil, true},
 		{"str eq", binding.StringValue("abc"), binding.StringValue("abc"), nil, true},
 		{"str ne", binding.StringValue("abc"), binding.StringValue("abd"), nil, false},
+		{"bytes!=str without schema", binding.BytesValue([]byte("abc")), binding.StringValue("abc"), nil, false},
+		{"bytes==str octet string", binding.BytesValue([]byte("abc")), binding.StringValue("abc"), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, true},
+		{"str==bytes octet string", binding.StringValue("abc"), binding.BytesValue([]byte("abc")), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, true},
+		{"bytes!=str octet string", binding.BytesValue([]byte("abc")), binding.StringValue("abd"), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, false},
 
 		{"time same instant", binding.TimeValue(utc), binding.TimeValue(plusTwo), nil, true},
 		{"local==local", binding.TimeValue(localA), binding.TimeValue(localB), nil, true},

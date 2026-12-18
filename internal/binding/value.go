@@ -334,6 +334,14 @@ func (v Value) EqualFor(other Value, s *asn1.Schema) bool {
 		return equalInts(v, other)
 	case KindFloat64, KindBigFloat:
 		return equalReals(v, other)
+	case KindBytes:
+		if other.kind == KindString && s != nil && s.Builtin == asn1.BuiltinOctetString {
+			return string(v.Bytes()) == other.Str()
+		}
+	case KindString:
+		if other.kind == KindBytes && s != nil && s.Builtin == asn1.BuiltinOctetString {
+			return v.Str() == string(other.Bytes())
+		}
 	}
 	if v.kind != other.kind {
 		return false

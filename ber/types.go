@@ -51,7 +51,12 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	case asn1.BuiltinBitString:
 		planBitString(p, val.BitString(), tag)
 	case asn1.BuiltinOctetString:
-		planString(p, tag, val.Bytes())
+		if val.Kind() == binding.KindString {
+			s := val.Str()
+			planString(p, tag, unsafe.Slice(unsafe.StringData(s), len(s))) //nolint:gosec // The encoder only reads the bytes, so they can share the memory of s.
+		} else {
+			planString(p, tag, val.Bytes())
+		}
 	case asn1.BuiltinNull:
 		p.addPrimitive(tag, nil)
 	case asn1.BuiltinOID:
@@ -99,7 +104,7 @@ func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 	case asn1.BuiltinBitString:
 		val, err = decodeBitString(d)
 	case asn1.BuiltinOctetString:
-		val, err = decodeOctetString(d)
+		val, err = decodeOctetString(d, b)
 	case asn1.BuiltinNull:
 		val, err = decodeNull(d)
 	case asn1.BuiltinOID:
@@ -420,10 +425,17 @@ func decodeBitString(d *tlv.Decoder) (binding.Value, error) {
 //region [UNIVERSAL 4] OCTET STRING
 
 // decodeOctetString decodes an ASN.1 OCTET STRING data value from d.
-func decodeOctetString(d *tlv.Decoder) (binding.Value, error) {
+func decodeOctetString(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
 	s, err := NewStringReader(d)
 	if err != nil {
 		return binding.Value{}, err
+	}
+	if b.Kind == binding.KindString {
+		str, err := s.ReadString()
+		if err != nil {
+			return binding.Value{}, err
+		}
+		return binding.StringValue(str), nil
 	}
 	bs, err := s.AppendTo(nil)
 	if err != nil {

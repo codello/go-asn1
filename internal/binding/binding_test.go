@@ -59,6 +59,10 @@ type customBytesBin []byte
 
 func (customBytesBin) MarshalBinary() ([]byte, error) { return []byte{0xFF}, nil }
 
+type customStringBin string
+
+func (customStringBin) MarshalBinary() ([]byte, error) { return []byte{0xFE}, nil }
+
 type valuerSetterMap map[string]int
 
 func (*valuerSetterMap) ASN1Schema() *asn1.Schema  { return &asn1.Schema{Builtin: asn1.BuiltinInteger} }
@@ -147,6 +151,7 @@ func TestBindScalar(t *testing.T) {
 		{"defined bool", reflect.TypeFor[customBool](), &asn1.Schema{Builtin: asn1.BuiltinBoolean}, binding.KindBool, binding.BoolValue(true), binding.Value{}},
 		{"string/UTF8", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinUTF8String}, binding.KindString, binding.StringValue("héllo"), binding.StringValue("\xff")},
 		{"string/IA5", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinIA5String}, binding.KindString, binding.StringValue("hi@example.com"), binding.StringValue("ä")},
+		{"string/OctetString", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, binding.KindString, binding.StringValue("\x00\xffa"), binding.Int64Value(1)},
 		{"time/UTCTime", reflect.TypeFor[customTime](), &asn1.Schema{Builtin: asn1.BuiltinUTCTime}, binding.KindTime, binding.TimeValue(now), binding.TimeValue(time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC))},
 		{"time/Date", reflect.TypeFor[customTime](), &asn1.Schema{Builtin: asn1.BuiltinDate}, binding.KindTime, binding.TimeValue(time.Date(2025, 3, 4, 0, 0, 0, 0, asn1.LocalTime)), binding.TimeValue(now)},
 		{"duration", reflect.TypeFor[customDuration](), &asn1.Schema{Builtin: asn1.BuiltinDuration}, binding.KindDuration, binding.DurationValue(3 * time.Second), binding.DurationValue(-time.Second)},
@@ -273,6 +278,25 @@ func TestBindScalar(t *testing.T) {
 		bcb := mustBind[customBytesBin](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
 		if v, err := bcb.Get(reflect.ValueOf(customBytesBin{1, 2})); err != nil || !bytes.Equal(v.Bytes(), []byte{0xFF}) {
 			t.Fatalf("customBytesBin Get = %x, %v", v.Bytes(), err)
+		}
+		// Cross-kind Set between KindBytes and KindString for DEFAULT interoperability.
+		var s string
+		bstr := mustBind[string](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
+		if err := bstr.Set(reflect.ValueOf(&s).Elem(), binding.BytesValue([]byte{0x00, 0xFF})); err != nil || s != "\x00\xff" {
+			t.Fatalf("string Set(BytesValue) = %q, %v", s, err)
+		}
+		if err := bs.Set(reflect.ValueOf(&buf).Elem(), binding.StringValue("xy")); err != nil || string(buf) != "xy" || &buf[0] != origPtr {
+			t.Fatalf("[]byte Set(StringValue) = %q (reused=%t), %v", buf, &buf[0] == origPtr, err)
+		}
+		if err := ba.Set(reflect.ValueOf(&arr).Elem(), binding.StringValue("abc")); err != nil || arr != [3]byte{'a', 'b', 'c'} {
+			t.Fatalf("[3]byte Set(StringValue) = %v, %v", arr, err)
+		}
+		bcs := mustBind[customStringBin](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
+		if bcs.Kind != binding.KindBytes {
+			t.Fatalf("customStringBin Kind = %v, want KindBytes", bcs.Kind)
+		}
+		if v, err := bcs.Get(reflect.ValueOf(customStringBin("ab"))); err != nil || !bytes.Equal(v.Bytes(), []byte{0xFE}) {
+			t.Fatalf("customStringBin Get = %x, %v", v.Bytes(), err)
 		}
 	})
 }

@@ -268,10 +268,11 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 	isByteSlice := t.Kind() == reflect.Slice && t.Elem() == reflect.TypeFor[byte]()
 	isByteArray := t.Kind() == reflect.Array && t.Elem() == reflect.TypeFor[byte]()
+	isString := t.Kind() == reflect.String
 	needAddrA, hasBinA := implements[encoding.BinaryAppender](t)
 	needAddrM, hasBinM := implements[encoding.BinaryMarshaler](t)
 	needAddrU, hasBinU := implements[encoding.BinaryUnmarshaler](t)
-	if !isByteSlice && !isByteArray && !hasBinA && !hasBinM && !hasBinU {
+	if !isByteSlice && !isByteArray && !isString && !hasBinA && !hasBinM && !hasBinU {
 		return Binding[C]{}, errCannotBind
 	}
 
@@ -282,17 +283,29 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 			return BytesValue(v.Bytes()), nil
 		}
 		b.Set = func(v reflect.Value, x Value) error {
-			if x.Kind() != KindBytes {
-				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
-			}
-			bs := x.Bytes()
-			if v.IsNil() {
-				if bs == nil {
-					bs = emptyBytes
+			switch x.Kind() {
+			case KindBytes:
+				bs := x.Bytes()
+				if v.IsNil() {
+					if bs == nil {
+						bs = emptyBytes
+					}
+					v.SetBytes(bs)
+				} else {
+					v.SetBytes(append(v.Bytes()[:0], bs...))
 				}
-				v.SetBytes(bs)
-			} else {
-				v.SetBytes(append(v.Bytes()[:0], bs...))
+			case KindString:
+				s := x.Str()
+				switch {
+				case !v.IsNil():
+					v.SetBytes(append(v.Bytes()[:0], s...))
+				case s == "":
+					v.SetBytes(emptyBytes)
+				default:
+					v.SetBytes([]byte(s))
+				}
+			default:
+				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
 			}
 			return nil
 		}
@@ -308,24 +321,48 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 			return BytesValue(bs), nil
 		}
 		b.Set = func(v reflect.Value, x Value) error {
-			if x.Kind() != KindBytes {
+			var n int
+			switch x.Kind() {
+			case KindBytes:
+				n = len(x.Bytes())
+			case KindString:
+				n = len(x.Str())
+			default:
 				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
 			}
-			bs := x.Bytes()
 			switch {
-			case len(bs) > v.Len():
-				return fmt.Errorf("too many bytes for %s: got %d, want %d", t, len(bs), v.Len())
-			case len(bs) < v.Len():
-				return fmt.Errorf("not enough bytes for %s: got %d, want %d", t, len(bs), v.Len())
+			case n > v.Len():
+				return fmt.Errorf("too many bytes for %s: got %d, want %d", t, n, v.Len())
+			case n < v.Len():
+				return fmt.Errorf("not enough bytes for %s: got %d, want %d", t, n, v.Len())
+			case x.Kind() == KindString:
+				copy(v.Bytes(), x.Str())
 			default:
-				copy(v.Bytes(), bs)
-				return nil
+				copy(v.Bytes(), x.Bytes())
 			}
+			return nil
+		}
+	case isString:
+		b.Kind = KindString
+		b.Get = func(v reflect.Value) (Value, error) {
+			return StringValue(v.String()), nil
+		}
+		b.Set = func(v reflect.Value, x Value) error {
+			switch x.Kind() {
+			case KindString:
+				v.SetString(x.Str())
+			case KindBytes:
+				v.SetString(string(x.Bytes()))
+			default:
+				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
+			}
+			return nil
 		}
 	}
 
 	switch {
 	case hasBinA:
+		b.Kind = KindBytes
 		appendBytes := func(v reflect.Value, dst []byte) ([]byte, error) {
 			bs, err := receiver(v, needAddrA).(encoding.BinaryAppender).AppendBinary(dst)
 			if err != nil {
@@ -342,6 +379,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 			return BytesValue(bs), nil
 		}
 	case hasBinM:
+		b.Kind = KindBytes
 		b.Get = func(v reflect.Value) (Value, error) {
 			bs, err := receiver(v, needAddrM).(encoding.BinaryMarshaler).MarshalBinary()
 			if err != nil {
@@ -351,11 +389,18 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 		}
 	}
 	if hasBinU {
+		b.Kind = KindBytes
 		b.Set = func(v reflect.Value, x Value) error {
-			if x.Kind() != KindBytes {
+			var bs []byte
+			switch x.Kind() {
+			case KindBytes:
+				bs = x.Bytes()
+			case KindString:
+				bs = []byte(x.Str())
+			default:
 				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
 			}
-			return settableReceiver(v, needAddrU).(encoding.BinaryUnmarshaler).UnmarshalBinary(x.Bytes())
+			return settableReceiver(v, needAddrU).(encoding.BinaryUnmarshaler).UnmarshalBinary(bs)
 		}
 	}
 	return b, nil

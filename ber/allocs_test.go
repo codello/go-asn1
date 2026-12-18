@@ -156,4 +156,35 @@ func TestAllocs(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("OctetStringAsString", func(t *testing.T) {
+		octetOpt := asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinOctetString})
+		s := string(bytes.Repeat([]byte("a"), 256))
+		if err := ber.MarshalWrite(io.Discard, &s, octetOpt); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &s, octetOpt); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := ber.Marshal(&s, octetOpt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst string
+		if err := ber.Unmarshal(data, &dst, octetOpt); err != nil {
+			t.Fatal(err)
+		}
+		if testing.CoverMode() == "" {
+			if n := testing.AllocsPerRun(100, func() {
+				if err := ber.Unmarshal(data, &dst, octetOpt); err != nil {
+					t.Fatal(err)
+				}
+			}); n != 1 {
+				t.Errorf("Unmarshal allocs = %v, want 1", n)
+			}
+		}
+	})
 }
