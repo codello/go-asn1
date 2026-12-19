@@ -212,11 +212,16 @@ type Schema struct {
 type Tagging struct {
 	Tag
 	Explicit bool
+
+	unresolved bool // Explicit is set when the schema is resolved
 }
 
 // String returns t in ASN.1 notation, such as "[1] IMPLICIT" or "[1] EXPLICIT".
 func (t Tagging) String() string {
-	if t.Explicit {
+	switch {
+	case t.unresolved:
+		return t.Tag.String()
+	case t.Explicit:
 		return t.Tag.String() + " EXPLICIT"
 	}
 	return t.Tag.String() + " IMPLICIT"
@@ -398,7 +403,7 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 // component or element schemas.
 func (s *Schema) validateLevel() error {
 	if s.ref != nil {
-		return errors.New("unresolved reference; resolve with SchemaFor")
+		return errors.New("unresolved reference")
 	}
 	isList := s.Builtin == BuiltinSequenceOf || s.Builtin == BuiltinSetOf
 	isStruct := s.Builtin == BuiltinSequence || s.Builtin == BuiltinSet
@@ -499,8 +504,11 @@ func validateComponent(c Component, builtin Builtin, inExtensions bool) error {
 // type with outermost tag base (0 for an untagged CHOICE or open type).
 func validateTaggings(taggings []Tagging, base Tag) error {
 	for _, t := range taggings {
-		if t.Tag == TagReserved {
+		switch {
+		case t.Tag == TagReserved:
 			return errors.New("reserved tag [UNIVERSAL 0]")
+		case t.unresolved:
+			return errors.New("unresolved tagging")
 		}
 	}
 	if len(taggings) > 0 && !taggings[len(taggings)-1].Explicit && base == 0 {

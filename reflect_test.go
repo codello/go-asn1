@@ -9,7 +9,6 @@ import (
 	"math/big"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -493,16 +492,18 @@ func TestSchemaFor_Error(t *testing.T) {
 	}
 }
 
-// A panic in ASN1Schema does not corrupt the cache.
+// A panic in ASN1Schema occurs again in each SchemaFor call.
 func TestSchemaFor_Panic(t *testing.T) {
 	t.Parallel()
-	func() {
-		defer func() { _ = recover() }()
-		_, _ = asn1.SchemaFor[panickingDefiner]()
-		t.Error("SchemaFor() did not panic")
-	}()
-	if err := schemaError[panickingDefiner](); err == nil || !strings.Contains(err.Error(), "test") {
-		t.Errorf("SchemaFor() error = %v after panic", err)
+	for range 2 {
+		func() {
+			defer func() {
+				if r := recover(); r != "test" {
+					t.Errorf("SchemaFor() panic = %v, want %q", r, "test")
+				}
+			}()
+			_, _ = asn1.SchemaFor[panickingDefiner]()
+		}()
 	}
 }
 
@@ -597,7 +598,7 @@ func TestSchemaFor_Choice(t *testing.T) {
 	type filter struct {
 		asn1.Choice
 		And []filter `asn1:"tag:0"`
-		Not *filter  `asn1:"explicit,tag:2"`
+		Not *filter  `asn1:"tag:2"`
 		asn1.Extensible
 		Eq *string `asn1:"tag:3"`
 	}
@@ -649,21 +650,9 @@ func TestSchemaFor_Choice(t *testing.T) {
 	type missingMarkerIface interface {
 		isBad(_ asn1.ChoiceOf[nonChoiceStruct])
 	}
-	type implicitChoice struct {
-		F filter `asn1:"tag:0"`
-	}
-	type implicitIface struct {
-		Op protocolOp `asn1:"tag:0"`
-	}
-	type implicitOpen struct {
-		Open any `asn1:"tag:0"`
-	}
 	for name, err := range map[string]error{
-		"MissingChoice":  schemaError[missingMarkerIface](),
-		"AltsWrongType":  schemaError[badChoiceBuiltinIface](),
-		"ImplicitChoice": schemaError[implicitChoice](),
-		"ImplicitIface":  schemaError[implicitIface](),
-		"ImplicitOpen":   schemaError[implicitOpen](),
+		"MissingChoice": schemaError[missingMarkerIface](),
+		"AltsWrongType": schemaError[badChoiceBuiltinIface](),
 	} {
 		t.Run("Error/"+name, func(t *testing.T) {
 			t.Parallel()
@@ -671,6 +660,123 @@ func TestSchemaFor_Choice(t *testing.T) {
 				t.Error("SchemaFor() error = nil, want error")
 			}
 		})
+	}
+}
+
+type (
+	tagModeChoice struct {
+		asn1.Choice
+		A *int `asn1:"tag:0"`
+	}
+	tagModeIface interface {
+		isTagMode(_ asn1.ChoiceOf[tagModeChoice])
+	}
+	tagModeFields struct {
+		Choice tagModeChoice     `asn1:"tag:0"`
+		Iface  tagModeIface      `asn1:"tag:1"`
+		Open   any               `asn1:"tag:2"`
+		Tagged taggedChoiceIface `asn1:"tag:3"`
+		Int    int               `asn1:"tag:4"`
+	}
+	tagModeNested   struct{}
+	tagModeReplaced struct{}
+	tagModeManual   struct{}
+)
+
+func (tagModeNested) ASN1Schema() *asn1.Schema {
+	inner := asn1.ReflectSchema[tagModeFields]()
+	inner.Components[0] = inner.Components[0].With(asn1.Explicit(ctx1))
+	inner.Components[4] = inner.Components[4].With(asn1.Explicit(ctx1))
+	return &asn1.Schema{
+		Builtin:    asn1.BuiltinSequence,
+		Components: []asn1.Component{{Name: "inner", Taggings: []asn1.Tagging{{Tag: ctx2}}, Schema: inner}},
+	}
+}
+
+func (tagModeReplaced) ASN1Schema() *asn1.Schema {
+	inner := asn1.ReflectSchema[tagModeFields]()
+	inner.Components = inner.Components[4:]
+	inner.Components[0].Schema = &asn1.Schema{Builtin: asn1.BuiltinOpen}
+	return &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Elem: &asn1.Component{Schema: inner}}
+}
+
+func (tagModeManual) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinSequence,
+		Components: []asn1.Component{
+			{Name: "choice", Taggings: []asn1.Tagging{{Tag: ctx0}}, Schema: asn1.ComponentSchema[tagModeChoice]()},
+		},
+	}
+}
+
+// A struct tag without "explicit" or "implicit" uses EXPLICIT tagging only for
+// an untagged CHOICE or open type.
+func TestSchemaFor_TagMode(t *testing.T) {
+	t.Parallel()
+	imp := func(tag asn1.Tag) asn1.Tagging { return asn1.Tagging{Tag: tag} }
+	exp := func(tag asn1.Tag) asn1.Tagging { return asn1.Tagging{Tag: tag, Explicit: true} }
+	ctx3, ctx4 := asn1.ClassContextSpecific|3, asn1.ClassContextSpecific|4
+	check := func(name string, cs []asn1.Component, want [][]asn1.Tagging) {
+		t.Helper()
+		if len(cs) != len(want) {
+			t.Fatalf("%s has %d components, want %d", name, len(cs), len(want))
+		}
+		for i, c := range cs {
+			if !slices.Equal(c.Taggings, want[i]) {
+				t.Errorf("%s.%s taggings = %v, want %v", name, c.Name, c.Taggings, want[i])
+			}
+		}
+	}
+	check("tagModeFields", schemaFor[tagModeFields](t).Components, [][]asn1.Tagging{
+		{exp(ctx0)}, {exp(ctx1)}, {exp(ctx2)}, {imp(ctx3)}, {imp(ctx4)},
+	})
+
+	nested := schemaFor[tagModeNested](t).Components[0]
+	if !slices.Equal(nested.Taggings, []asn1.Tagging{imp(ctx2)}) {
+		t.Errorf("tagModeNested.inner taggings = %v, want [2] IMPLICIT", nested.Taggings)
+	}
+	check("tagModeNested.inner", nested.Schema.Components, [][]asn1.Tagging{
+		{exp(ctx1), exp(ctx0)}, {exp(ctx1)}, {exp(ctx2)}, {imp(ctx3)}, {exp(ctx1), imp(ctx4)},
+	})
+
+	check("tagModeReplaced", schemaFor[tagModeReplaced](t).Elem.Schema.Components, [][]asn1.Tagging{{exp(ctx4)}})
+
+	// The unresolved result of ReflectSchema is not changed by SchemaFor.
+	if got := asn1.ReflectSchema[tagModeFields]().Components[0].Taggings[0].String(); got != ctx0.String() {
+		t.Errorf("unresolved tagging = %q, want %q", got, ctx0.String())
+	}
+	unresolved := asn1.ReflectSchema[tagModeFields]()
+	unresolved.Components = unresolved.Components[4:]
+	unresolved.Components[0].Schema = &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	if err := unresolved.Validate(); err == nil {
+		t.Error("Validate() with an unresolved tagging = nil, want error")
+	}
+	if err := schemaError[tagModeManual](); err == nil {
+		t.Error("SchemaFor[tagModeManual]() error = nil, want error for IMPLICIT tag on a CHOICE")
+	}
+
+	type implicit struct {
+		Int    int               `asn1:"implicit,tag:0"`
+		Tagged taggedChoiceIface `asn1:"tag:1,implicit"`
+	}
+	check("implicit", schemaFor[implicit](t).Components, [][]asn1.Tagging{{imp(ctx0)}, {imp(ctx1)}})
+	type implicitChoice struct {
+		F tagModeChoice `asn1:"implicit,tag:0"`
+	}
+	type implicitIface struct {
+		F tagModeIface `asn1:"implicit,tag:0"`
+	}
+	type implicitOpen struct {
+		F any `asn1:"implicit,tag:0"`
+	}
+	for name, err := range map[string]error{
+		"ImplicitChoice": schemaError[implicitChoice](),
+		"ImplicitIface":  schemaError[implicitIface](),
+		"ImplicitOpen":   schemaError[implicitOpen](),
+	} {
+		if err == nil {
+			t.Errorf("%s: SchemaFor() error = nil, want error", name)
+		}
 	}
 }
 

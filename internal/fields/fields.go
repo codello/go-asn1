@@ -33,6 +33,7 @@ type Parameters[T ~uint16] struct {
 	Tag      T    // the EXPLICIT or IMPLICIT class and tag number (may be 0).
 	Optional bool // true iff the field is OPTIONAL
 	Explicit bool // true iff an EXPLICIT tag is in use.
+	Implicit bool // true iff an IMPLICIT tag is in use.
 	Group    bool // true iff the field is an extension addition group
 	Inline   bool // true iff the fields of the field belong to the containing struct
 }
@@ -53,6 +54,7 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 		optTag = 1 << iota
 		optClass
 		optExplicit
+		optImplicit
 		optOptional
 		optGroup
 		optInline
@@ -71,6 +73,8 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 			class, opt = classUniversal, optClass
 		case "explicit":
 			ret.Explicit, opt = true, optExplicit
+		case "implicit":
+			ret.Implicit, opt = true, optImplicit
 		case "optional":
 			ret.Optional, opt = true, optOptional
 		case "group":
@@ -113,8 +117,12 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 // not allowed by ASN.1.
 func (p *Parameters[T]) Validate() error {
 	switch {
+	case p.Explicit && p.Implicit:
+		return errors.New("explicit with implicit")
 	case p.Explicit && p.Tag == 0:
 		return errors.New("explicit without tag number")
+	case p.Implicit && p.Tag == 0:
+		return errors.New("implicit without tag number")
 	case p.Group && *p != (Parameters[T]{Group: true}):
 		return errors.New("group with other options")
 	case p.Inline && *p != (Parameters[T]{Inline: true}):
@@ -193,6 +201,7 @@ type Field[T ~uint16] struct {
 	Type       reflect.Type
 	Tag        T
 	Explicit   bool
+	Implicit   bool
 	Optional   bool
 	Group      int // >0 identifies an extension addition group
 	groupDepth int // >0 when inside an asn1:"group" pointer; index step of group pointer
@@ -293,6 +302,7 @@ func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, group
 				Type:       field.Type,
 				Tag:        params.Tag,
 				Explicit:   params.Explicit,
+				Implicit:   params.Implicit,
 				Optional:   params.Optional,
 				Group:      group,
 				groupDepth: groupDepth,

@@ -238,6 +238,7 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //	private     use PRIVATE tag class (requires tag:x)
 //	universal   use UNIVERSAL tag class (requires tag:x)
 //	explicit    use EXPLICIT tagging (requires tag:x)
+//	implicit    use IMPLICIT tagging (requires tag:x)
 //	optional    mark the component as ASN.1 OPTIONAL
 //	group       mark a pointer-to-struct field as an extension addition group
 //	inline      flatten a struct field's components into the surrounding SEQUENCE
@@ -376,7 +377,7 @@ func reflectComponents(fs []fields.Field[Tag]) []Component {
 			ExtensionGroup: f.Group,
 		}
 		if f.Tag != 0 {
-			c.Taggings = []Tagging{{Tag: f.Tag, Explicit: f.Explicit}}
+			c.Taggings = []Tagging{{Tag: f.Tag, Explicit: f.Explicit, unresolved: !f.Explicit && !f.Implicit}}
 		}
 		out[i] = c
 	}
@@ -408,25 +409,70 @@ func (c *schemaCache) nodeFor(t reflect.Type) *schemaNode {
 	if n, ok := c.m.Load(t); ok {
 		return n.(*schemaNode)
 	}
-	v, _ := c.m.LoadOrStore(t, &schemaNode{typ: t})
+	v, _ := c.m.LoadOrStore(t, newSchemaNode(t))
 	return v.(*schemaNode)
 }
 
 // A schemaNode holds the cached [Schema] of one Go type. Each Go type has
 // exactly one node so recursive types can refer to themselves.
 //
-// A schemaNode can hold an unresolved [ComponentSchema]. Schemas are resolved
-// by [schemaNode.build] and [schemaNode.resolve], which recursively builds
-// component schemas in deps as well.
+// A schemaNode can hold an unresolved [ComponentSchema]. [schemaNode.resolve]
+// resolves the schema in three steps:
+//
+//  1. Build the schema of the type itself (see [schemaNode.build]). The
+//     results are the schema and its [schemaDeps].
+//  2. Resolve the nodes in schemaDeps.nodes (see [schemaDeps.resolve]).
+//  3. Resolve the taggings in schemaDeps.taggings.
 type schemaNode struct {
-	typ reflect.Type
+	typ    reflect.Type
+	schema Schema // set by build
 
-	resolved atomic.Bool   // all nodes reachable from schema are built and valid
-	schema   Schema        // populated once by build
-	deps     []*schemaNode // child nodes referenced via ComponentSchema
+	// build computes schema by either calling ASN1Schema on typ or deriving the
+	// schema via [ReflectSchema]. It returns the dependencies of schema. Only
+	// the first call does the work.
+	build    func() (*schemaDeps, error)
+	resolved atomic.Bool // all nodes reachable from schema are built and valid
+}
 
-	buildOnce sync.Once // runs build once
-	err       error
+// newSchemaNode returns a [schemaNode] for t. Its schema is not built.
+func newSchemaNode(t reflect.Type) *schemaNode {
+	n := &schemaNode{typ: t}
+	n.build = sync.OnceValues(func() (deps *schemaDeps, err error) {
+		definer := n.typ
+		var alts reflect.Type
+		if n.typ.Kind() == reflect.Interface {
+			if alts, err = fields.FindChoiceStruct(n.typ); err != nil {
+				return nil, err
+			}
+			if alts != nil {
+				definer = alts
+			}
+		}
+		var s *Schema
+		if reflect.PointerTo(definer).Implements(reflect.TypeFor[SchemaDefiner]()) {
+			s = reflect.New(definer).Interface().(SchemaDefiner).ASN1Schema()
+			if s == nil {
+				return nil, errors.New("ASN1Schema returned nil")
+			}
+			if alts != nil && s.Builtin != BuiltinChoice {
+				return nil, fmt.Errorf("CHOICE alternatives schema must have BuiltinChoice, got %s", s.Builtin)
+			}
+		} else if s, err = reflectSchema(n.typ); err != nil {
+			return nil, err
+		}
+		if s.ref != nil {
+			return nil, errors.New("ASN1Schema cannot return ComponentSchema directly")
+		}
+		deps = new(schemaDeps)
+		if err = deps.buildComponents(&n.schema, s, make(map[*Schema]*Schema)); err != nil {
+			return nil, err
+		}
+		if n.schema.Name == "" && n.typ.PkgPath() != "" {
+			n.schema.Name = n.typ.Name()
+		}
+		return deps, n.schema.validateLevel()
+	})
+	return n
 }
 
 // resolve builds n and all schemaNodes reachable from n. If resolve returns
@@ -436,75 +482,48 @@ func (n *schemaNode) resolve(resolved map[*schemaNode]bool) error {
 		return nil
 	}
 	resolved[n] = true
-	n.buildOnce.Do(n.build)
-	if n.err != nil {
-		return fmt.Errorf("type %s: %w", n.typ, n.err)
+	deps, err := n.build()
+	if err == nil {
+		err = deps.resolve(resolved)
 	}
-	for _, dep := range n.deps {
-		if err := dep.resolve(resolved); err != nil {
-			return fmt.Errorf("type %s: %w", n.typ, err)
-		}
+	if err != nil {
+		return fmt.Errorf("type %s: %w", n.typ, err)
 	}
 	return nil
 }
 
-// build computes n.schema by either calling ASN1Schema on n.typ or deriving the
-// schema via [ReflectSchema]. Any error is recorded in n.err.
-func (n *schemaNode) build() {
-	// Record an error if ASN1Schema panics so subsequent SchemaFor calls
-	// don't observe an empty schema.
-	defer func() {
-		if r := recover(); r != nil {
-			n.err = fmt.Errorf("ASN1Schema panicked: %v", r)
-			panic(r)
-		}
-	}()
-	definer := n.typ
-	var alts reflect.Type
-	if n.typ.Kind() == reflect.Interface {
-		var err error
-		if alts, err = fields.FindChoiceStruct(n.typ); err != nil {
-			n.err = err
-			return
-		}
-		if alts != nil {
-			definer = alts
+// schemaDeps holds the parts of the schema of a [schemaNode] that depend on
+// other nodes.
+type schemaDeps struct {
+	nodes    []*schemaNode // child nodes referenced via ComponentSchema
+	taggings []*Component  // components in the schema with a tagging mode that depends on nodes
+	once     sync.Once     // makes resolve set the mode of taggings once
+}
+
+// resolve resolves deferred dependencies in d and then resolves deferred
+// taggings in d.taggings.
+func (d *schemaDeps) resolve(resolved map[*schemaNode]bool) error {
+	for _, dep := range d.nodes {
+		if err := dep.resolve(resolved); err != nil {
+			return err
 		}
 	}
-	var s *Schema
-	if reflect.PointerTo(definer).Implements(reflect.TypeFor[SchemaDefiner]()) {
-		s = reflect.New(definer).Interface().(SchemaDefiner).ASN1Schema()
-		if s == nil {
-			n.err = errors.New("ASN1Schema returned nil")
-			return
+	d.once.Do(func() {
+		for _, c := range d.taggings {
+			for i := range c.Taggings {
+				if t := &c.Taggings[i]; t.unresolved {
+					t.Explicit = i == len(c.Taggings)-1 && c.Schema.Tag() == 0
+					t.unresolved = false
+				}
+			}
 		}
-		if alts != nil && s.Builtin != BuiltinChoice {
-			n.err = fmt.Errorf("CHOICE alternatives schema must have BuiltinChoice, got %s", s.Builtin)
-			return
-		}
-	} else {
-		s, n.err = reflectSchema(n.typ)
-		if n.err != nil {
-			return
-		}
-	}
-	if s.ref != nil {
-		n.err = errors.New("ASN1Schema cannot return ComponentSchema directly")
-		return
-	}
-	if err := n.buildComponents(&n.schema, s, make(map[*Schema]*Schema)); err != nil {
-		n.err = err
-		return
-	}
-	if n.schema.Name == "" && n.typ.PkgPath() != "" {
-		n.schema.Name = n.typ.Name()
-	}
-	n.err = n.schema.validateLevel()
+	})
+	return nil
 }
 
 // buildComponents copies src into dst and recursively resolves any nested
-// [ComponentSchema] references into n.deps.
-func (n *schemaNode) buildComponents(dst, src *Schema, seen map[*Schema]*Schema) error {
+// [ComponentSchema] references into d.nodes.
+func (d *schemaDeps) buildComponents(dst, src *Schema, seen map[*Schema]*Schema) error {
 	*dst = *src
 	seen[src] = dst
 	if len(dst.Taggings) > 0 {
@@ -515,7 +534,7 @@ func (n *schemaNode) buildComponents(dst, src *Schema, seen map[*Schema]*Schema)
 	}
 	if dst.Elem != nil {
 		elem := *dst.Elem
-		if err := n.buildComponent(&elem, seen); err != nil {
+		if err := d.buildComponent(&elem, seen); err != nil {
 			return fmt.Errorf("element: %w", err)
 		}
 		dst.Elem = &elem
@@ -527,7 +546,7 @@ func (n *schemaNode) buildComponents(dst, src *Schema, seen map[*Schema]*Schema)
 		*list = slices.Clone(*list)
 		for i := range *list {
 			c := &(*list)[i]
-			if err := n.buildComponent(c, seen); err != nil {
+			if err := d.buildComponent(c, seen); err != nil {
 				return fmt.Errorf("component %s: %w", c.Name, err)
 			}
 		}
@@ -536,10 +555,14 @@ func (n *schemaNode) buildComponents(dst, src *Schema, seen map[*Schema]*Schema)
 }
 
 // buildComponent resolves c.Schema from a [ComponentSchema] reference. Foreign
-// schemas without any [ComponentSchema] are not mutated and keep their pointer.
-func (n *schemaNode) buildComponent(c *Component, seen map[*Schema]*Schema) error {
+// schemas that are already resolved are not mutated and keep their pointer.
+func (d *schemaDeps) buildComponent(c *Component, seen map[*Schema]*Schema) error {
 	if c.Schema == nil {
 		return nil
+	}
+	if isUnresolved(c.Taggings) {
+		c.Taggings = slices.Clone(c.Taggings)
+		d.taggings = append(d.taggings, c)
 	}
 	if s := c.Schema; s.ref != nil {
 		if s.Name != "" || s.Builtin != 0 || len(s.Taggings) > 0 ||
@@ -547,7 +570,7 @@ func (n *schemaNode) buildComponent(c *Component, seen map[*Schema]*Schema) erro
 			len(s.Extensions) > 0 || len(s.Components2) > 0 || len(s.NamedNumbers) > 0 {
 			return errors.New("ComponentSchema must not be modified")
 		}
-		n.deps = append(n.deps, s.ref)
+		d.nodes = append(d.nodes, s.ref)
 		c.Schema = &s.ref.schema
 		return nil
 	}
@@ -555,20 +578,20 @@ func (n *schemaNode) buildComponent(c *Component, seen map[*Schema]*Schema) erro
 		c.Schema = cloned
 		return nil
 	}
-	if !containsRef(c.Schema, nil) {
+	if !containsUnresolved(c.Schema, nil) {
 		return nil
 	}
 	cloned := new(Schema)
-	if err := n.buildComponents(cloned, c.Schema, seen); err != nil {
+	if err := d.buildComponents(cloned, c.Schema, seen); err != nil {
 		return err
 	}
 	c.Schema = cloned
 	return nil
 }
 
-// containsRef reports whether s or any schema reachable from it contains an
-// unresolved [ComponentSchema] reference.
-func containsRef(s *Schema, seen map[*Schema]bool) bool {
+// containsUnresolved reports whether s or any schema reachable from it contains an
+// unresolved [ComponentSchema] reference or tagging.
+func containsUnresolved(s *Schema, seen map[*Schema]bool) bool {
 	if s == nil || seen[s] {
 		return false
 	}
@@ -583,9 +606,14 @@ func containsRef(s *Schema, seen map[*Schema]bool) bool {
 	}
 	seen[s] = true
 	for c := range s.components() {
-		if containsRef(c.Schema, seen) {
+		if isUnresolved(c.Taggings) || containsUnresolved(c.Schema, seen) {
 			return true
 		}
 	}
 	return false
+}
+
+// isUnresolved reports whether the mode of a tagging in taggings is not set.
+func isUnresolved(taggings []Tagging) bool {
+	return slices.ContainsFunc(taggings, func(t Tagging) bool { return t.unresolved })
 }

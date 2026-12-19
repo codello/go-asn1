@@ -104,7 +104,7 @@ func TestChoice_Struct(t *testing.T) {
 	type filter struct {
 		asn1.Choice
 		And []filter `asn1:"tag:0"`
-		Not *filter  `asn1:"explicit,tag:2"`
+		Not *filter  `asn1:"tag:2"`
 		Eq  *string  `asn1:"tag:3"`
 	}
 	type innerChoice struct {
