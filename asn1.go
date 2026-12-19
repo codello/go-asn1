@@ -90,6 +90,9 @@
 //   - For INTEGER, ENUMERATED, and REAL, decoding fails if the value does not
 //     fit in the target Go type (use [math/big.Int] or [math/big.Float] for
 //     arbitrary-size values).
+//   - For BIT STRING, an unsigned integer maps bit i to 1 << i, and its value
+//     has the bit width of the integer type. Decoding fails if a 1 bit does
+//     not fit in the target type.
 //   - For OCTET STRING, SEQUENCE OF, and SET OF, decoding into a non-nil slice
 //     reuses its backing array and decoding into an array requires the encoded
 //     length to match the array length exactly.

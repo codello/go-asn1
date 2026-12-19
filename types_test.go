@@ -232,20 +232,99 @@ func TestBitString(t *testing.T) {
 		}()
 	}
 
-	alignTests := map[string]struct {
-		in   asn1.BitString
-		want []byte
+	t.Run("FromUint", func(t *testing.T) {
+		t.Parallel()
+		type flags uint16
+		tests := map[string]struct {
+			got     asn1.BitString
+			wantLen int
+			wantB   []byte
+		}{
+			"Explicit8":  {asn1.BitStringFromUint(uint8(0b0000_0101), 8), 8, []byte{0xA0}},
+			"Explicit9":  {asn1.BitStringFromUint(flags(1<<0|1<<8), 9), 9, []byte{0x80, 0x80}},
+			"Truncated":  {asn1.BitStringFromUint(uint8(0b101), 2), 2, []byte{0x80}},
+			"ZeroLen":    {asn1.BitStringFromUint(uint8(0b101), 0), 0, nil},
+			"Minimal":    {asn1.BitStringFromUint(flags(0b101), -1), 3, []byte{0xA0}},
+			"Minimal0":   {asn1.BitStringFromUint(uint16(0), -1), 0, nil},
+			"Bit63":      {asn1.BitStringFromUint(uint64(1<<63), 64), 64, []byte{0, 0, 0, 0, 0, 0, 0, 0x01}},
+			"Over64Bits": {asn1.BitStringFromUint(uint8(1), 72), 72, []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if tt.got.BitLength != tt.wantLen || !slices.Equal(tt.got.Bytes, tt.wantB) {
+					t.Errorf("BitStringFromUint() = (%x, %d), want (%x, %d)", tt.got.Bytes, tt.got.BitLength, tt.wantB, tt.wantLen)
+				}
+			})
+		}
+		defer func() {
+			if recover() == nil {
+				t.Error("BitStringFromUint(-2) did not panic")
+			}
+		}()
+		asn1.BitStringFromUint(uint8(1), -2)
+	})
+
+	uintTests := map[string]struct {
+		in     asn1.BitString
+		want   uint64
+		wantOK bool
 	}{
-		"Empty":   {asn1.BitString{}, nil},
-		"Aligned": {asn1.BitString{Bytes: []byte{0xAB}, BitLength: 8}, []byte{0xAB}},
-		"Shifted": {asn1.BitString{Bytes: []byte{0b10100000}, BitLength: 3}, []byte{0b00000101}},
-		"Multi":   {bs, []byte{0b00000001, 0b01100101}},
+		"Empty":           {asn1.BitString{}, 0, true},
+		"Bits0And2":       {asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, 0b101, true},
+		"DirtyPadding":    {asn1.BitString{Bytes: []byte{0xFF}, BitLength: 1}, 1, true},
+		"Bit63":           {asn1.BitString{Bytes: []byte{0, 0, 0, 0, 0, 0, 0, 0x01}, BitLength: 64}, 1 << 63, true},
+		"LongTrailing0s":  {asn1.BitString{Bytes: []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0x7F}, BitLength: 65}, 1, true},
+		"OverflowBit64":   {asn1.BitString{Bytes: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0x80}, BitLength: 65}, 0, false},
+		"OverflowByte8":   {asn1.BitString{Bytes: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x00}, BitLength: 80}, 0, false},
+		"Invalid":         {asn1.BitString{BitLength: 1}, 0, false},
+		"InvalidNegative": {asn1.BitString{BitLength: -1}, 0, false},
 	}
-	for name, tt := range alignTests {
-		t.Run("RightAlign/"+name, func(t *testing.T) {
+	for name, tt := range uintTests {
+		t.Run("Uint64/"+name, func(t *testing.T) {
 			t.Parallel()
-			if got := tt.in.RightAlign(); !slices.Equal(got, tt.want) {
-				t.Errorf("RightAlign() = %x, want %x", got, tt.want)
+			if got, ok := tt.in.Uint64(); got != tt.want || ok != tt.wantOK {
+				t.Errorf("Uint64() = (%#x, %t), want (%#x, %t)", got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+
+	trimTests := map[string]struct {
+		in      asn1.BitString
+		wantLen int
+		wantB   []byte
+	}{
+		"Empty":        {asn1.BitString{}, 0, nil},
+		"AllZero":      {asn1.BitString{Bytes: []byte{0x00, 0x00}, BitLength: 16}, 0, nil},
+		"CrossByte":    {asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, 3, []byte{0xA0}},
+		"DirtyPadding": {asn1.BitString{Bytes: []byte{0x8F}, BitLength: 4}, 1, []byte{0x8F}},
+		"NoTrim":       {asn1.BitString{Bytes: []byte{0x81}, BitLength: 8}, 8, []byte{0x81}},
+	}
+	for name, tt := range trimTests {
+		t.Run("Trim/"+name, func(t *testing.T) {
+			t.Parallel()
+			got := tt.in.Trim()
+			if got.BitLength != tt.wantLen || !slices.Equal(got.Bytes, tt.wantB) {
+				t.Errorf("Trim() = (%x, %d), want (%x, %d)", got.Bytes, got.BitLength, tt.wantB, tt.wantLen)
+			}
+		})
+	}
+
+	equalTests := map[string]struct {
+		a, b asn1.BitString
+		want bool
+	}{
+		"Empty":        {asn1.BitString{}, asn1.BitString{Bytes: []byte{0xFF}, BitLength: 0}, true},
+		"IgnorePad":    {asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, asn1.BitString{Bytes: []byte{0xBF, 0xFF}, BitLength: 3}, true},
+		"DiffLen":      {asn1.BitString{Bytes: []byte{0x80}, BitLength: 1}, asn1.BitString{Bytes: []byte{0x80}, BitLength: 2}, false},
+		"DiffFullByte": {asn1.BitString{Bytes: []byte{0x80, 0x01}, BitLength: 16}, asn1.BitString{Bytes: []byte{0x81, 0x01}, BitLength: 16}, false},
+		"Invalid":      {asn1.BitString{BitLength: 4}, asn1.BitString{BitLength: 4}, false},
+	}
+	for name, tt := range equalTests {
+		t.Run("Equal/"+name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.a.Equal(tt.b); got != tt.want {
+				t.Errorf("Equal() = %t, want %t", got, tt.want)
 			}
 		})
 	}

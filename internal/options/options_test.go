@@ -31,7 +31,7 @@ func TestFlags(t *testing.T) {
 			options.FlagTLVIndefiniteLength,
 			options.FlagBERSortedSetOf,
 			options.FlagBERCanonicalTimes,
-			options.FlagBERZeroUnusedBits,
+			options.FlagBERCanonicalBitStrings,
 			options.FlagBERNormalizedReals,
 		}
 		var seen options.Flag

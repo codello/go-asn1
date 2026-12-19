@@ -407,7 +407,7 @@ func TestOptionsPropagation(t *testing.T) {
 	})
 }
 
-func TestRequireZeroUnusedBits(t *testing.T) {
+func TestRequireCanonicalBitStrings(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		b       []byte
@@ -419,7 +419,7 @@ func TestRequireZeroUnusedBits(t *testing.T) {
 		"NonZero":     {[]byte{0x03, 0x02, 0x04, 0xF1}, asn1.BitString{}, true},
 		"Constructed": {[]byte{0x23, 0x80, 0x03, 0x02, 0x00, 0xFF, 0x03, 0x02, 0x04, 0xF8, 0x00, 0x00}, asn1.BitString{}, true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run("UnusedBits/"+name, func(t *testing.T) {
 			t.Parallel()
 			var got asn1.BitString
 			if err := ber.Unmarshal(tt.b, &got); err != nil {
@@ -429,12 +429,82 @@ func TestRequireZeroUnusedBits(t *testing.T) {
 				t.Errorf("Unmarshal() left non-zero unused bits: % X", got.Bytes)
 			}
 			got = asn1.BitString{}
-			err := ber.Unmarshal(tt.b, &got, ber.RequireZeroUnusedBits(true))
+			err := ber.Unmarshal(tt.b, &got, ber.RequireCanonicalBitStrings(true))
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("Unmarshal(RequireZeroUnusedBits) error = %v, wantErr %t", err, tt.wantErr)
+				t.Fatalf("Unmarshal(RequireCanonicalBitStrings) error = %v, wantErr %t", err, tt.wantErr)
 			}
 			if !tt.wantErr && (got.BitLength != tt.want.BitLength || !bytes.Equal(got.Bytes, tt.want.Bytes)) {
 				t.Errorf("got = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	named := &asn1.Schema{
+		Builtin:      asn1.BuiltinBitString,
+		NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 1}, {Name: "c", Value: 2}},
+	}
+	namedOpt := asn1.WithSchema(named)
+
+	for name, tt := range map[string]struct {
+		val        any
+		wantBER    []byte
+		wantStrict []byte
+	}{
+		"BitString":      {asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, []byte{0x03, 0x03, 0x00, 0xA0, 0x00}, []byte{0x03, 0x02, 0x05, 0xA0}},
+		"BitStringZeros": {asn1.BitString{Bytes: []byte{0x00}, BitLength: 8}, []byte{0x03, 0x02, 0x00, 0x00}, []byte{0x03, 0x01, 0x00}},
+		"Uint16":         {uint16(0b101), []byte{0x03, 0x03, 0x00, 0xA0, 0x00}, []byte{0x03, 0x02, 0x05, 0xA0}},
+		"Uint16Zero":     {uint16(0), []byte{0x03, 0x03, 0x00, 0x00, 0x00}, []byte{0x03, 0x01, 0x00}},
+	} {
+		t.Run("NamedBits/Marshal/"+name, func(t *testing.T) {
+			t.Parallel()
+			if got, err := ber.Marshal(tt.val, namedOpt); err != nil || !bytes.Equal(got, tt.wantBER) {
+				t.Errorf("Marshal(BER) = (% X, %v), want % X", got, err, tt.wantBER)
+			}
+			if got, err := ber.Marshal(tt.val, namedOpt, ber.RequireCanonicalBitStrings(true)); err != nil || !bytes.Equal(got, tt.wantStrict) {
+				t.Errorf("Marshal(canonical) = (% X, %v), want % X", got, err, tt.wantStrict)
+			}
+		})
+	}
+
+	// Trailing zero bits without NamedNumbers are kept even under RequireCanonicalBitStrings.
+	t.Run("UnnamedBitsKept", func(t *testing.T) {
+		t.Parallel()
+		in := asn1.BitString{Bytes: []byte{0x80}, BitLength: 8}
+		want := []byte{0x03, 0x02, 0x00, 0x80}
+		if got, err := ber.Marshal(in, ber.RequireCanonicalBitStrings(true)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("Marshal() = (% X, %v), want % X", got, err, want)
+		}
+		var dst asn1.BitString
+		if err := ber.Unmarshal(want, &dst, ber.RequireCanonicalBitStrings(true)); err != nil || dst.BitLength != 8 {
+			t.Errorf("Unmarshal() = (%+v, %v), want BitLength 8", dst, err)
+		}
+	})
+
+	for name, tt := range map[string]struct {
+		b       []byte
+		wantErr bool
+	}{
+		"Empty":        {[]byte{0x03, 0x01, 0x00}, false},
+		"Canonical":    {[]byte{0x03, 0x02, 0x05, 0xA0}, false},
+		"TrailingZero": {[]byte{0x03, 0x02, 0x04, 0xA0}, true},
+		"AllZeroBit":   {[]byte{0x03, 0x02, 0x07, 0x00}, true},
+		"NonZeroPad":   {[]byte{0x03, 0x02, 0x05, 0xA1}, true},
+	} {
+		t.Run("NamedBits/Unmarshal/"+name, func(t *testing.T) {
+			t.Parallel()
+			var bs asn1.BitString
+			if err := ber.Unmarshal(tt.b, &bs, namedOpt); err != nil {
+				t.Fatalf("Unmarshal(BER BitString) error = %v", err)
+			}
+			if err := ber.Unmarshal(tt.b, &bs, namedOpt, ber.RequireCanonicalBitStrings(true)); (err != nil) != tt.wantErr {
+				t.Errorf("Unmarshal(canonical BitString) error = %v, wantErr %t", err, tt.wantErr)
+			}
+			var u uint16
+			if err := ber.Unmarshal(tt.b, &u, namedOpt); err != nil {
+				t.Fatalf("Unmarshal(BER uint16) error = %v", err)
+			}
+			if err := ber.Unmarshal(tt.b, &u, namedOpt, ber.RequireCanonicalBitStrings(true)); (err != nil) != tt.wantErr {
+				t.Errorf("Unmarshal(canonical uint16) error = %v, wantErr %t", err, tt.wantErr)
 			}
 		})
 	}

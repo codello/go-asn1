@@ -20,7 +20,7 @@ var (
 		WithSetOrder(SetOrderDER),
 		RequireSortedSetOf(true),
 		RequireCanonicalTimes(true),
-		RequireZeroUnusedBits(true),
+		RequireCanonicalBitStrings(true),
 		RequireNormalizedReals(true),
 		RequirePrimitiveStrings(true),
 	)
@@ -31,7 +31,7 @@ var (
 		WithSetOrder(SetOrderCER),
 		RequireSortedSetOf(true),
 		RequireCanonicalTimes(true),
-		RequireZeroUnusedBits(true),
+		RequireCanonicalBitStrings(true),
 		RequireNormalizedReals(true),
 		WithSegmentSize(1000),
 	)
@@ -110,17 +110,18 @@ func RequireCanonicalTimes(v bool) asn1.Option {
 	return options.FlagBERCanonicalTimes | options.False
 }
 
-// RequireZeroUnusedBits returns an option that requires zeros in the unused
-// bits of the final octet of a BIT STRING. Rec. ITU-T X.690, section 11.2.1
-// requires this for DER and CER.
+// RequireCanonicalBitStrings returns an option that requires the canonical form
+// of Rec. ITU-T X.690, section 11.2 for BIT STRING values (as required by DER
+// and CER).
 //
-// During encoding, padding bits are always set to zero. During decoding,
-// non-zero padding bits are rejected.
-func RequireZeroUnusedBits(v bool) asn1.Option {
+// During encoding, unused bits are always zero, and trailing zero bits are
+// removed when the schema indicates the use of NamedNumbers. During decoding,
+// non-zero unused bits and trailing zero bits (for NamedNumbers) are rejected.
+func RequireCanonicalBitStrings(v bool) asn1.Option {
 	if v {
-		return options.FlagBERZeroUnusedBits | options.True
+		return options.FlagBERCanonicalBitStrings | options.True
 	}
-	return options.FlagBERZeroUnusedBits | options.False
+	return options.FlagBERCanonicalBitStrings | options.False
 }
 
 // RequireNormalizedReals returns an option that requires the form of Rec.

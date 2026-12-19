@@ -37,7 +37,7 @@ type Builtin uint8
 const (
 	BuiltinBoolean          Builtin = iota + 1 // bool
 	BuiltinInteger                             // signed/unsigned integers (except uintptr), math/big.Int
-	BuiltinBitString                           // BitString
+	BuiltinBitString                           // BitString, unsigned integers (except uintptr)
 	BuiltinOctetString                         // []byte, [N]byte, string, encoding.BinaryAppender, encoding.BinaryMarshaler, encoding.BinaryUnmarshaler
 	BuiltinNull                                // struct{}
 	BuiltinOID                                 // []uint

@@ -5,6 +5,9 @@
 package asn1
 
 import (
+	"bytes"
+	"encoding/binary"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,9 +25,10 @@ import (
 
 //region [UNIVERSAL 3] BIT STRING
 
-// BitString implements the ASN.1 BIT STRING type. A bit string is padded up to
-// the nearest byte in memory and the number of valid bits is recorded. Padding
-// bits will be encoded and decoded as zero bits.
+// BitString implements the ASN.1 BIT STRING type. Bits are stored in Bytes
+// starting at the most significant bit of Bytes[0]. Unused padding bits are in
+// the least significant bits of the last used byte, any extra trailing bytes
+// are ignored.
 //
 // See also Rec. ITU-T X.680, section 22.
 type BitString struct {
@@ -56,22 +60,105 @@ func (s BitString) At(i int) int {
 	return int(s.Bytes[x]>>y) & 1
 }
 
-// RightAlign returns a slice where the padding bits are at the beginning. The
-// slice may share memory with the BitString.
-func (s BitString) RightAlign() []byte {
-	shift := uint(8 - (s.BitLength % 8))
-	if shift == 8 || len(s.Bytes) == 0 {
-		return s.Bytes
+// BitStringFromUint returns a [BitString] of bitLength bits representing the
+// value v. Bit i of the result corresponds to bit i of v (1 << i). Note that
+// this means the bit pattern of the result is the reverse of v's bit pattern.
+//
+// If bitLength is -1, the minimal bit length is used, meaning the resulting
+// [BitString] has no trailing zeros. If bitLength is less than -1,
+// BitStringFromUint panics.
+func BitStringFromUint[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](v T, bitLength int) BitString {
+	if bitLength < -1 {
+		panic("asn1: negative bit length")
 	}
-
-	a := make([]byte, len(s.Bytes))
-	a[0] = s.Bytes[0] >> shift
-	for i := 1; i < len(s.Bytes); i++ {
-		a[i] = s.Bytes[i-1] << (8 - shift)
-		a[i] |= s.Bytes[i] >> shift
+	u := uint64(v)
+	if bitLength == -1 {
+		bitLength = bits.Len64(u)
 	}
+	if bitLength == 0 {
+		return BitString{}
+	}
+	if bitLength < 64 {
+		u &= 1<<uint(bitLength) - 1
+	}
+	n := (bitLength + 7) / 8
+	if n <= 8 {
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], bits.Reverse64(u))
+		return BitString{Bytes: buf[:n:n], BitLength: bitLength}
+	}
+	b := make([]byte, n)
+	binary.BigEndian.PutUint64(b, bits.Reverse64(u))
+	return BitString{Bytes: b, BitLength: bitLength}
+}
 
-	return a
+// Uint64 returns the bits of s as a uint64, with bit i of s in bit i of the
+// result (1 << i). Trailing zero bits of s are ignored. If s is not valid or
+// has a 1 bit at index 64 or higher, Uint64 returns (0, false).
+func (s BitString) Uint64() (uint64, bool) {
+	if !s.IsValid() {
+		return 0, false
+	}
+	if s.BitLength == 0 {
+		return 0, true
+	}
+	n := (s.BitLength + 7) / 8
+	lastMask := byte(0xFF) << uint((8-s.BitLength%8)%8)
+	for i := 8; i < n-1; i++ {
+		if s.Bytes[i] != 0 {
+			return 0, false
+		}
+	}
+	if n > 8 && s.Bytes[n-1]&lastMask != 0 {
+		return 0, false
+	}
+	var buf [8]byte
+	m := min(n, 8)
+	copy(buf[:m], s.Bytes[:m])
+	if n <= 8 {
+		buf[n-1] &= lastMask
+	}
+	return bits.Reverse64(binary.BigEndian.Uint64(buf[:])), true
+}
+
+// Trim returns s with trailing zero bits removed. The result can share memory
+// with s.
+func (s BitString) Trim() BitString {
+	n := min(max(s.BitLength, 0), len(s.Bytes)*8)
+	if n == 0 {
+		return BitString{}
+	}
+	last := (n - 1) / 8
+	if b := s.Bytes[last] & (0xFF << uint((8-n%8)%8)); b != 0 {
+		return BitString{Bytes: s.Bytes[:last+1], BitLength: last*8 + 8 - bits.TrailingZeros8(b)}
+	}
+	for i := last - 1; i >= 0; i-- {
+		if s.Bytes[i] != 0 {
+			return BitString{Bytes: s.Bytes[:i+1], BitLength: i*8 + 8 - bits.TrailingZeros8(s.Bytes[i])}
+		}
+	}
+	return BitString{}
+}
+
+// Equal reports whether s and other represent the same bit string, ignoring
+// padding bits and extra trailing bytes. Equal returns false if s or other is
+// not valid.
+func (s BitString) Equal(other BitString) bool {
+	if s.BitLength != other.BitLength || !s.IsValid() || !other.IsValid() {
+		return false
+	}
+	if s.BitLength == 0 {
+		return true
+	}
+	fullBytes := s.BitLength / 8
+	if !bytes.Equal(s.Bytes[:fullBytes], other.Bytes[:fullBytes]) {
+		return false
+	}
+	if rem := uint(s.BitLength % 8); rem > 0 {
+		mask := byte(0xFF) << (8 - rem)
+		return s.Bytes[fullBytes]&mask == other.Bytes[fullBytes]&mask
+	}
+	return true
 }
 
 // String returns the ASN.1 value notation of s as a bstring, for example

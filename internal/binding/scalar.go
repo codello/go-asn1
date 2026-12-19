@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"time"
 
@@ -226,17 +227,11 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 		}, nil
 	}
 
-	var kind Kind
-	switch t.Kind() {
-	case reflect.Float32:
-		kind = KindFloat32
-	case reflect.Float64:
-		kind = KindFloat64
-	default:
+	if t.Kind() != reflect.Float32 && t.Kind() != reflect.Float64 {
 		return Binding[C]{}, errCannotBind
 	}
 	return Binding[C]{
-		Kind: kind,
+		Kind: KindFloat64,
 		Get: func(v reflect.Value) (Value, error) {
 			return Float64Value(v.Float()), nil
 		},
@@ -428,30 +423,56 @@ func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
 // newBitStringBinding creates a [Binding] for the Go type t and ASN.1 BIT
 // STRING type.
 func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
-	if t.Kind() != reflect.Struct || !t.ConvertibleTo(reflect.TypeFor[asn1.BitString]()) {
+	switch t.Kind() {
+	case reflect.Struct:
+		if !t.ConvertibleTo(reflect.TypeFor[asn1.BitString]()) {
+			return Binding[C]{}, errCannotBind
+		}
+		return Binding[C]{
+			Kind: KindBitString,
+			Get: func(v reflect.Value) (Value, error) {
+				bs := valueOf[asn1.BitString](v)
+				if !bs.IsValid() {
+					return Value{}, errors.New("invalid BitString")
+				}
+				return BitStringValue(bs), nil
+			},
+			Set: func(v reflect.Value, x Value) error {
+				if x.Kind() != KindBitString {
+					return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
+				}
+				bs := x.BitString()
+				if !bs.IsValid() {
+					return errors.New("invalid BitString")
+				}
+				*settablePointerTo[asn1.BitString](v) = bs
+				return nil
+			},
+		}, nil
+
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		bitWidth := t.Bits()
+		return Binding[C]{
+			Kind: KindBitString,
+			Get: func(v reflect.Value) (Value, error) {
+				return BitStringUintValue(v.Uint(), bitWidth), nil
+			},
+			Set: func(v reflect.Value, x Value) error {
+				if x.Kind() != KindBitString {
+					return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
+				}
+				u, _, ok := x.BitStringUint()
+				if !ok || bits.Len64(u) > bitWidth {
+					return fmt.Errorf("bit string does not fit in %s", t)
+				}
+				v.SetUint(u)
+				return nil
+			},
+		}, nil
+
+	default:
 		return Binding[C]{}, errCannotBind
 	}
-	return Binding[C]{
-		Kind: KindBitString,
-		Get: func(v reflect.Value) (Value, error) {
-			bs := valueOf[asn1.BitString](v)
-			if !bs.IsValid() {
-				return Value{}, errors.New("invalid BitString")
-			}
-			return BitStringValue(bs), nil
-		},
-		Set: func(v reflect.Value, x Value) error {
-			if x.Kind() != KindBitString {
-				return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
-			}
-			bs := x.BitString()
-			if !bs.IsValid() {
-				return errors.New("invalid BitString")
-			}
-			*settablePointerTo[asn1.BitString](v) = bs
-			return nil
-		},
-	}, nil
 }
 
 // newOIDBinding creates a [Binding] for the Go type t and ASN.1 OBJECT

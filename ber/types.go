@@ -49,7 +49,7 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	case asn1.BuiltinInteger, asn1.BuiltinEnumerated:
 		planInt(p, val, tag)
 	case asn1.BuiltinBitString:
-		planBitString(p, val.BitString(), tag)
+		planBitString(p, b, val, tag)
 	case asn1.BuiltinOctetString:
 		if val.Kind() == binding.KindString {
 			s := val.Str()
@@ -102,7 +102,7 @@ func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 	case asn1.BuiltinInteger, asn1.BuiltinEnumerated:
 		val, err = decodeInt(d, b)
 	case asn1.BuiltinBitString:
-		val, err = decodeBitString(d)
+		val, err = decodeBitString(d, b)
 	case asn1.BuiltinOctetString:
 		val, err = decodeOctetString(d, b)
 	case asn1.BuiltinNull:
@@ -345,9 +345,21 @@ func appendBigIntBytes(dst []byte, n *big.Int) []byte {
 //region [UNIVERSAL 3] BIT STRING
 
 // planBitString plans the BER encoding of a BIT STRING value.
-func planBitString(p *encodePlan, s asn1.BitString, tag asn1.Tag) {
-	padding := byte((8 - s.BitLength%8) % 8)
+func planBitString(p *encodePlan, b *binding.Binding[*berCodec], val binding.Value, tag asn1.Tag) {
+	var s asn1.BitString
+	var uintBuf [8]byte
+	if u, n, ok := val.BitStringUint(); ok && n <= 64 {
+		binary.BigEndian.PutUint64(uintBuf[:], bits.Reverse64(u))
+		s = asn1.BitString{Bytes: uintBuf[:], BitLength: n}
+	} else {
+		s = val.BitString()
+	}
+	if len(b.Schema.NamedNumbers) > 0 && options.Test(p.opts, options.FlagBERCanonicalBitStrings) {
+		s = s.Trim()
+	}
+	bitLen := s.BitLength
 	data := s.Bytes[:(s.BitLength+7)/8]
+	padding := byte((8 - bitLen%8) % 8)
 	segmentSize := options.SegmentSize(p.opts)
 	segmented := segmentSize > 0 && 1+len(data) > segmentSize
 	if segmented {
@@ -377,14 +389,22 @@ func planBitString(p *encodePlan, s asn1.BitString, tag asn1.Tag) {
 }
 
 // decodeBitString decodes an ASN.1 BIT STRING data value from d.
-func decodeBitString(d *tlv.Decoder) (binding.Value, error) {
+func decodeBitString(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
 	sr, err := NewStringReader(d)
 	if err != nil {
 		return binding.Value{}, err
 	}
 	sr.Tag = asn1.TagBitString
 	tag := sr.Header().Tag
+	canonical := options.Test(d.Options(), options.FlagBERCanonicalBitStrings)
+	namedBits := len(b.Schema.NamedNumbers) > 0
+	isUint := b.Type.Kind() >= reflect.Uint && b.Type.Kind() <= reflect.Uint64
+
 	var buf []byte
+	var uintBuf [8]byte // allocation-free fast path for isUint
+	var nBytes int
+	var lastByte byte
+	var overflow bool
 	padding := byte(0)
 	for seg, err := range sr.Segments() {
 		if err != nil {
@@ -402,22 +422,51 @@ func decodeBitString(d *tlv.Decoder) (binding.Value, error) {
 		if padding > 7 || seg.Len() == 0 && padding > 0 {
 			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid padding bits in BIT STRING")}
 		}
-		if buf, err = seg.AppendTo(buf); err != nil {
-			return binding.Value{}, err
+		if !isUint {
+			if buf, err = seg.AppendTo(buf); err != nil {
+				return binding.Value{}, err
+			}
+			nBytes = len(buf)
+			if nBytes > 0 {
+				lastByte = buf[nBytes-1]
+				buf[nBytes-1] &^= byte(1<<padding - 1)
+			}
+			continue
+		}
+		for seg.Len() > 0 {
+			bt, err := seg.ReadByte()
+			if err != nil {
+				return binding.Value{}, err
+			}
+			lastByte = bt
+			if seg.Len() == 0 {
+				bt &^= byte(1<<padding - 1)
+			}
+			if nBytes < len(uintBuf) {
+				uintBuf[nBytes] = bt
+			} else if bt != 0 {
+				overflow = true
+			}
+			nBytes++
 		}
 	}
-	bs := asn1.BitString{
+	if canonical && nBytes > 0 && lastByte&byte(1<<padding-1) != 0 {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("non-zero unused bits in BIT STRING")}
+	}
+	if canonical && namedBits && nBytes > 0 && lastByte&(1<<padding) == 0 {
+		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("trailing zero bits in BIT STRING")}
+	}
+	switch {
+	case isUint && overflow:
+		return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("bit string exceeds 64 bits")}
+	case isUint:
+		u := bits.Reverse64(binary.BigEndian.Uint64(uintBuf[:]))
+		return binding.BitStringUintValue(u, bits.Len64(u)), nil
+	}
+	return binding.BitStringValue(asn1.BitString{
 		BitLength: len(buf)*8 - int(padding),
 		Bytes:     buf,
-	}
-	if mask := byte(1<<padding - 1); len(buf) > 0 && buf[len(buf)-1]&mask != 0 {
-		if options.Test(d.Options(), options.FlagBERZeroUnusedBits) {
-			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("non-zero unused bits in BIT STRING")}
-		}
-		// zero out padding bits
-		buf[len(buf)-1] &^= mask
-	}
-	return binding.BitStringValue(bs), nil
+	}), nil
 }
 
 //endregion

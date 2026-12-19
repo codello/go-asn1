@@ -120,6 +120,7 @@ func TestBitStringCodec(t *testing.T) {
 		"PartialByte":    {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
 		"ExtraBytes":     {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
 		"Empty":          {val: asn1.BitString{}, data: []byte{0x03, 0x01, 0x00}},
+		"LongZeroTail":   {val: asn1.BitString{Bytes: []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0}, BitLength: 72}, data: []byte{0x03, 0x0A, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
 		"NegativeLength": {val: asn1.BitString{BitLength: -1}, wantErr: &ber.EncodeError{}},
 	}, map[string]testCase[asn1.BitString]{
 		// Unmarshal
@@ -135,6 +136,52 @@ func TestBitStringCodec(t *testing.T) {
 		"ConstructedInvalid": {data: []byte{0x23, 0x08,
 			0x03, 0x02, 0x02, 0xF1,
 			0x03, 0x02, 0x07, 0x8F}, wantErr: &ber.SyntaxError{}},
+	})
+
+	t.Run("Uint", func(t *testing.T) {
+		t.Parallel()
+		bsOpts := []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinBitString})}
+		testCodec(t, map[string]testCase[uint16]{
+			"Bits0And8": {val: 1<<0 | 1<<8, data: []byte{0x03, 0x03, 0x00, 0x80, 0x80}, opts: bsOpts},
+			"Zero":      {val: 0, data: []byte{0x03, 0x03, 0x00, 0x00, 0x00}, opts: bsOpts},
+		}, nil, map[string]testCase[uint16]{
+			"Empty":         {data: []byte{0x03, 0x01, 0x00}, val: 0, opts: bsOpts},
+			"Short":         {data: []byte{0x03, 0x02, 0x05, 0xA0}, val: 0b101, opts: bsOpts},
+			"DirtyPadding":  {data: []byte{0x03, 0x02, 0x07, 0xFF}, val: 1, opts: bsOpts},
+			"TrailingZeros": {data: []byte{0x03, 0x0B, 0x07, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0x7F}, val: 1, opts: bsOpts},
+			"Constructed":   {data: []byte{0x23, 0x08, 0x03, 0x02, 0x00, 0x80, 0x03, 0x02, 0x07, 0x80}, val: 1<<0 | 1<<8, opts: bsOpts},
+			"OverflowBit16": {data: []byte{0x03, 0x04, 0x07, 0x00, 0x00, 0x80}, wantErr: &ber.StructuralError{}, opts: bsOpts},
+			"OverflowBit64": {data: []byte{0x03, 0x0A, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0x80}, wantErr: &ber.StructuralError{}, opts: bsOpts},
+			"OverflowSeg":   {data: []byte{0x23, 0x10, 0x03, 0x0A, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x03, 0x02, 0x00, 0x00}, wantErr: &ber.StructuralError{}, opts: bsOpts},
+		})
+
+		// Default value interoperability between BitString and uint16 with NamedNumbers.
+		named := &asn1.Schema{
+			Builtin:      asn1.BuiltinBitString,
+			NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 2}},
+		}
+		seq := &asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{
+				{Name: "flags", Schema: named, Default: asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}},
+				{Name: "bs", Schema: named, Default: uint16(0b101)},
+			},
+		}
+		type S struct {
+			Flags uint16
+			BS    asn1.BitString
+		}
+		got, err := ber.Marshal(S{Flags: 0b101, BS: asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}}, asn1.WithSchema(seq), ber.DER)
+		if err != nil || !bytes.Equal(got, []byte{0x30, 0x00}) {
+			t.Fatalf("Marshal(defaults) = (% X, %v), want 30 00", got, err)
+		}
+		var dst S
+		if err := ber.Unmarshal(got, &dst, asn1.WithSchema(seq), ber.DER); err != nil {
+			t.Fatalf("Unmarshal(defaults) error = %v", err)
+		}
+		if dst.Flags != 0b101 || dst.BS.BitLength != 16 || !bytes.Equal(dst.BS.Bytes, []byte{0xA0, 0x00}) {
+			t.Errorf("Unmarshal(defaults) = %+v", dst)
+		}
 	})
 }
 

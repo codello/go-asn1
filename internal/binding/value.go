@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"math/bits"
 	"reflect"
 	"slices"
 	"strconv"
@@ -19,8 +18,7 @@ import (
 	"codello.dev/asn1"
 )
 
-// Kind identifies the canonical Go representation held in a [Value], or the
-// target representation expected by a [Binding] when decoding.
+// Kind identifies the canonical Go value type held in a [Value].
 type Kind uint8
 
 // Predefined [Kind] values.
@@ -30,7 +28,6 @@ const (
 	KindInt64            // int64
 	KindUint64           // uint64
 	KindBigInt           // *big.Int
-	KindFloat32          // float32 target hint on Binding.Kind; Value stores KindFloat64
 	KindFloat64          // float64
 	KindBigFloat         // *big.Float
 	KindBytes            // []byte
@@ -50,7 +47,6 @@ var kindNames = [...]string{
 	KindInt64:       "int64",
 	KindUint64:      "uint64",
 	KindBigInt:      "*big.Int",
-	KindFloat32:     "float32",
 	KindFloat64:     "float64",
 	KindBigFloat:    "*big.Float",
 	KindBytes:       "[]byte",
@@ -84,9 +80,10 @@ type (
 //
 // Values of time.Time outside the int64 UnixNano range may allocate.
 type Value struct {
-	kind Kind
-	num  uint64 // scalar bits, slice/string length, BitString.BitLength, or UnixNano
-	any  any    // *big.Int, *big.Float, bytesPtr, stringPtr, oidPtr, *time.Location, or time.Time
+	kind   Kind
+	bitLen uint8  // bit length (0..64) when kind == KindBitString and any == nil
+	num    uint64 // scalar bits, slice/string length, BitString.BitLength, or UnixNano
+	any    any    // *big.Int, *big.Float, bytesPtr, stringPtr, oidPtr, *time.Location, or time.Time
 }
 
 // Kind returns the [Kind] of v.
@@ -176,6 +173,18 @@ func BitStringValue(bs asn1.BitString) Value {
 		num:  uint64(bs.BitLength),
 		any:  bytesPtr(unsafe.SliceData(bs.Bytes)), //nolint:gosec // Stores pointer and length separately to avoid boxing a slice header in any, like log/slog.Value.
 	}
+}
+
+// BitStringUintValue returns a [KindBitString] [Value] holding a uint64 of
+// bitLen bits (0 to 64). Bits at index bitLen or higher are masked off.
+func BitStringUintValue(u uint64, bitLen int) Value {
+	if bitLen < 0 || bitLen > 64 {
+		panic("binding: invalid bit string length")
+	}
+	if bitLen < 64 {
+		u &= 1<<uint(bitLen) - 1
+	}
+	return Value{kind: KindBitString, bitLen: uint8(bitLen), num: u}
 }
 
 // OIDValue returns a [Value] holding oid without copying it.
@@ -277,11 +286,28 @@ func (v Value) Duration() time.Duration {
 // BitString returns v's value as an asn1.BitString. It panics if v.Kind() != KindBitString.
 func (v Value) BitString() asn1.BitString {
 	v.assertKind(KindBitString)
+	if v.any == nil {
+		return asn1.BitStringFromUint(v.num, int(v.bitLen))
+	}
 	bitLen := int(v.num)
 	return asn1.BitString{
 		Bytes:     unsafe.Slice((*byte)(v.any.(bytesPtr)), (bitLen+7)/8), //nolint:gosec // Reconstructs slice from pointer and length stored by BitStringValue.
 		BitLength: bitLen,
 	}
+}
+
+// BitStringUint returns the bits of v as a uint64, with bit i of v in bit i of
+// the result (1 << i), and the bit length of v. The bit length can be more
+// than 64. If v has a 1 bit at index 64 or higher, ok is false. It panics if
+// v.Kind() != KindBitString.
+func (v Value) BitStringUint() (u uint64, bitLen int, ok bool) {
+	v.assertKind(KindBitString)
+	if v.any == nil {
+		return v.num, int(v.bitLen), true
+	}
+	bs := v.BitString()
+	u, ok = bs.Uint64()
+	return u, bs.BitLength, ok
 }
 
 // OID returns v's value as an asn1.ObjectIdentifier. It panics if v.Kind() != KindOID.
@@ -306,6 +332,9 @@ func (v Value) Clone() Value {
 	case KindBytes:
 		return BytesValue(slices.Clone(v.Bytes()))
 	case KindBitString:
+		if v.any == nil {
+			return v
+		}
 		bs := v.BitString()
 		bs.Bytes = slices.Clone(bs.Bytes)
 		return BitStringValue(bs)
@@ -361,7 +390,7 @@ func (v Value) EqualFor(other Value, s *asn1.Schema) bool {
 		return v.Duration() == other.Duration()
 	case KindBitString:
 		namedBits := s != nil && s.Builtin == asn1.BuiltinBitString && len(s.NamedNumbers) > 0
-		return equalBitStrings(v.BitString(), other.BitString(), namedBits)
+		return equalBitStrings(v, other, namedBits)
 	case KindOID:
 		return slices.Equal(v.OID(), other.OID())
 	case KindRelativeOID:
@@ -482,46 +511,22 @@ func equalTimes(a, b time.Time) bool {
 	return a.Equal(b)
 }
 
-// equalBitStrings reports whether a and b represent the same asn1.BitString
-// value. If namedBits is true, trailing zero bits are ignored.
-func equalBitStrings(a, b asn1.BitString, namedBits bool) bool {
-	al, bl := a.BitLength, b.BitLength
-	if namedBits {
-		al = trimmedBitLength(a)
-		bl = trimmedBitLength(b)
-	}
-	if al != bl {
+// equalBitStrings reports whether a and b represent the same BIT STRING value.
+// If namedBits is true, trailing zero bits are ignored.
+func equalBitStrings(a, b Value, namedBits bool) bool {
+	av, al, aok := a.BitStringUint()
+	bv, bl, bok := b.BitStringUint()
+	switch {
+	case aok && bok:
+		return av == bv && (namedBits || al == bl)
+	case aok != bok:
+		// Only one of a and b has a 1 bit at index 64 or higher.
 		return false
+	case namedBits:
+		return a.BitString().Trim().Equal(b.BitString().Trim())
+	default:
+		return a.BitString().Equal(b.BitString())
 	}
-	if al == 0 {
-		return true
-	}
-	fullBytes := al / 8
-	if !bytes.Equal(a.Bytes[:fullBytes], b.Bytes[:fullBytes]) {
-		return false
-	}
-	if rem := uint(al % 8); rem > 0 {
-		mask := byte(0xFF) << (8 - rem)
-		return a.Bytes[fullBytes]&mask == b.Bytes[fullBytes]&mask
-	}
-	return true
-}
-
-// trimmedBitLength returns the BitLength of bs without trailing zero bits.
-func trimmedBitLength(bs asn1.BitString) int {
-	if bs.BitLength == 0 {
-		return 0
-	}
-	last := (bs.BitLength - 1) / 8
-	if b := bs.Bytes[last] & (0xFF << uint((8-bs.BitLength%8)%8)); b != 0 {
-		return last*8 + 8 - bits.TrailingZeros8(b)
-	}
-	for i := last - 1; i >= 0; i-- {
-		if bs.Bytes[i] != 0 {
-			return i*8 + 8 - bits.TrailingZeros8(bs.Bytes[i])
-		}
-	}
-	return 0
 }
 
 // readScalar reads the canonical scalar [Value] of v under b, following

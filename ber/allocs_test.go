@@ -219,4 +219,35 @@ func TestAllocs(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("BitStringUint", func(t *testing.T) {
+		schema := &asn1.Schema{
+			Builtin:      asn1.BuiltinBitString,
+			NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 2}, {Name: "c", Value: 8}},
+		}
+		opt := asn1.WithSchema(schema)
+		v := uint16(1<<0 | 1<<2 | 1<<8)
+		if err := ber.MarshalWrite(io.Discard, &v, opt, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &v, opt, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := ber.Marshal(&v, opt, ber.DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst uint16
+		if err := ber.Unmarshal(data, &dst, opt, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &dst, opt, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }
