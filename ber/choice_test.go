@@ -427,7 +427,7 @@ func TestChoice_Errors(t *testing.T) {
 		t.Parallel()
 		for name, target := range map[string]func() any{
 			"StructUnknownTag":    func() any { return new(ch) },
-			"InterfaceUnknownTag": func() any { return new(protocolOp) },
+			"InterfaceUnknownTag": func() any { return new(outerChoiceIface) },
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -437,4 +437,42 @@ func TestChoice_Errors(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestChoice_UnknownAlternative(t *testing.T) {
+	t.Parallel()
+	type ch struct {
+		asn1.Choice
+		A *int `asn1:"tag:0"`
+		asn1.Extensible
+		B *string `asn1:"tag:1"`
+	}
+	type msg struct {
+		Opt  *ch `asn1:"tag:0,optional"`
+		List []ch
+		Op   protocolOp
+		Tail int
+	}
+
+	wire := []byte{
+		0x30, 0x17,
+		0xA0, 0x05, 0xA5, 0x03, 0x02, 0x01, 0x01, // Opt: unknown constructed alternative
+		0x30, 0x08, 0x80, 0x01, 0x07, 0x85, 0x01, 0xAA, 0x81, 0x00, // List: A, unknown, B
+		0x85, 0x01, 0x01, // Op: unknown alternative
+		0x02, 0x01, 0x09, // Tail
+	}
+	got := msg{Op: choiceDNSName("old")}
+	if err := ber.Unmarshal(wire, &got); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	want := msg{Opt: &ch{}, List: []ch{{A: new(7)}, {}, {B: new("")}}, Tail: 9}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Unmarshal() = %+v, want %+v", got, want)
+	}
+
+	// An unknown alternative clears the alternative in the target.
+	v := ch{A: new(1)}
+	if err := ber.Unmarshal([]byte{0x85, 0x01, 0x01}, &v); err != nil || v != (ch{}) {
+		t.Errorf("Unmarshal() = (%+v, %v), want empty CHOICE", v, err)
+	}
 }

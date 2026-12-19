@@ -83,6 +83,9 @@
 //     present. During decoding, an absent OPTIONAL component leaves the Go
 //     field unmodified. Extension additions are always OPTIONAL, even if they
 //     are not explicitly marked.
+//   - An unknown alternative of an extensible CHOICE is ignored during
+//     decoding. The Go value then has no selected alternative: all fields of
+//     the choice struct are nil, or the choice interface is nil.
 //   - An extension addition group is represented by a pointer-to-struct field
 //     marked with `asn1:"group"`: a nil pointer marks the group as absent
 //     during encoding, and decoding allocates the pointer only when the group

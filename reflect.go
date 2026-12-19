@@ -243,6 +243,20 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //	group       mark a pointer-to-struct field as an extension addition group
 //	inline      flatten a struct field's components into the surrounding SEQUENCE
 //	-           ignore the field
+//
+// A generic Go type can model a parameterized ASN.1 type (Rec. ITU-T X.683).
+// Each instantiation is a separate ASN.1 type. When using generics as
+// parameterized types, use the "explicit" option on fields with a generic type
+// to get the correct tagging (as mandated by Rec. ITU-T X.680, section 31.2.7):
+//
+//	// Envelope { Content } ::= SEQUENCE {
+//	//     id      INTEGER,
+//	//     content [0] Content
+//	// }
+//	type Envelope[T any] struct {
+//		ID      int
+//		Content T `asn1:"tag:0,explicit"`
+//	}
 func ReflectSchema[T any](opts ...TypeOption) *Schema {
 	s, err := reflectSchema(reflect.TypeFor[T]())
 	if err != nil {

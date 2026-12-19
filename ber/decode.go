@@ -650,8 +650,20 @@ func decodeChoice(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value
 			}
 		}
 	}
-	return &StructuralError{Tag: h.Tag, Type: b.Type, ByteOffset: d.InputOffset(),
-		Err: errors.New("unexpected tag for CHOICE")}
+	if !b.Schema.Extensible {
+		return &StructuralError{Tag: h.Tag, Type: b.Type, ByteOffset: d.InputOffset(),
+			Err: errors.New("unexpected tag for CHOICE")}
+	}
+	// h is an unknown extension alternative. Skip it.
+	dv, err := binding.Alloc(v)
+	if err != nil {
+		return &asn1.InvalidDecodeError{Value: v, Err: err}
+	}
+	dv.SetZero()
+	if _, _, err = d.ReadHeader(); err != nil {
+		return err
+	}
+	return d.Skip()
 }
 
 // skipExtensions skips unknown extension additions at the extension insertion
