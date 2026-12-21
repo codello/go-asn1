@@ -6,7 +6,8 @@ package options
 
 // Flags of the asn1 package.
 const (
-	FlagReserved Flag = 1 << iota // the LSB stores the value of a flag
+	FlagReserved           Flag = 1 << iota // the LSB stores the value of a flag
+	FlagASN1SkipValidation                  // skip Validator.ASN1Validate calls
 
 	asn1FlagsEnd // the first flag of the next area
 )
@@ -20,9 +21,10 @@ type TypeOption interface {
 
 // TypeOptions contains the options of a single ASN.1 type.
 type TypeOptions struct {
-	Tag      uint16 // the tag of the Implicit or Explicit option, or 0
-	Explicit bool
-	Schema   any // *asn1.Schema from WithSchema, or nil
+	Tag         uint16 // the tag of the Implicit or Explicit option, or 0
+	Explicit    bool
+	Schema      any // *asn1.Schema from WithSchema, or nil
+	Constraints any // asn1.Constraints from WithConstraints, error on invalid merge, or nil
 }
 
 // NewTypeOptions returns the options of a single ASN.1 type that opts give. It
@@ -73,5 +75,39 @@ func (explicitTag) apply(o Options) Options { return o }
 
 func (t explicitTag) applyType(v TypeOptions) TypeOptions {
 	v.Tag, v.Explicit = uint16(t), true
+	return v
+}
+
+// WithConstraints returns a TypeOption that applies constraints to a single
+// ASN.1 type. merge combines two constraint values in serial order. See
+// [codello.dev/asn1.WithConstraints].
+func WithConstraints(c any, merge func(a, b any) (any, error)) TypeOption {
+	return constraintsOption{c: c, merge: merge}
+}
+
+type constraintsOption struct {
+	c     any
+	merge func(a, b any) (any, error)
+}
+
+func (constraintsOption) apply(o Options) Options { return o }
+
+func (c constraintsOption) applyType(v TypeOptions) TypeOptions {
+	switch prev := v.Constraints.(type) {
+	case nil:
+		v.Constraints = c.c
+	case error:
+	default:
+		if c.merge == nil {
+			v.Constraints = c.c
+			return v
+		}
+		merged, err := c.merge(prev, c.c)
+		if err != nil {
+			v.Constraints = err
+		} else {
+			v.Constraints = merged
+		}
+	}
 	return v
 }

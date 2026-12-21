@@ -99,8 +99,11 @@
 //   - For OCTET STRING, SEQUENCE OF, and SET OF, decoding into a non-nil slice
 //     reuses its backing array and decoding into an array requires the encoded
 //     length to match the array length exactly.
-//   - For integer types used with [BuiltinInteger] or [BuiltinEnumerated], an
-//     IsValid() bool method is called to validate values.
+//   - Data constraints in [Schema.Constraints] and [Component.Constraints]
+//     are checked during encoding and decoding for native Go types and
+//     [Valuer]/[ValueSetter] types. Custom encoding-rule codecs handle their
+//     own wire representation. Types that implement [Validator] have
+//     ASN1Validate called unless disabled with [SkipValidation].
 //   - For non-choice interface values, encoding uses the dynamic value.
 //     Decoding into an empty interface (any) sets the interface to a default Go
 //     type for the ASN.1 type.

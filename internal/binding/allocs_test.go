@@ -105,10 +105,9 @@ func TestAllocs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		u := bnd.DefaultUse()
 		assertZeroAllocs(t, func() {
-			_ = u.MatchesTag(asn1.ClassContextSpecific | 2)
-			_ = u.MinAcceptedTag()
+			_ = bnd.MatchesTag(asn1.ClassContextSpecific | 2)
+			_ = bnd.MinAcceptedTag()
 		})
 	})
 }

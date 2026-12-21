@@ -17,10 +17,6 @@ import (
 	"codello.dev/asn1"
 )
 
-// validator is implemented by Go integer and enum types that validate their own
-// values.
-type validator interface{ IsValid() bool }
-
 // emptyBytes is a shared non-nil empty byte slice used when decoding a
 // zero-length OCTET STRING into a nil []byte.
 var emptyBytes = []byte{}
@@ -62,12 +58,12 @@ func isScalarBuiltin(b asn1.Builtin) bool {
 	}
 }
 
-// newBoolBinding creates a [Binding] for the Go type t and ASN.1 BOOLEAN type.
-func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
+// newBoolBinding creates a [typeBinding] for the Go type t and ASN.1 BOOLEAN type.
+func (*Cache[C]) newBoolBinding(t reflect.Type) (typeBinding[C], error) {
 	if t.Kind() != reflect.Bool {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindBool,
 		Get: func(v reflect.Value) (Value, error) {
 			return BoolValue(v.Bool()), nil
@@ -82,11 +78,11 @@ func (*Cache[C]) newBoolBinding(t reflect.Type) (Binding[C], error) {
 	}, nil
 }
 
-// newIntBinding creates a [Binding] for the Go type t and ASN.1 INTEGER or
+// newIntBinding creates a [typeBinding] for the Go type t and ASN.1 INTEGER or
 // ENUMERATED type.
-func (*Cache[C]) newIntBinding(t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newIntBinding(t reflect.Type) (typeBinding[C], error) {
 	if t == reflect.TypeFor[big.Int]() {
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindBigInt,
 			Get: func(v reflect.Value) (Value, error) {
 				return BigIntValue(pointerTo[big.Int](v)), nil
@@ -112,15 +108,11 @@ func (*Cache[C]) newIntBinding(t reflect.Type) (Binding[C], error) {
 		}, nil
 	}
 
-	needAddr, validate := implements[validator](t)
 	switch t.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindInt64,
 			Get: func(v reflect.Value) (Value, error) {
-				if validate && !receiver(v, needAddr).(validator).IsValid() {
-					return Value{}, fmt.Errorf("invalid value for type %s", t)
-				}
 				return Int64Value(v.Int()), nil
 			},
 			Set: func(v reflect.Value, x Value) error {
@@ -147,20 +139,14 @@ func (*Cache[C]) newIntBinding(t reflect.Type) (Binding[C], error) {
 					return fmt.Errorf("integer too large for %s", t)
 				}
 				v.SetInt(n)
-				if validate && !receiver(v, needAddr).(validator).IsValid() {
-					return fmt.Errorf("invalid value for type %s", t)
-				}
 				return nil
 			},
 		}, nil
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindUint64,
 			Get: func(v reflect.Value) (Value, error) {
-				if validate && !receiver(v, needAddr).(validator).IsValid() {
-					return Value{}, fmt.Errorf("invalid value for type %s", t)
-				}
 				return Uint64Value(v.Uint()), nil
 			},
 			Set: func(v reflect.Value, x Value) error {
@@ -190,20 +176,17 @@ func (*Cache[C]) newIntBinding(t reflect.Type) (Binding[C], error) {
 					return fmt.Errorf("integer too large for %s", t)
 				}
 				v.SetUint(u)
-				if validate && !receiver(v, needAddr).(validator).IsValid() {
-					return fmt.Errorf("invalid value for type %s", t)
-				}
 				return nil
 			},
 		}, nil
 	}
-	return Binding[C]{}, errCannotBind
+	return typeBinding[C]{}, errCannotBind
 }
 
-// newRealBinding creates a [Binding] for the Go type t and ASN.1 REAL type.
-func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
+// newRealBinding creates a [typeBinding] for the Go type t and ASN.1 REAL type.
+func (*Cache[C]) newRealBinding(t reflect.Type) (typeBinding[C], error) {
 	if t == reflect.TypeFor[big.Float]() {
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindBigFloat,
 			Get: func(v reflect.Value) (Value, error) {
 				return BigFloatValue(pointerTo[big.Float](v)), nil
@@ -228,9 +211,9 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 	}
 
 	if t.Kind() != reflect.Float32 && t.Kind() != reflect.Float64 {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindFloat64,
 		Get: func(v reflect.Value) (Value, error) {
 			return Float64Value(v.Float()), nil
@@ -258,9 +241,9 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (Binding[C], error) {
 	}, nil
 }
 
-// newOctetStringBinding creates a [Binding] for the Go type t and ASN.1 OCTET
+// newOctetStringBinding creates a [typeBinding] for the Go type t and ASN.1 OCTET
 // STRING type.
-func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 	isByteSlice := t.Kind() == reflect.Slice && t.Elem() == reflect.TypeFor[byte]()
 	isByteArray := t.Kind() == reflect.Array && t.Elem() == reflect.TypeFor[byte]()
 	isString := t.Kind() == reflect.String
@@ -268,10 +251,10 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 	needAddrM, hasBinM := implements[encoding.BinaryMarshaler](t)
 	needAddrU, hasBinU := implements[encoding.BinaryUnmarshaler](t)
 	if !isByteSlice && !isByteArray && !isString && !hasBinA && !hasBinM && !hasBinU {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
 
-	b := Binding[C]{Kind: KindBytes}
+	b := typeBinding[C]{Kind: KindBytes}
 	switch {
 	case isByteSlice:
 		b.Get = func(v reflect.Value) (Value, error) {
@@ -401,12 +384,12 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (Binding[C], error) {
 	return b, nil
 }
 
-// newNullBinding creates a [Binding] for the Go type t and ASN.1 NULL type.
-func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
+// newNullBinding creates a [typeBinding] for the Go type t and ASN.1 NULL type.
+func (*Cache[C]) newNullBinding(t reflect.Type) (typeBinding[C], error) {
 	if t.Kind() != reflect.Struct || t.NumField() != 0 {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindNull,
 		Get: func(reflect.Value) (Value, error) {
 			return NullValue(), nil
@@ -420,15 +403,15 @@ func (*Cache[C]) newNullBinding(t reflect.Type) (Binding[C], error) {
 	}, nil
 }
 
-// newBitStringBinding creates a [Binding] for the Go type t and ASN.1 BIT
+// newBitStringBinding creates a [typeBinding] for the Go type t and ASN.1 BIT
 // STRING type.
-func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newBitStringBinding(t reflect.Type) (typeBinding[C], error) {
 	switch t.Kind() {
 	case reflect.Struct:
 		if !t.ConvertibleTo(reflect.TypeFor[asn1.BitString]()) {
-			return Binding[C]{}, errCannotBind
+			return typeBinding[C]{}, errCannotBind
 		}
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindBitString,
 			Get: func(v reflect.Value) (Value, error) {
 				bs := valueOf[asn1.BitString](v)
@@ -452,7 +435,7 @@ func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
 
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		bitWidth := t.Bits()
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindBitString,
 			Get: func(v reflect.Value) (Value, error) {
 				return BitStringUintValue(v.Uint(), bitWidth), nil
@@ -471,18 +454,18 @@ func (*Cache[C]) newBitStringBinding(t reflect.Type) (Binding[C], error) {
 		}, nil
 
 	default:
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
 }
 
-// newOIDBinding creates a [Binding] for the Go type t and ASN.1 OBJECT
+// newOIDBinding creates a [typeBinding] for the Go type t and ASN.1 OBJECT
 // IDENTIFIER or RELATIVE-OID type.
-func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C], error) {
 	if t.Kind() != reflect.Slice || !t.ConvertibleTo(reflect.TypeFor[[]uint]()) {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
 	if b == asn1.BuiltinOID {
-		return Binding[C]{
+		return typeBinding[C]{
 			Kind: KindOID,
 			Get: func(v reflect.Value) (Value, error) {
 				oid := valueOf[asn1.ObjectIdentifier](v)
@@ -504,7 +487,7 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 			},
 		}, nil
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindRelativeOID,
 		Get: func(v reflect.Value) (Value, error) {
 			oid := valueOf[asn1.RelativeOID](v)
@@ -527,11 +510,11 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (Binding[C], erro
 	}, nil
 }
 
-// newStringBinding creates a [Binding] for the Go type t and ASN.1 string type
+// newStringBinding creates a [typeBinding] for the Go type t and ASN.1 string type
 // b.
-func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C], error) {
 	if t.Kind() != reflect.String {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
 	var validate func(string) bool
 	switch b {
@@ -550,7 +533,7 @@ func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], e
 	case asn1.BuiltinBMPString:
 		validate = func(s string) bool { return asn1.BMPString(s).IsValid() }
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindString,
 		Get: func(v reflect.Value) (Value, error) {
 			s := v.String()
@@ -573,10 +556,10 @@ func (*Cache[C]) newStringBinding(b asn1.Builtin, t reflect.Type) (Binding[C], e
 	}, nil
 }
 
-// newTimeBinding creates a [Binding] for the Go type t and ASN.1 TIME type.
-func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], error) {
+// newTimeBinding creates a [typeBinding] for the Go type t and ASN.1 TIME type.
+func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C], error) {
 	if !t.ConvertibleTo(reflect.TypeFor[time.Time]()) {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
 	var validate func(time.Time) bool
 	switch b {
@@ -593,7 +576,7 @@ func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], err
 	case asn1.BuiltinDateTime:
 		validate = func(tm time.Time) bool { return asn1.DateTime(tm).IsValid() }
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindTime,
 		Get: func(v reflect.Value) (Value, error) {
 			tm := valueOf[time.Time](v)
@@ -616,13 +599,13 @@ func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (Binding[C], err
 	}, nil
 }
 
-// newDurationBinding creates a [Binding] for the Go type t and ASN.1 DURATION
+// newDurationBinding creates a [typeBinding] for the Go type t and ASN.1 DURATION
 // type.
-func (*Cache[C]) newDurationBinding(t reflect.Type) (Binding[C], error) {
+func (*Cache[C]) newDurationBinding(t reflect.Type) (typeBinding[C], error) {
 	if t.Kind() != reflect.Int64 {
-		return Binding[C]{}, errCannotBind
+		return typeBinding[C]{}, errCannotBind
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Kind: KindDuration,
 		Get: func(v reflect.Value) (Value, error) {
 			d := time.Duration(v.Int())

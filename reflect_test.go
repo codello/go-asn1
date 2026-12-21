@@ -158,6 +158,21 @@ func TestSchemaFor(t *testing.T) {
 	if s := schemaFor[color](t); !s.Extensible || len(s.NamedNumbers) != 2 || !s.NamedNumbers[1].Extension {
 		t.Errorf("color = %+v, want 2 items and an extension marker", s)
 	}
+	wantSize := func(n int) *asn1.Constraints {
+		return &asn1.Constraints{Size: asn1.Bounds{Lower: n, Upper: n}}
+	}
+	if got := schemaFor[[4]byte](t).Constraints; !reflect.DeepEqual(got, wantSize(4)) {
+		t.Errorf("[4]byte Constraints = %#v, want %#v", got, wantSize(4))
+	}
+	if got := schemaFor[[3]int](t).Constraints; !reflect.DeepEqual(got, wantSize(3)) {
+		t.Errorf("[3]int Constraints = %#v, want %#v", got, wantSize(3))
+	}
+	if got := schemaFor[[]byte](t).Constraints; got != nil {
+		t.Errorf("[]byte Constraints = %#v, want nil", got)
+	}
+	if got := schemaFor[[]dnsName](t).Constraints; got != nil {
+		t.Errorf("[]dnsName Constraints = %#v, want nil", got)
+	}
 }
 
 func TestSchemaFor_Components(t *testing.T) {
@@ -330,9 +345,17 @@ type (
 	directRef               int
 	invalidDefiner          int
 	modifiedCompRef         struct{ A int }
+	modifiedCompRefConstr   struct{ A int }
 	modifiedElemRef         []int
 	badForeignChild         struct{ A int }
 	panickingDefiner        int
+	clonedConstraints       struct{ A int }
+	clonedSchemaConstraints int
+)
+
+var (
+	clonedSchemaUpper = new(big.Int).Add(new(big.Int).SetUint64(1<<63), big.NewInt(100))
+	clonedCompUpper   = new(big.Int).Add(new(big.Int).SetUint64(1<<63), big.NewInt(50))
 )
 
 var (
@@ -406,6 +429,12 @@ func (modifiedCompRef) ASN1Schema() *asn1.Schema {
 	return &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Schema: r}}}
 }
 
+func (modifiedCompRefConstr) ASN1Schema() *asn1.Schema {
+	r := asn1.ComponentSchema[int]()
+	r.Constraints = &asn1.Constraints{}
+	return &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "a", Schema: r}}}
+}
+
 func (modifiedElemRef) ASN1Schema() *asn1.Schema {
 	r := asn1.ComponentSchema[int]()
 	r.Builtin = asn1.BuiltinBoolean
@@ -416,6 +445,24 @@ func (badForeignChild) ASN1Schema() *asn1.Schema {
 	return &asn1.Schema{
 		Builtin:    asn1.BuiltinSequence,
 		Components: []asn1.Component{{Name: "bad", Schema: &asn1.Schema{}}},
+	}
+}
+
+func (clonedConstraints) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin: asn1.BuiltinSequence,
+		Components: []asn1.Component{{
+			Name:        "a",
+			Schema:      &asn1.Schema{Builtin: asn1.BuiltinInteger},
+			Constraints: &asn1.Constraints{Value: asn1.Bounds{Upper: clonedCompUpper}},
+		}},
+	}
+}
+
+func (clonedSchemaConstraints) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin:     asn1.BuiltinInteger,
+		Constraints: &asn1.Constraints{Value: asn1.Bounds{Upper: clonedSchemaUpper}},
 	}
 }
 
@@ -444,6 +491,20 @@ func TestSchemaFor_CustomSchema(t *testing.T) {
 	if got := pair.Components2[0].Schema; got != dns {
 		t.Errorf("pair.tail.Schema = %p, want %p", got, dns)
 	}
+
+	origComp := new(big.Int).Set(clonedCompUpper)
+	cc := schemaFor[clonedConstraints](t)
+	clonedCompUpper.SetInt64(0)
+	if got := cc.Components[0].Constraints.Value.Upper.(*big.Int); got.Cmp(origComp) != 0 {
+		t.Errorf("component Constraints big.Int mutated to %v, want %v", got, origComp)
+	}
+
+	origSchema := new(big.Int).Set(clonedSchemaUpper)
+	cs := schemaFor[clonedSchemaConstraints](t)
+	clonedSchemaUpper.SetInt64(0)
+	if got := cs.Constraints.Value.Upper.(*big.Int); got.Cmp(origSchema) != 0 {
+		t.Errorf("schema Constraints big.Int mutated to %v, want %v", got, origSchema)
+	}
 }
 
 func schemaError[T any]() error {
@@ -469,15 +530,16 @@ func TestSchemaFor_Error(t *testing.T) {
 		"StructTag": schemaError[struct {
 			A int `asn1:"bad"`
 		}](),
-		"SelfPointer":       schemaError[selfPointer](),
-		"NilDefiner":        schemaError[nilDefiner](),
-		"DirectRef":         schemaError[directRef](),
-		"InvalidDefiner":    schemaError[invalidDefiner](),
-		"ForeignInvalid":    schemaError[badForeignChild](),
-		"ModifiedCompRef":   schemaError[modifiedCompRef](),
-		"ModifiedElemRef":   schemaError[modifiedElemRef](),
-		"NestedBadRef":      schemaError[nestedChoiceBadRef](),
-		"NestedModifiedRef": schemaError[nestedChoiceModifiedRef](),
+		"SelfPointer":           schemaError[selfPointer](),
+		"NilDefiner":            schemaError[nilDefiner](),
+		"DirectRef":             schemaError[directRef](),
+		"InvalidDefiner":        schemaError[invalidDefiner](),
+		"ForeignInvalid":        schemaError[badForeignChild](),
+		"ModifiedCompRef":       schemaError[modifiedCompRef](),
+		"ModifiedCompRefConstr": schemaError[modifiedCompRefConstr](),
+		"ModifiedElemRef":       schemaError[modifiedElemRef](),
+		"NestedBadRef":          schemaError[nestedChoiceBadRef](),
+		"NestedModifiedRef":     schemaError[nestedChoiceModifiedRef](),
 	}
 	for name, err := range tests {
 		t.Run(name, func(t *testing.T) {

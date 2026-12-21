@@ -5,6 +5,7 @@
 package options_test
 
 import (
+	"errors"
 	"testing"
 
 	"codello.dev/asn1/internal/options"
@@ -26,6 +27,7 @@ func TestFlags(t *testing.T) {
 		t.Parallel()
 		flags := []options.Flag{
 			options.FlagReserved,
+			options.FlagASN1SkipValidation,
 			options.FlagTLVMinimalLength,
 			options.FlagTLVDefiniteLength,
 			options.FlagTLVIndefiniteLength,
@@ -234,23 +236,41 @@ func TestBEROptions(t *testing.T) {
 func TestTypeOptions(t *testing.T) {
 	t.Parallel()
 	schema1, schema2 := new(int), new(int)
+	sumMerge := func(a, b any) (any, error) {
+		if b.(int) < 0 {
+			return nil, errors.New("negative")
+		}
+		return a.(int) + b.(int), nil
+	}
 
 	// TypeOptions do not affect an Options set.
-	if o := options.New(options.WithSchema(schema1), options.Implicit(5), options.Explicit(6)); o != (options.Options{}) {
+	if o := options.New(options.WithSchema(schema1), options.Implicit(5), options.Explicit(6), options.WithConstraints(1, sumMerge)); o != (options.Options{}) {
 		t.Errorf("New(TypeOptions...) = %+v, want zero", o)
 	}
 
-	// Non-TypeOptions are ignored, and later TypeOptions override earlier ones.
+	// Non-TypeOptions are ignored, tags/schema override, and constraints merge.
 	got := options.NewTypeOptions[options.Option](
 		options.WithTrueByte(0xFF),
 		options.WithSchema(schema1),
 		options.Explicit(3),
 		options.Implicit(4),
 		options.WithSchema(schema2),
+		options.WithConstraints(2, sumMerge),
+		options.WithConstraints(3, sumMerge),
 	)
-	want := options.TypeOptions{Tag: 4, Explicit: false, Schema: schema2}
+	want := options.TypeOptions{Tag: 4, Explicit: false, Schema: schema2, Constraints: 5}
 	if got != want {
 		t.Errorf("NewTypeOptions() = %+v, want %+v", got, want)
+	}
+
+	// First merge error is preserved across subsequent constraint options.
+	gotErr := options.NewTypeOptions(
+		options.WithConstraints(2, sumMerge),
+		options.WithConstraints(-1, sumMerge),
+		options.WithConstraints(3, sumMerge),
+	)
+	if _, ok := gotErr.Constraints.(error); !ok {
+		t.Errorf("NewTypeOptions(merge error) Constraints = %T (%v), want error", gotErr.Constraints, gotErr.Constraints)
 	}
 
 	got = options.NewTypeOptions(options.Implicit(4), options.Explicit(7))

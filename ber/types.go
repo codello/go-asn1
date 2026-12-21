@@ -29,11 +29,15 @@ import (
 	"codello.dev/asn1/tlv"
 )
 
-// planScalar plans the BER encoding of a scalar value dv using b and tag.
-func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, tag asn1.Tag) error {
+// planScalar plans the BER encoding of a scalar value dv under binding b.
+func planScalar(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	tag := b.ValueTag
 	if b.Schema.Builtin == asn1.BuiltinOctetString && b.AppendBytes != nil {
 		bs, err := b.AppendBytes(dv, p.reserveBuffer(32))
 		if err != nil {
+			return &EncodeError{dv, err}
+		}
+		if err := b.ValidateSize(len(bs)); err != nil {
 			return &EncodeError{dv, err}
 		}
 		planString(p, tag, p.keepBuffer(bs))
@@ -43,13 +47,16 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	if err != nil {
 		return &EncodeError{dv, err}
 	}
+	if err := b.ValidateValue(val); err != nil {
+		return &EncodeError{dv, err}
+	}
 	switch b.Schema.Builtin {
 	case asn1.BuiltinBoolean:
 		planBool(p, val.Bool(), tag)
 	case asn1.BuiltinInteger, asn1.BuiltinEnumerated:
 		planInt(p, val, tag)
 	case asn1.BuiltinBitString:
-		planBitString(p, b, val, tag)
+		planBitString(p, b, val)
 	case asn1.BuiltinOctetString:
 		if val.Kind() == binding.KindString {
 			s := val.Str()
@@ -60,9 +67,15 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	case asn1.BuiltinNull:
 		p.addPrimitive(tag, nil)
 	case asn1.BuiltinOID:
-		return planOID(p, dv, val.OID(), tag)
+		if err := planOID(p, dv, val.OID(), tag); err != nil {
+			return err
+		}
 	case asn1.BuiltinReal:
-		planReal(p, val, tag)
+		bitSize := 0
+		if val.Kind() == binding.KindFloat64 {
+			bitSize = b.Type.Bits()
+		}
+		planReal(p, val, tag, b.RealBase(), bitSize)
 	case asn1.BuiltinRelativeOID:
 		planRelativeOID(p, val.RelativeOID(), tag)
 	case asn1.BuiltinUTF8String,
@@ -83,7 +96,9 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 		asn1.BuiltinDate,
 		asn1.BuiltinTimeOfDay,
 		asn1.BuiltinDateTime:
-		return planTime(p, dv, b.Schema.Builtin, val.Time(), tag)
+		if err := planTime(p, dv, b.Schema.Builtin, val.Time(), tag); err != nil {
+			return err
+		}
 	case asn1.BuiltinDuration:
 		planDuration(p, val.Duration(), tag)
 	default:
@@ -92,9 +107,11 @@ func planScalar(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, 
 	return nil
 }
 
-// decodeScalar decodes the next scalar BER data value from d into dv using b.
-func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+// decodeScalar decodes the next scalar BER data value from d into dv under
+// binding b.
+func decodeScalar(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
 	var val binding.Value
+	var wireBase int
 	var err error
 	switch b.Schema.Builtin {
 	case asn1.BuiltinBoolean:
@@ -110,7 +127,7 @@ func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 	case asn1.BuiltinOID:
 		val, err = decodeOID(d)
 	case asn1.BuiltinReal:
-		val, err = decodeReal(d, b)
+		val, wireBase, err = decodeReal(d, b)
 	case asn1.BuiltinRelativeOID:
 		val, err = decodeRelativeOIDValue(d)
 	case asn1.BuiltinUTF8String,
@@ -139,6 +156,13 @@ func decodeScalar(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Valu
 	}
 	if err != nil {
 		return err
+	}
+	if b.Schema.Builtin == asn1.BuiltinReal {
+		if err = b.ValidateRealValue(val, wireBase); err != nil {
+			return &StructuralError{Type: b.Type, Err: err}
+		}
+	} else if err = b.ValidateValue(val); err != nil {
+		return &StructuralError{Type: b.Type, Err: err}
 	}
 	if err = b.Set(dv, val); err != nil {
 		return &StructuralError{Type: b.Type, Err: err}
@@ -202,7 +226,7 @@ func planInt(p *encodePlan, val binding.Value, tag asn1.Tag) {
 
 // decodeInt decodes an ASN.1 INTEGER or ENUMERATED data value from d according
 // to b.Kind.
-func decodeInt(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+func decodeInt(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Value, error) {
 	h, r, err := d.ReadHeader()
 	if err != nil {
 		return binding.Value{}, err
@@ -345,7 +369,8 @@ func appendBigIntBytes(dst []byte, n *big.Int) []byte {
 //region [UNIVERSAL 3] BIT STRING
 
 // planBitString plans the BER encoding of a BIT STRING value.
-func planBitString(p *encodePlan, b *binding.Binding[*berCodec], val binding.Value, tag asn1.Tag) {
+func planBitString(p *encodePlan, b binding.Binding[*berCodec], val binding.Value) {
+	tag := b.ValueTag
 	var s asn1.BitString
 	var uintBuf [8]byte
 	if u, n, ok := val.BitStringUint(); ok && n <= 64 {
@@ -389,7 +414,7 @@ func planBitString(p *encodePlan, b *binding.Binding[*berCodec], val binding.Val
 }
 
 // decodeBitString decodes an ASN.1 BIT STRING data value from d.
-func decodeBitString(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+func decodeBitString(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Value, error) {
 	sr, err := NewStringReader(d)
 	if err != nil {
 		return binding.Value{}, err
@@ -474,7 +499,7 @@ func decodeBitString(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Val
 //region [UNIVERSAL 4] OCTET STRING
 
 // decodeOctetString decodes an ASN.1 OCTET STRING data value from d.
-func decodeOctetString(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+func decodeOctetString(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Value, error) {
 	s, err := NewStringReader(d)
 	if err != nil {
 		return binding.Value{}, err
@@ -585,39 +610,50 @@ func decodeOID(d *tlv.Decoder) (binding.Value, error) {
 //region [UNIVERSAL 9] REAL
 
 // planReal plans the BER encoding of a REAL value.
-func planReal(p *encodePlan, val binding.Value, tag asn1.Tag) {
+func planReal(p *encodePlan, val binding.Value, tag asn1.Tag, base, bitSize int) {
 	var b []byte
 	switch val.Kind() {
 	case binding.KindFloat64:
-		b = appendReal(p.reserveBuffer(10), val.Float64())
+		if base == 10 {
+			b = appendDecimalReal(p.reserveBuffer(32), val.Float64(), bitSize)
+		} else {
+			b = appendReal(p.reserveBuffer(10), val.Float64())
+		}
 	case binding.KindBigFloat:
 		x := val.BigFloat()
-		// first octet, exponent length, up to 8 exponent octets, mantissa
-		b = appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
+		if base == 10 {
+			b = appendDecimalBigReal(p.reserveBuffer(32), x)
+		} else {
+			// first octet, exponent length, up to 8 exponent octets, mantissa
+			b = appendBigReal(p.reserveBuffer(1+1+8+int(x.MinPrec())/8+1), x)
+		}
 	}
 	p.addPrimitive(tag, p.keepBuffer(b))
 }
 
 // decodeReal decodes an ASN.1 REAL data value from d according to b.Kind.
-func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, error) {
+// It returns the decoded value and the encoded base (2, 10, or 0 for zero and
+// special values).
+func decodeReal(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Value, int, error) {
 	h, r, err := d.ReadHeader()
 	if err != nil {
-		return binding.Value{}, err
+		return binding.Value{}, 0, err
 	}
 	tag := h.Tag
 	if h.Constructed {
-		return binding.Value{}, &SyntaxError{Tag: tag, Err: errConstructed}
+		return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errConstructed}
 	}
 	normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
 	if b.Kind == binding.KindBigFloat {
 		if r.Len() == 0 {
-			return binding.BigFloatValue(new(big.Float)), nil
+			return binding.BigFloatValue(new(big.Float)), 0, nil
 		}
 		bt, err := r.ReadByte()
 		if err != nil {
-			return binding.Value{}, err
+			return binding.Value{}, 0, err
 		}
 		var ret *big.Float
+		var wireBase int
 		switch {
 		case bt&0xC0 == 0x40: // 0b01xxxxxx: special value
 			switch bt {
@@ -626,33 +662,36 @@ func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, e
 			case 0b01000001:
 				ret = big.NewFloat(math.Inf(-1))
 			case 0b01000010:
-				return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("big.Float cannot represent NaN")}
+				return binding.Value{}, 0, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("big.Float cannot represent NaN")}
 			case 0b01000011:
 				ret = big.NewFloat(math.Copysign(0, -1))
 			default:
-				return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
+				return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 			}
 		case bt&0x80 == 0x80:
+			wireBase = 2
 			ret, err = parseBinaryBigReal(tag, b.Type, bt, r, normalized)
 		default:
+			wireBase = 10
 			ret, err = parseDecimalBigReal(tag, b.Type, bt, r, normalized)
 		}
 		if err == io.EOF {
-			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+			return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
 		} else if err != nil {
-			return binding.Value{}, err
+			return binding.Value{}, 0, err
 		}
-		return binding.BigFloatValue(ret), nil
+		return binding.BigFloatValue(ret), wireBase, nil
 	}
 
 	if r.Len() == 0 {
-		return binding.Float64Value(0), nil
+		return binding.Float64Value(0), 0, nil
 	}
 	bt, err := r.ReadByte()
 	if err != nil {
-		return binding.Value{}, err
+		return binding.Value{}, 0, err
 	}
 	var ret float64
+	var wireBase int
 	switch {
 	case bt&0xC0 == 0x40: // 0b01xxxxxx: special value
 		switch bt {
@@ -665,19 +704,76 @@ func decodeReal(d *tlv.Decoder, b *binding.Binding[*berCodec]) (binding.Value, e
 		case 0b01000011:
 			ret = math.Copysign(0, -1)
 		default:
-			return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
+			return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errors.New("invalid special value")}
 		}
 	case bt&0x80 == 0x80:
+		wireBase = 2
 		ret, err = parseBinaryReal(tag, b.Type, bt, r, normalized)
 	default:
+		wireBase = 10
 		ret, err = parseDecimalReal(tag, b.Type, bt, r, normalized)
 	}
 	if err == io.EOF {
-		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
+		return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errors.New("REAL value too short")}
 	} else if err != nil {
-		return binding.Value{}, err
+		return binding.Value{}, 0, err
 	}
-	return binding.Float64Value(ret), nil
+	return binding.Float64Value(ret), wireBase, nil
+}
+
+// appendDecimalReal appends the canonical NR3 decimal REAL encoding
+// (Rec. ITU-T X.690, sections 8.5.8 and 11.3.2) of f to dst.
+func appendDecimalReal(dst []byte, f float64, bitSize int) []byte {
+	switch {
+	case f == 0 && !math.Signbit(f):
+		return dst
+	case f == 0:
+		return append(dst, 0b01000011)
+	case math.IsInf(f, 1):
+		return append(dst, 0b01000000)
+	case math.IsInf(f, -1):
+		return append(dst, 0b01000001)
+	case math.IsNaN(f):
+		return append(dst, 0b01000010)
+	}
+	if bitSize != 32 {
+		bitSize = 64
+	}
+	var rawBuf [32]byte
+	return appendNormalizedNR3(dst, strconv.AppendFloat(rawBuf[:0], f, 'e', -1, bitSize))
+}
+
+// appendDecimalBigReal appends the canonical NR3 decimal REAL encoding
+// (Rec. ITU-T X.690, sections 8.5.8 and 11.3.2) of x to dst.
+func appendDecimalBigReal(dst []byte, x *big.Float) []byte {
+	switch {
+	case x.Sign() == 0 && !x.Signbit():
+		return dst
+	case x.Sign() == 0:
+		return append(dst, 0b01000011)
+	case x.IsInf() && !x.Signbit():
+		return append(dst, 0b01000000)
+	case x.IsInf():
+		return append(dst, 0b01000001)
+	}
+	var rawBuf [64]byte
+	return appendNormalizedNR3(dst, x.Append(rawBuf[:0], 'e', -1))
+}
+
+// appendNormalizedNR3 converts a finite non-zero decimal number in Go 'e'
+// format to the canonical ISO 6093 NR3 encoding of X.690 section 11.3.2.
+func appendNormalizedNR3(dst, raw []byte) []byte {
+	neg, digits, exp := binding.ParseDecimalScientific(raw)
+	dst = append(dst, 0x03)
+	if neg {
+		dst = append(dst, '-')
+	}
+	dst = append(dst, digits...)
+	dst = append(dst, '.', 'E')
+	if exp == 0 {
+		return append(dst, '+', '0')
+	}
+	return strconv.AppendInt(dst, exp, 10)
 }
 
 // appendReal appends the contents of the REAL encoding of f to dst.
@@ -697,19 +793,11 @@ func appendReal(dst []byte, f float64) []byte {
 	}
 
 	// compute mantissa and exponent such that the mantissa is odd
-	bts := math.Float64bits(f)
-	m := bts & (1<<52 - 1)        // mantissa
-	e := int((bts >> 52) & 0x7FF) // biased exponent
-	if e == 0 {
-		// subnormal number, no implicit leading 1 bit
-		e = 1
-	} else {
-		m |= 1 << 52
-	}
-	e -= 1023 + 52
+	frac, e := math.Frexp(math.Abs(f))
+	m := uint64(math.Ldexp(frac, 53))
 	shift := bits.TrailingZeros64(m)
 	m >>= shift
-	e += shift
+	e += shift - 53
 
 	// An IEEE765 double has an exponent of 11 bits so this is either 1 or 2 bytes.
 	// We are in case a) or b) of Rec. ITU-T X.690, section 8.5.7.4.
@@ -717,7 +805,10 @@ func appendReal(dst []byte, f float64) []byte {
 	el := ((bits.Len(uint(max(e, -e-1))) + 1) + 8 - 1) / 8
 	ml := (bits.Len64(m) + 8 - 1) / 8 // mantissa is never 0
 
-	s := byte(bts >> 63) // sign (1 bit)
+	var s byte
+	if f < 0 {
+		s = 1
+	}
 	// First byte is 1s0000bb where s is the sign and bb is an indicator for the
 	// number of octets needed for the exponent.
 	dst = append(dst, 0b10000000|(s<<6)|byte(el-1))
@@ -1101,7 +1192,17 @@ func parseDecimalBigReal(tag asn1.Tag, t reflect.Type, b byte, r *tlv.ValueReade
 		return nil, &SyntaxError{Tag: tag, Err: errors.New("invalid decimal number")}
 	}
 
-	f, _, err := new(big.Float).SetPrec(128).Parse(s, 10)
+	var digits uint
+	for i := range len(s) {
+		if s[i] == 'e' || s[i] == 'E' {
+			break
+		}
+		if s[i] >= '0' && s[i] <= '9' {
+			digits++
+		}
+	}
+	prec := max(uint(128), digits*4)
+	f, _, err := new(big.Float).SetPrec(prec).Parse(s, 10)
 	if err != nil {
 		// s is valid, so the value is out of range.
 		return nil, &StructuralError{Tag: tag, Type: t, Err: errors.New("value out of range")}
@@ -1646,7 +1747,7 @@ func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 // element yielded by b.Elems(v) using b.Elem.
 type seqDataValue struct {
 	v reflect.Value
-	b *binding.Binding[*berCodec]
+	b binding.Binding[*berCodec]
 }
 
 func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
@@ -1655,7 +1756,12 @@ func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 	}
 	s := newEncodeState(e.Options())
 	defer s.release()
+	count := 0
 	for x := range sv.b.Elems(sv.v) {
+		count++
+		if err := sv.b.ValidateMaxSize(count); err != nil {
+			return &EncodeError{sv.v, err}
+		}
 		s.depth = e.StackDepth() // for max nesting depth
 		if err := planValue(&s.encodePlan, sv.b.Elem, x); err != nil {
 			return err
@@ -1664,6 +1770,9 @@ func (sv seqDataValue) WriteBER(e *tlv.Encoder, h tlv.Header) error {
 		if err := s.write(e); err != nil {
 			return err
 		}
+	}
+	if err := sv.b.ValidateSize(count); err != nil {
+		return &EncodeError{sv.v, err}
 	}
 	_, err := e.WriteHeader(tlv.EndOfContents)
 	return err

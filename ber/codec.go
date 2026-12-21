@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"reflect"
 
-	"codello.dev/asn1"
 	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/tlvinternal"
 	"codello.dev/asn1/tlv"
@@ -19,7 +18,7 @@ import (
 // berCodec holds BER-specific encode/decode hooks for [Marshaler],
 // [Unmarshaler], [RawValue], and [Flag].
 type berCodec struct {
-	marshal   func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error
+	marshal   func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error
 	unmarshal func(d *tlv.Decoder, v reflect.Value) error
 	isFlag    bool // true for Flag, which also accepts an empty EXPLICIT tag
 }
@@ -30,7 +29,7 @@ var bindings = binding.Cache[*berCodec]{Codec: makeCustomCodec}
 var (
 	// flagCodec is the [berCodec] for [Flag].
 	flagCodec = &berCodec{
-		marshal: func(_ *encodePlan, _ *binding.Binding[*berCodec], v reflect.Value, _ asn1.Tag) error {
+		marshal: func(_ *encodePlan, _ binding.Binding[*berCodec], v reflect.Value) error {
 			return &EncodeError{v, errors.New("type Flag cannot be encoded")}
 		},
 		unmarshal: func(d *tlv.Decoder, v reflect.Value) error {
@@ -44,7 +43,7 @@ var (
 	}
 	// rawValueCodec is the [berCodec] for [RawValue].
 	rawValueCodec = &berCodec{
-		marshal: func(p *encodePlan, _ *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error {
+		marshal: func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
 			rv := valueOf[RawValue](v)
 			var h tlv.Header
 			var err error
@@ -52,8 +51,8 @@ var (
 			if err != nil {
 				return &EncodeError{v, err}
 			}
-			if tag != 0 && tag != h.Tag {
-				return &EncodeError{v, fmt.Errorf("tag %s differs from IMPLICIT tag %s", h.Tag, tag)}
+			if b.ValueTag != 0 && b.ValueTag != h.Tag {
+				return &EncodeError{v, fmt.Errorf("tag %s differs from IMPLICIT tag %s", h.Tag, b.ValueTag)}
 			}
 			p.values = append(p.values, planEntry{h: h, data: rv, raw: true})
 			return nil
@@ -101,8 +100,8 @@ func makeCustomCodec(t reflect.Type) (codec *berCodec, encode, decode bool) {
 
 // makeMarshalerFunc returns the marshal hook for a type implementing
 // [Marshaler].
-func makeMarshalerFunc(needAddr bool) func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error {
-	return func(p *encodePlan, b *binding.Binding[*berCodec], v reflect.Value, tag asn1.Tag) error {
+func makeMarshalerFunc(needAddr bool) func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
+	return func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
 		h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER(p.opts)
 		if err != nil {
 			if _, ok := errors.AsType[*EncodeError](err); !ok {
@@ -119,11 +118,11 @@ func makeMarshalerFunc(needAddr bool) func(p *encodePlan, b *binding.Binding[*be
 			return &EncodeError{v, errors.New("nil DataValue")}
 		}
 		if base := b.Schema.Builtin.Tag(); base != 0 {
-			if want := b.DefaultUse().ValueTag; h.Tag != base && h.Tag != want {
+			if want := b.SchemaValueTag(); h.Tag != base && h.Tag != want {
 				return &EncodeError{v, fmt.Errorf("tag %s does not match schema tag %s", h.Tag, want)}
 			}
 		}
-		h.Tag = cmp.Or(tag, h.Tag)
+		h.Tag = cmp.Or(b.ValueTag, h.Tag)
 		p.values = append(p.values, planEntry{h: h, dv: w})
 		return nil
 	}

@@ -250,4 +250,35 @@ func TestAllocs(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("ConstrainedInteger", func(t *testing.T) {
+		schema := &asn1.Schema{
+			Builtin:     asn1.BuiltinInteger,
+			Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
+		}
+		opt := asn1.WithSchema(schema)
+		v := 42
+		if err := ber.MarshalWrite(io.Discard, &v, opt, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.MarshalWrite(io.Discard, &v, opt, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := ber.Marshal(&v, opt, ber.DER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst int
+		if err := ber.Unmarshal(data, &dst, opt, ber.DER); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &dst, opt, ber.DER); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }

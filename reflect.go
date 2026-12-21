@@ -151,6 +151,13 @@ type ValueSetter interface {
 	SetASN1Value(decode func(v any) error) error
 }
 
+// Validator is implemented by Go types that validate their own values against
+// ASN.1 constraints that cannot be expressed in [Constraints]. ASN1Validate is
+// called during encoding and decoding unless disabled with [SkipValidation].
+type Validator interface {
+	ASN1Validate() error
+}
+
 // SchemaFor returns the resolved [Schema] of the Go type T. If T implements
 // [SchemaDefiner], its ASN1Schema method defines the schema. Otherwise, the
 // schema is derived by reflection as documented on [ReflectSchema].
@@ -218,8 +225,9 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //   - Byte slices, byte arrays, and types implementing
 //     [encoding.BinaryAppender], [encoding.BinaryMarshaler], or
 //     [encoding.BinaryUnmarshaler] map to [BuiltinOctetString] (OCTET STRING).
+//     Byte arrays of length N also get a SIZE (N) constraint.
 //   - Other slices, arrays, and [iter.Seq] functions map to [BuiltinSequenceOf]
-//     (SEQUENCE OF).
+//     (SEQUENCE OF). Arrays of length N also get a SIZE (N) constraint.
 //   - Choice structs (see [Choice]) map to [BuiltinChoice] (CHOICE).
 //   - Choice interfaces (see [ChoiceOf]) map to [BuiltinChoice] (CHOICE).
 //   - Structs with a [Set] field map to [BuiltinSet] (SET).
@@ -233,7 +241,7 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //
 // Struct fields may carry an `asn1` struct tag with comma-separated options:
 //
-//	tag:x       tag number x; defaults to CONTEXT SPECIFIC class and IMPLICIT tagging
+//	tag:x       tag number x; defaults to CONTEXT SPECIFIC class and IMPLICIT TAGS behavior
 //	application use APPLICATION tag class (requires tag:x)
 //	private     use PRIVATE tag class (requires tag:x)
 //	universal   use UNIVERSAL tag class (requires tag:x)
@@ -345,10 +353,19 @@ func reflectSchema(t reflect.Type) (*Schema, error) {
 			Extensions: reflectComponents(layout.Fields[layout.ExtStart:layout.ExtEnd]),
 		}, nil
 	case reflect.Slice, reflect.Array:
-		if t.Elem() == reflect.TypeFor[byte]() {
-			return &Schema{Builtin: BuiltinOctetString}, nil
+		var constraints *Constraints
+		if t.Kind() == reflect.Array {
+			n := t.Len()
+			constraints = &Constraints{Size: Bounds{Lower: n, Upper: n}}
 		}
-		return &Schema{Builtin: BuiltinSequenceOf, Elem: &Component{Schema: &Schema{ref: schemas.nodeFor(t.Elem())}}}, nil
+		if t.Elem() == reflect.TypeFor[byte]() {
+			return &Schema{Builtin: BuiltinOctetString, Constraints: constraints}, nil
+		}
+		return &Schema{
+			Builtin:     BuiltinSequenceOf,
+			Constraints: constraints,
+			Elem:        &Component{Schema: &Schema{ref: schemas.nodeFor(t.Elem())}},
+		}, nil
 	case reflect.Func:
 		if t.CanSeq() && t.In(0).NumIn() == 1 {
 			return &Schema{Builtin: BuiltinSequenceOf, Elem: &Component{Schema: &Schema{ref: schemas.nodeFor(t.In(0).In(0))}}}, nil
@@ -543,6 +560,10 @@ func (d *schemaDeps) buildComponents(dst, src *Schema, seen map[*Schema]*Schema)
 	if len(dst.Taggings) > 0 {
 		dst.Taggings = slices.Clone(dst.Taggings)
 	}
+	if dst.Constraints != nil {
+		c := dst.Constraints.clone()
+		dst.Constraints = &c
+	}
 	if len(dst.NamedNumbers) > 0 {
 		dst.NamedNumbers = slices.Clone(dst.NamedNumbers)
 	}
@@ -574,12 +595,16 @@ func (d *schemaDeps) buildComponent(c *Component, seen map[*Schema]*Schema) erro
 	if c.Schema == nil {
 		return nil
 	}
+	if c.Constraints != nil {
+		cc := c.Constraints.clone()
+		c.Constraints = &cc
+	}
 	if isUnresolved(c.Taggings) {
 		c.Taggings = slices.Clone(c.Taggings)
 		d.taggings = append(d.taggings, c)
 	}
 	if s := c.Schema; s.ref != nil {
-		if s.Name != "" || s.Builtin != 0 || len(s.Taggings) > 0 ||
+		if s.Name != "" || s.Builtin != 0 || len(s.Taggings) > 0 || s.Constraints != nil ||
 			s.Elem != nil || len(s.Components) > 0 || s.Extensible ||
 			len(s.Extensions) > 0 || len(s.Components2) > 0 || len(s.NamedNumbers) > 0 {
 			return errors.New("ComponentSchema must not be modified")

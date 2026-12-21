@@ -196,11 +196,11 @@ func (s *Sequence) MarshalBER(opts asn1.Options) (tlv.Header, DataValue, error) 
 	p := &encodePlan{values: make([]planEntry, 0, len(s.elements)), opts: opts}
 	h := tlv.Header{Tag: cmp.Or(s.Tag, asn1.TagSequence), Constructed: true}
 	for _, e := range s.elements {
-		u, err := bindings.BindEncode(e.v, e.opts)
+		b, err := bindings.BindEncode(e.v, e.opts)
 		if err != nil {
 			return tlv.Header{}, nil, err
 		}
-		if err = planValue(p, u, e.v); err != nil {
+		if err = planValue(p, b, e.v); err != nil {
 			return tlv.Header{}, nil, err
 		}
 	}
@@ -224,13 +224,12 @@ type encodePlan struct {
 	buf    []byte // shared buffer for contents of primitive data values, reused to save allocations
 }
 
-// planValue adds the data value for v (at use site u) to p.
-func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
-	b := u.Binding
-	if p.depth+len(u.ExplicitTags) >= maxDepth {
+// planValue adds the data value for v (under binding b) to p.
+func planValue(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
+	if p.depth+len(b.ExplicitTags) >= maxDepth {
 		return &EncodeError{v, errors.New("data value nested too deeply")}
 	}
-	for _, tag := range u.ExplicitTags {
+	for _, tag := range b.ExplicitTags {
 		p.beginConstructed(tag)
 	}
 	dv, err := binding.Deref(v)
@@ -238,14 +237,14 @@ func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
 		return &EncodeError{v, err}
 	}
 	if b.IsDeferred() {
-		err = planDeferred(p, b, dv, u.ValueTag)
+		err = planDeferred(p, b, dv)
 	} else {
-		err = planConcrete(p, b, dv, u.ValueTag)
+		err = planConcrete(p, b, dv)
 	}
 	if err != nil {
 		return err
 	}
-	for range u.ExplicitTags {
+	for range b.ExplicitTags {
 		p.endConstructed()
 	}
 	return nil
@@ -253,52 +252,65 @@ func planValue(p *encodePlan, u binding.Use[*berCodec], v reflect.Value) error {
 
 // planDeferred binds the concrete value dv extracted from an interface and
 // plans its BER encoding.
-func planDeferred(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
-	u, err := b.BindDeferred(dv.Type(), valueTag)
+func planDeferred(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	inner, err := b.BindDeferred(dv.Type())
 	if err != nil {
 		return &asn1.UnsupportedTypeError{Type: dv.Type(), Err: err}
 	}
-	return planValue(p, u, dv)
+	return planValue(p, inner, dv)
 }
 
-// planConcrete plans the BER encoding of a concrete dereferenced value dv using
-// binding b and valueTag.
-func planConcrete(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
-	if b.Codec != nil && b.Codec.marshal != nil {
-		return b.Codec.marshal(p, b, dv, valueTag)
+// planConcrete plans the BER encoding of a concrete dereferenced value dv under
+// binding b.
+func planConcrete(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	hasMarshal := b.Codec != nil && b.Codec.marshal != nil
+	if hasMarshal || b.Valuer != nil {
+		if err := b.Validate(dv, p.opts); err != nil {
+			return &EncodeError{dv, err}
+		}
+		if hasMarshal {
+			return b.Codec.marshal(p, b, dv)
+		}
+		return planValuer(p, b, dv)
 	}
-	if b.Valuer != nil {
-		return planValuer(p, b, dv, valueTag)
-	}
+	var err error
 	switch b.Schema.Builtin {
 	case asn1.BuiltinSequence:
-		return planSequence(p, b, dv, valueTag)
+		err = planSequence(p, b, dv)
 	case asn1.BuiltinSet:
-		return planSet(p, b, dv, valueTag)
+		err = planSet(p, b, dv)
 	case asn1.BuiltinSequenceOf, asn1.BuiltinSetOf:
-		return planList(p, b, dv, valueTag)
+		err = planList(p, b, dv)
 	case asn1.BuiltinChoice:
-		return planChoice(p, b, dv)
+		err = planChoice(p, b, dv)
+	default:
+		if b.Get == nil {
+			return &asn1.UnsupportedTypeError{Type: b.Type}
+		}
+		err = planScalar(p, b, dv)
 	}
-	if b.Get == nil {
-		return &asn1.UnsupportedTypeError{Type: b.Type}
+	if err != nil {
+		return err
 	}
-	return planScalar(p, b, dv, valueTag)
+	if err := b.Validate(dv, p.opts); err != nil {
+		return &EncodeError{dv, err}
+	}
+	return nil
 }
 
 // planValuer invokes b.Valuer on dv and plans the returned native Go value.
-func planValuer(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
-	u, rv, err := b.InvokeValuer(dv, valueTag)
+func planValuer(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	inner, rv, err := b.InvokeValuer(dv)
 	if err != nil {
 		return &EncodeError{dv, err}
 	}
-	return planValue(p, u, rv)
+	return planValue(p, inner, rv)
 }
 
 // planSequence plans the BER encoding of a SEQUENCE or unsorted SET struct
 // value dv.
-func planSequence(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
-	p.beginConstructed(valueTag)
+func planSequence(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	p.beginConstructed(b.ValueTag)
 	for _, list := range [3][]binding.Component[*berCodec]{b.Components, b.Extensions, b.Components2} {
 		for i := range list {
 			comp := &list[i]
@@ -313,7 +325,7 @@ func planSequence(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value
 			if err != nil {
 				return &EncodeError{dv, err}
 			}
-			if err = planValue(p, comp.Use, fv); err != nil {
+			if err = planValue(p, comp.Binding, fv); err != nil {
 				return err
 			}
 		}
@@ -330,10 +342,10 @@ type setItem struct {
 }
 
 // planSet plans the BER, DER, or CER encoding of a SET struct value dv.
-func planSet(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+func planSet(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
 	order := options.SetOrder[SetOrder](p.opts)
 	if order == SetOrderAny {
-		return planSequence(p, b, dv, valueTag)
+		return planSequence(p, b, dv)
 	}
 	var buf [16]setItem
 	items := buf[:0]
@@ -363,12 +375,12 @@ func planSet(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, val
 		}
 	}
 	if hasDynamic {
-		return planDynamicSet(p, items, valueTag)
+		return planDynamicSet(p, items, b.ValueTag)
 	}
 	slices.SortFunc(items, func(a, b setItem) int { return cmp.Compare(a.tag, b.tag) })
-	p.beginConstructed(valueTag)
+	p.beginConstructed(b.ValueTag)
 	for i := range items {
-		if err := planValue(p, items[i].comp.Use, items[i].fv); err != nil {
+		if err := planValue(p, items[i].comp.Binding, items[i].fv); err != nil {
 			return err
 		}
 	}
@@ -390,7 +402,7 @@ func planDynamicSet(p *encodePlan, items []setItem, valueTag asn1.Tag) error {
 	var prevTag asn1.Tag
 	for i := range items {
 		start := len(p.values)
-		if err := planValue(p, items[i].comp.Use, items[i].fv); err != nil {
+		if err := planValue(p, items[i].comp.Binding, items[i].fv); err != nil {
 			return err
 		}
 		tag := p.values[start].h.Tag
@@ -414,7 +426,7 @@ func planDynamicSet(p *encodePlan, items []setItem, valueTag asn1.Tag) error {
 }
 
 // planChoice plans the BER encoding of a CHOICE value dv.
-func planChoice(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value) error {
+func planChoice(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
 	if b.GetChoice == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
 	}
@@ -422,24 +434,28 @@ func planChoice(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value) 
 	if err != nil {
 		return &EncodeError{dv, err}
 	}
-	return planValue(p, comp.Use, av)
+	return planValue(p, comp.Binding, av)
 }
 
 // planList plans the BER encoding of a SEQUENCE OF or SET OF value dv.
-func planList(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
+func planList(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
 	if b.Index == nil && b.Elems == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
 	}
 	if b.Schema.Builtin == asn1.BuiltinSetOf && options.Test(p.opts, options.FlagBERSortedSetOf) {
-		return planSortedSetOf(p, b, dv, valueTag)
+		return planSortedSetOf(p, b, dv)
 	}
 	if b.Index == nil {
-		h := tlv.Header{Tag: valueTag, Constructed: true, Length: tlv.LengthIndefinite}
+		h := tlv.Header{Tag: b.ValueTag, Constructed: true, Length: tlv.LengthIndefinite}
 		p.values = append(p.values, planEntry{h: h, dv: seqDataValue{v: dv, b: b}})
 		return nil
 	}
-	p.beginConstructed(valueTag)
-	for i := range b.Len(dv) {
+	n := b.Len(dv)
+	if err := b.ValidateSize(n); err != nil {
+		return &EncodeError{dv, err}
+	}
+	p.beginConstructed(b.ValueTag)
+	for i := range n {
 		if err := planValue(p, b.Elem, b.Index(dv, i)); err != nil {
 			return err
 		}
@@ -450,8 +466,8 @@ func planList(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, va
 
 // planSortedSetOf plans a sorted BER/DER SET OF by pre-encoding each element
 // and sorting the encoded byte slices lexicographically.
-func planSortedSetOf(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Value, valueTag asn1.Tag) error {
-	p.beginConstructed(valueTag)
+func planSortedSetOf(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
+	p.beginConstructed(b.ValueTag)
 	start := len(p.values)
 	s := newEncodeState(p.opts)
 	defer s.release()
@@ -464,17 +480,31 @@ func planSortedSetOf(p *encodePlan, b *binding.Binding[*berCodec], dv reflect.Va
 		return nil
 	}
 	if b.Index != nil {
-		for i := range b.Len(dv) {
+		n := b.Len(dv)
+		if err := b.ValidateSize(n); err != nil {
+			return &EncodeError{dv, err}
+		}
+		for i := range n {
 			if err := encodeElem(b.Index(dv, i)); err != nil {
 				return err
 			}
 		}
-	} else {
-		for ev := range b.Elems(dv) {
-			if err := encodeElem(ev); err != nil {
-				return err
-			}
+		slices.SortFunc(p.values[start:], func(a, b planEntry) int { return bytes.Compare(a.data, b.data) })
+		p.endConstructed()
+		return nil
+	}
+	count := 0
+	for ev := range b.Elems(dv) {
+		count++
+		if err := b.ValidateMaxSize(count); err != nil {
+			return &EncodeError{dv, err}
 		}
+		if err := encodeElem(ev); err != nil {
+			return err
+		}
+	}
+	if err := b.ValidateSize(count); err != nil {
+		return &EncodeError{dv, err}
 	}
 	slices.SortFunc(p.values[start:], func(a, b planEntry) int { return bytes.Compare(a.data, b.data) })
 	p.endConstructed()
@@ -696,12 +726,12 @@ func (s *encodeState) release() {
 	encodeStatePool.Put(s)
 }
 
-// encodeBytes plans and encodes v at use site u to a fresh byte slice,
+// encodeBytes plans and encodes v under binding b to a fresh byte slice,
 // returning the header and encoded bytes. depth is the number of constructed
 // data values that contain v. s is reset before returning and can be reused.
-func (s *encodeState) encodeBytes(u binding.Use[*berCodec], v reflect.Value, depth int) (tlv.Header, []byte, error) {
+func (s *encodeState) encodeBytes(b binding.Binding[*berCodec], v reflect.Value, depth int) (tlv.Header, []byte, error) {
 	s.depth = depth // for max nesting depth
-	if err := planValue(&s.encodePlan, u, v); err != nil {
+	if err := planValue(&s.encodePlan, b, v); err != nil {
 		return tlv.Header{}, nil, err
 	}
 	if n := s.finalize(); n != tlv.LengthIndefinite {
@@ -743,26 +773,26 @@ func (s *encodeState) encodeBytes(u binding.Use[*berCodec], v reflect.Value, dep
 // during planning, nothing is written.
 func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 	rv := reflect.ValueOf(v)
-	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
+	b, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
 	if err != nil {
 		return nil, err
 	}
 	s := newEncodeState(options.New(opts...))
 	defer s.release()
-	_, data, err := s.encodeBytes(u, rv, 0)
+	_, data, err := s.encodeBytes(b, rv, 0)
 	return data, err
 }
 
 // MarshalWrite writes the BER encoding of v to w. See [Marshal] for details.
 func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
-	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
+	b, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
 	if err != nil {
 		return err
 	}
 	s := newEncodeState(options.New(opts...))
 	defer s.release()
-	if err := planValue(&s.encodePlan, u, rv); err != nil {
+	if err := planValue(&s.encodePlan, b, rv); err != nil {
 		return err
 	}
 	s.finalize()
@@ -774,7 +804,7 @@ func MarshalWrite(w io.Writer, v any, opts ...asn1.Option) error {
 // opts are merged with existing options on e, with opts taking precedence.
 func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
 	rv := reflect.ValueOf(v)
-	u, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
+	b, err := bindings.BindEncode(rv, options.NewTypeOptions(opts...))
 	if err != nil {
 		return err
 	}
@@ -785,7 +815,7 @@ func MarshalEncode(e *tlv.Encoder, v any, opts ...asn1.Option) error {
 	s := newEncodeState(e.Options())
 	defer s.release()
 	s.depth = e.StackDepth() // for max nesting depth
-	if err := planValue(&s.encodePlan, u, rv); err != nil {
+	if err := planValue(&s.encodePlan, b, rv); err != nil {
 		return err
 	}
 	s.finalize()

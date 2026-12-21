@@ -14,8 +14,8 @@ type Option = options.Option
 
 // A TypeOption is an [Option] that derives a new ASN.1 type from an existing
 // one. In [Schema.With], [Component.With], and [ReflectSchema], options are
-// applied in order to the schema or component. In encoding or decoding calls,
-// it modifies the type of top-level data values.
+// applied sequentially to derive the schema or component. In encoding or
+// decoding calls, a TypeOption modifies the type of top-level data values.
 type TypeOption = options.TypeOption
 
 // Options contains a set of options to configure the details of encoding rules.
@@ -56,6 +56,39 @@ func WithSchema(s *Schema) TypeOption {
 		panic("asn1: WithSchema with nil schema")
 	}
 	return options.WithSchema(s)
+}
+
+// WithConstraints returns a [TypeOption] that applies ASN.1 constraints to a
+// single type. Multiple WithConstraints options (or multiple arguments) are
+// applied in serial order as in ASN.1 notation, so a later constraint removes
+// the extensibility of earlier ones.
+//
+// WithConstraints panics if a constraint is invalid or if merging yields an
+// empty constraint.
+func WithConstraints(c Constraints, more ...Constraints) TypeOption {
+	if err := c.validateSelf(); err != nil {
+		panic("asn1: " + err.Error())
+	}
+	merged := c.clone()
+	for _, next := range more {
+		var err error
+		if merged, err = merged.Merge(next); err != nil {
+			panic("asn1: " + err.Error())
+		}
+	}
+	return options.WithConstraints(merged, func(a, b any) (any, error) {
+		return a.(Constraints).Merge(b.(Constraints))
+	})
+}
+
+// SkipValidation returns an [Option] that skips calls to
+// [Validator.ASN1Validate] during encoding and decoding. Data constraints in
+// [Schema.Constraints] and [Component.Constraints] are always checked.
+func SkipValidation(v bool) Option {
+	if v {
+		return options.FlagASN1SkipValidation | options.True
+	}
+	return options.FlagASN1SkipValidation | options.False
 }
 
 // GetOption returns the value of an option in opts, and reports whether the

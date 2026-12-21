@@ -132,39 +132,38 @@ func (e *StructuralError) Unwrap() error {
 
 //region decoding of data values
 
-// decodeValue decodes the next data value of d into v at use site u.
-func decodeValue(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value) error {
+// decodeValue decodes the next data value of d into v under binding b.
+func decodeValue(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value) error {
 	h, err := d.PeekHeader()
 	if err != nil {
 		return err
 	}
 	if h.Tag == tlv.TagEndOfContents {
-		return &SyntaxError{Tag: u.OuterTag(), ByteOffset: d.InputOffset(), Err: errors.New("missing data value")}
+		return &SyntaxError{Tag: b.OuterTag(), ByteOffset: d.InputOffset(), Err: errors.New("missing data value")}
 	}
-	return decodeValueWithHeader(d, u, v, h)
+	return decodeValueWithHeader(d, b, v, h)
 }
 
 // decodeValueWithHeader decodes the next data value of d (whose already-peeked,
-// non-EOC header is h) into v at use site u.
-func decodeValueWithHeader(d *tlv.Decoder, u binding.Use[*berCodec], v reflect.Value, h tlv.Header) error {
-	b := u.Binding
+// non-EOC header is h) into v under binding b.
+func decodeValueWithHeader(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
 	if d.StackDepth() >= maxDepth {
 		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
 	}
-	if len(u.ExplicitTags) > 0 {
-		if h.Tag != u.ExplicitTags[0] {
+	if len(b.ExplicitTags) > 0 {
+		if h.Tag != b.ExplicitTags[0] {
 			return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-				Err: fmt.Errorf("expected %s", u.ExplicitTags[0])}
+				Err: fmt.Errorf("expected %s", b.ExplicitTags[0])}
 		}
-		return decodeExplicit(d, b, v, h, u.ExplicitTags, u.ValueTag)
+		return decodeExplicit(d, b, v, h, b.ExplicitTags)
 	}
-	return decodeUnwrapped(d, b, v, h, u.ValueTag)
+	return decodeUnwrapped(d, b, v, h)
 }
 
 // decodeExplicit unwraps the outer EXPLICIT tags in explicitTags (whose
 // outermost already-peeked header is h) and decodes the inner value into v
-// with valueTag.
-func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, explicitTags []asn1.Tag, valueTag asn1.Tag) error {
+// under binding b.
+func decodeExplicit(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header, explicitTags []asn1.Tag) error {
 	if d.StackDepth() >= maxDepth {
 		return &SyntaxError{ByteOffset: d.InputOffset(), Err: errors.New("data value nested too deeply")}
 	}
@@ -195,11 +194,11 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 			return &StructuralError{Tag: inner.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
 				Err: fmt.Errorf("expected %s", explicitTags[1])}
 		}
-		if err = decodeExplicit(d, b, v, inner, explicitTags[1:], valueTag); err != nil {
+		if err = decodeExplicit(d, b, v, inner, explicitTags[1:]); err != nil {
 			return err
 		}
 	default:
-		if err = decodeUnwrapped(d, b, v, inner, valueTag); err != nil {
+		if err = decodeUnwrapped(d, b, v, inner); err != nil {
 			return err
 		}
 	}
@@ -214,18 +213,18 @@ func decodeExplicit(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Val
 }
 
 // decodeUnwrapped decodes the innermost data value (after all EXPLICIT tags
-// have been unwrapped, with already-peeked non-EOC header h) into v using
-// binding b and expected tag valueTag (0 for untagged open types).
-func decodeUnwrapped(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header, valueTag asn1.Tag) error {
-	if valueTag != 0 && h.Tag != valueTag {
+// have been unwrapped, with already-peeked non-EOC header h) into v under
+// binding b.
+func decodeUnwrapped(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+	if b.ValueTag != 0 && h.Tag != b.ValueTag {
 		return &StructuralError{Tag: h.Tag, Type: v.Type(), ByteOffset: d.InputOffset(),
-			Err: fmt.Errorf("expected %s", valueTag)}
+			Err: fmt.Errorf("expected %s", b.ValueTag)}
 	}
 	offset := d.InputOffset()
 	var err error
 	if b.IsDeferred() {
-		err = b.DecodeDeferred(v, func(u binding.Use[*berCodec], target reflect.Value) error {
-			return decodeValue(d, u, target)
+		err = b.DecodeDeferred(v, func(inner binding.Binding[*berCodec], target reflect.Value) error {
+			return decodeValue(d, inner, target)
 		}, func(dv reflect.Value) error {
 			return decodeOpenAny(d, dv, h)
 		})
@@ -246,44 +245,50 @@ func decodeUnwrapped(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Va
 	return err
 }
 
-// decodeConcrete decodes the next data value of d into v using non-deferred
+// decodeConcrete decodes the next data value of d into v under non-deferred
 // binding b. h is the next header of d.
-func decodeConcrete(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
-	if b.Codec != nil && b.Codec.unmarshal != nil {
-		dv, err := binding.Alloc(v)
+func decodeConcrete(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+	var dv reflect.Value
+	var skipped bool
+	var err error
+	hasCustom := (b.Codec != nil && b.Codec.unmarshal != nil) || b.ValueSetter != nil
+	if !hasCustom && b.Schema.Builtin == asn1.BuiltinChoice {
+		skipped, err = decodeChoice(d, b, v, h)
+		dv = v
+	} else {
+		dv, err = binding.Alloc(v)
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: v, Err: err}
 		}
-		return b.Codec.unmarshal(d, dv)
-	}
-	if b.ValueSetter != nil {
-		dv, err := binding.Alloc(v)
-		if err != nil {
-			return &asn1.InvalidDecodeError{Value: v, Err: err}
+		switch {
+		case b.Codec != nil && b.Codec.unmarshal != nil:
+			err = b.Codec.unmarshal(d, dv)
+		case b.ValueSetter != nil:
+			err = b.InvokeValueSetter(dv, func(inner binding.Binding[*berCodec], tdv reflect.Value) error {
+				return decodeValue(d, inner, tdv)
+			})
+		case b.Schema.Builtin == asn1.BuiltinSequence:
+			err = decodeSequence(d, b, dv)
+		case b.Schema.Builtin == asn1.BuiltinSet:
+			err = decodeSet(d, b, dv)
+		case b.Schema.Builtin == asn1.BuiltinSequenceOf, b.Schema.Builtin == asn1.BuiltinSetOf:
+			err = decodeList(d, b, dv)
+		case b.Set != nil:
+			err = decodeScalar(d, b, dv)
+		default:
+			return &asn1.InvalidDecodeError{Value: dv}
 		}
-		return b.InvokeValueSetter(dv, func(u binding.Use[*berCodec], tdv reflect.Value) error {
-			return decodeValue(d, u, tdv)
-		})
 	}
-	if b.Schema.Builtin == asn1.BuiltinChoice {
-		return decodeChoice(d, b, v, h)
-	}
-	dv, err := binding.Alloc(v)
 	if err != nil {
-		return &asn1.InvalidDecodeError{Value: v, Err: err}
+		return err
 	}
-	switch b.Schema.Builtin {
-	case asn1.BuiltinSequence:
-		return decodeSequence(d, b, dv)
-	case asn1.BuiltinSet:
-		return decodeSet(d, b, dv)
-	case asn1.BuiltinSequenceOf, asn1.BuiltinSetOf:
-		return decodeList(d, b, dv)
+	if skipped {
+		return nil
 	}
-	if b.Set == nil {
-		return &asn1.InvalidDecodeError{Value: dv}
+	if err := b.Validate(dv, d.Options()); err != nil {
+		return &StructuralError{Type: b.Type, Err: err}
 	}
-	return decodeScalar(d, b, dv)
+	return nil
 }
 
 // universalType maps a UNIVERSAL tag to the default Go type and schema used
@@ -341,7 +346,7 @@ func decodeOpenAny(d *tlv.Decoder, v reflect.Value, h tlv.Header) error {
 }
 
 // decodeSequence decodes a BER SEQUENCE into the struct value dv.
-func decodeSequence(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+func decodeSequence(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
 	h, _, err := d.ReadHeader()
 	if err != nil {
 		return err
@@ -416,7 +421,7 @@ func decodeComponents(d *tlv.Decoder, typ reflect.Type, dv reflect.Value, comps 
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: dv, Err: err}
 		}
-		if err = decodeValueWithHeader(d, comp.Use, fv, next); err != nil {
+		if err = decodeValueWithHeader(d, comp.Binding, fv, next); err != nil {
 			return err
 		}
 		i++
@@ -449,7 +454,7 @@ func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*be
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: dv, Err: err}
 		}
-		if err = decodeValueWithHeader(d, comp.Use, fv, h); err != nil {
+		if err = decodeValueWithHeader(d, comp.Binding, fv, h); err != nil {
 			return err
 		}
 		present = true
@@ -472,7 +477,7 @@ func decodeGroup(d *tlv.Decoder, dv reflect.Value, group []binding.Component[*be
 }
 
 // decodeSet decodes a BER, DER, or CER SET into the struct value dv.
-func decodeSet(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+func decodeSet(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
 	h, _, err := d.ReadHeader()
 	if err != nil {
 		return err
@@ -535,7 +540,7 @@ func decodeSet(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) 
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: dv, Err: err}
 		}
-		if err = decodeValueWithHeader(d, comp.Use, fv, next); err != nil {
+		if err = decodeValueWithHeader(d, comp.Binding, fv, next); err != nil {
 			return err
 		}
 	}
@@ -548,7 +553,7 @@ func decodeSet(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) 
 // findSetComponent returns the SET component binding that matches tag. The
 // second return value is the component index across Components, Extensions, and
 // Components2, or (nil, -1) if none match.
-func findSetComponent(b *binding.Binding[*berCodec], tag asn1.Tag) (*binding.Component[*berCodec], int) {
+func findSetComponent(b binding.Binding[*berCodec], tag asn1.Tag) (*binding.Component[*berCodec], int) {
 	idx := 0
 	for _, list := range [3][]binding.Component[*berCodec]{b.Components, b.Extensions, b.Components2} {
 		for i := range list {
@@ -563,7 +568,7 @@ func findSetComponent(b *binding.Binding[*berCodec], tag asn1.Tag) (*binding.Com
 
 // finalizeSet verifies mandatory SET components and extension addition groups
 // and assigns DEFAULT values to absent components.
-func finalizeSet(b *binding.Binding[*berCodec], dv reflect.Value, seen []bool) error {
+func finalizeSet(b binding.Binding[*berCodec], dv reflect.Value, seen []bool) error {
 	extOff := len(b.Components)
 	root2Off := extOff + len(b.Extensions)
 
@@ -635,35 +640,36 @@ func finalizeSet(b *binding.Binding[*berCodec], dv reflect.Value, seen []bool) e
 }
 
 // decodeChoice decodes a BER CHOICE data value into v using binding b. h is the
-// header of the CHOICE data value peeked from d.
-func decodeChoice(d *tlv.Decoder, b *binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+// header of the CHOICE data value peeked from d. It reports unknown == true
+// when an unknown extension alternative was skipped.
+func decodeChoice(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) (unknown bool, err error) {
 	if b.SetChoice == nil {
-		return &asn1.InvalidDecodeError{Value: v}
+		return false, &asn1.InvalidDecodeError{Value: v}
 	}
 	for _, list := range [2][]binding.Component[*berCodec]{b.Components, b.Extensions} {
 		for i := range list {
 			comp := &list[i]
 			if comp.MatchesTag(h.Tag) {
-				return b.SetChoice(v, comp, func(target reflect.Value) error {
-					return decodeValueWithHeader(d, comp.Use, target, h)
+				return false, b.SetChoice(v, comp, func(target reflect.Value) error {
+					return decodeValueWithHeader(d, comp.Binding, target, h)
 				})
 			}
 		}
 	}
 	if !b.Schema.Extensible {
-		return &StructuralError{Tag: h.Tag, Type: b.Type, ByteOffset: d.InputOffset(),
+		return false, &StructuralError{Tag: h.Tag, Type: b.Type, ByteOffset: d.InputOffset(),
 			Err: errors.New("unexpected tag for CHOICE")}
 	}
 	// h is an unknown extension alternative. Skip it.
 	dv, err := binding.Alloc(v)
 	if err != nil {
-		return &asn1.InvalidDecodeError{Value: v, Err: err}
+		return false, &asn1.InvalidDecodeError{Value: v, Err: err}
 	}
 	dv.SetZero()
 	if _, _, err = d.ReadHeader(); err != nil {
-		return err
+		return false, err
 	}
-	return d.Skip()
+	return true, d.Skip()
 }
 
 // skipExtensions skips unknown extension additions at the extension insertion
@@ -697,7 +703,7 @@ func skipExtensions(d *tlv.Decoder, remaining []binding.Component[*berCodec]) er
 }
 
 // decodeList decodes a BER SEQUENCE OF or SET OF into the slice or array dv.
-func decodeList(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+func decodeList(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
 	if b.Append == nil {
 		return &asn1.InvalidDecodeError{Value: dv}
 	}
@@ -715,7 +721,7 @@ func decodeList(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value)
 // data value of d into the slice or array dv using list binding b.
 // decodeElements also reads the end-of-contents. At the top level of d,
 // decodeElements reads until io.EOF.
-func decodeElements(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Value) error {
+func decodeElements(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
 	if b.Reset != nil {
 		b.Reset(dv)
 	}
@@ -733,6 +739,9 @@ func decodeElements(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Va
 			}
 			break
 		}
+		if err := b.ValidateMaxSize(count + 1); err != nil {
+			return &StructuralError{Type: b.Type, Err: err}
+		}
 		slot, err := b.Append(dv, count)
 		if err != nil {
 			return &StructuralError{Type: b.Type, Err: err}
@@ -740,6 +749,9 @@ func decodeElements(d *tlv.Decoder, b *binding.Binding[*berCodec], dv reflect.Va
 		if err = decodeValueWithHeader(d, b.Elem, slot, h); err != nil {
 			return err
 		}
+	}
+	if err := b.ValidateSize(count); err != nil {
+		return &StructuralError{Type: b.Type, Err: err}
 	}
 	if b.Finalize != nil {
 		if err := b.Finalize(dv, count); err != nil {
@@ -828,7 +840,7 @@ func unmarshalRead(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 // [UnmarshalDecode] returns io.EOF. opts are merged with existing options on d,
 // with opts taking precedence.
 func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
-	u, target, err := bindings.BindDecode(reflect.ValueOf(v), options.NewTypeOptions(opts...))
+	b, target, err := bindings.BindDecode(reflect.ValueOf(v), options.NewTypeOptions(opts...))
 	if err != nil {
 		return err
 	}
@@ -836,7 +848,7 @@ func UnmarshalDecode(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 		prev := tlvinternal.SetOptions(d, options.New(d.Options(), o))
 		defer tlvinternal.SetOptions(d, prev)
 	}
-	return decodeValue(d, u, target)
+	return decodeValue(d, b, target)
 }
 
 // UnmarshalDecodeAll decodes the remaining data values of the current
@@ -853,7 +865,7 @@ func UnmarshalDecodeAll(d *tlv.Decoder, v any, opts ...asn1.Option) error {
 		prev := tlvinternal.SetOptions(d, options.New(d.Options(), o))
 		defer tlvinternal.SetOptions(d, prev)
 	}
-	return decodeElements(d, &b, target)
+	return decodeElements(d, b, target)
 }
 
 //endregion

@@ -140,6 +140,27 @@ func (b Builtin) Tag() Tag {
 	return builtins[b].tag
 }
 
+// IsRestrictedCharString reports whether b is a restricted character string
+// type (Rec. ITU-T X.680, section 41).
+func (b Builtin) IsRestrictedCharString() bool {
+	switch b {
+	case BuiltinUTF8String,
+		BuiltinNumericString,
+		BuiltinPrintableString,
+		BuiltinTeletexString,
+		BuiltinVideotexString,
+		BuiltinIA5String,
+		BuiltinGraphicString,
+		BuiltinVisibleString,
+		BuiltinGeneralString,
+		BuiltinUniversalString,
+		BuiltinBMPString:
+		return true
+	default:
+		return false
+	}
+}
+
 // String returns the ASN.1 notation name of b.
 func (b Builtin) String() string {
 	if !b.IsValid() {
@@ -190,7 +211,8 @@ type Schema struct {
 	Name    string  // the ASN.1 type reference name
 	Builtin Builtin // the built-in or useful ASN.1 type
 
-	Taggings []Tagging // the tags in the notation, outermost tag first
+	Taggings    []Tagging    // the tags in the notation, outermost tag first
+	Constraints *Constraints // subtype constraints
 
 	Elem         *Component    // the component type for SEQUENCE OF or SET OF
 	Components   []Component   // root components of a SEQUENCE or SET, or root alternatives of a CHOICE
@@ -244,11 +266,12 @@ func (t Tagging) String() string {
 //		Default:  1,
 //	}
 type Component struct {
-	Name     string    // the ASN.1 identifier of the component or alternative
-	Taggings []Tagging // the tags in the notation of the component, outermost tag first
-	Schema   *Schema   // the type of the component
-	Optional bool      // only valid in SEQUENCE or SET
-	Default  any       // only valid in SEQUENCE or SET
+	Name        string       // the ASN.1 identifier of the component or alternative
+	Taggings    []Tagging    // the tags in the notation of the component, outermost tag first
+	Constraints *Constraints // subtype constraints
+	Schema      *Schema      // the type of the component
+	Optional    bool         // only valid in SEQUENCE or SET
+	Default     any          // only valid in SEQUENCE or SET
 
 	ExtensionGroup int // only valid in Schema.Extensions; >0 identifies an extension addition group of adjacent components
 
@@ -287,15 +310,22 @@ func (s *Schema) With(opts ...TypeOption) *Schema {
 	}
 	for _, opt := range opts {
 		o := options.NewTypeOptions(opt)
-		switch {
-		case o.Schema != nil:
+		if o.Schema != nil {
 			panic("asn1: WithSchema cannot be used with Schema.With")
-		case o.Tag == 0:
-			continue
-		case !o.Explicit && out.Tag() == 0:
-			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 		}
-		out.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, out.Taggings)
+		if o.Constraints != nil {
+			next := o.Constraints.(Constraints)
+			if err := next.Validate(out.Builtin); err != nil {
+				panic("asn1: " + err.Error())
+			}
+			out.Constraints = mergeConstraintsPtr(out.Constraints, next)
+		}
+		if o.Tag != 0 {
+			if !o.Explicit && out.Tag() == 0 {
+				panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
+			}
+			out.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, out.Taggings)
+		}
 	}
 	return &out
 }
@@ -308,17 +338,45 @@ func (s *Schema) With(opts ...TypeOption) *Schema {
 func (c Component) With(opts ...TypeOption) Component {
 	for _, opt := range opts {
 		o := options.NewTypeOptions(opt)
-		switch {
-		case o.Schema != nil:
+		if o.Schema != nil {
 			panic("asn1: WithSchema cannot be used with Component.With")
-		case o.Tag == 0:
-			continue
-		case !o.Explicit && c.Schema != nil && c.Schema.Builtin != 0 && c.Tag() == 0:
-			panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
 		}
-		c.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, c.Taggings)
+		if o.Constraints != nil {
+			next := o.Constraints.(Constraints)
+			var err error
+			if c.Schema != nil && c.Schema.Builtin != 0 {
+				err = next.Validate(c.Schema.Builtin)
+			} else {
+				err = next.validateSelf()
+			}
+			if err != nil {
+				panic("asn1: " + err.Error())
+			}
+			c.Constraints = mergeConstraintsPtr(c.Constraints, next)
+		}
+		if o.Tag != 0 {
+			if !o.Explicit && c.Schema != nil && c.Schema.Builtin != 0 && c.Tag() == 0 {
+				panic("asn1: IMPLICIT tag for an untagged CHOICE or open type") // Rec. ITU-T X.680, section 31.2.9
+			}
+			c.Taggings = slices.Concat([]Tagging{{Tag: Tag(o.Tag), Explicit: o.Explicit}}, c.Taggings)
+		}
 	}
 	return c
+}
+
+// mergeConstraintsPtr returns a new Constraints value with next applied after
+// prev (or a copy of next if prev is nil). It does not modify prev and panics
+// if merging fails.
+func mergeConstraintsPtr(prev *Constraints, next Constraints) *Constraints {
+	if prev == nil {
+		merged := next.clone()
+		return &merged
+	}
+	merged, err := prev.Merge(next)
+	if err != nil {
+		panic("asn1: " + err.Error())
+	}
+	return &merged
 }
 
 // Tag returns the outermost tag of s, or 0 for nil or an untagged CHOICE or
@@ -384,6 +442,12 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 		if err == nil {
 			err = validateTaggings(c.Taggings, c.Schema.Tag())
 		}
+		if err == nil && c.Constraints != nil {
+			err = c.Constraints.Validate(c.Schema.Builtin)
+		}
+		if err == nil && c.Constraints != nil && c.Schema.Constraints != nil {
+			_, err = c.Schema.Constraints.Merge(*c.Constraints)
+		}
 		if err != nil {
 			if c == s.Elem {
 				return fmt.Errorf("element: %w", err)
@@ -439,13 +503,28 @@ func (s *Schema) validateLevel() error {
 	if err := validateTaggings(s.Taggings, s.Builtin.Tag()); err != nil {
 		return err
 	}
+	if s.Constraints != nil {
+		if err := s.Constraints.Validate(s.Builtin); err != nil {
+			return fmt.Errorf("constraints: %w", err)
+		}
+	}
 	var seenNumbers map[int64]bool
 	if len(s.NamedNumbers) > 0 {
 		seenNumbers = make(map[int64]bool, len(s.NamedNumbers))
 	}
+	var prevExt int64
+	hasExt := false
 	for _, nn := range s.NamedNumbers {
 		if nn.Extension && (s.Builtin != BuiltinEnumerated || !s.Extensible) {
 			return fmt.Errorf("named number %s: extension addition is only valid in an extensible ENUMERATED", nn.Name)
+		}
+		if nn.Extension {
+			// Rec. ITU-T X.680, section 20.4; X.691, section 14.1.
+			if hasExt && nn.Value <= prevExt {
+				return fmt.Errorf("named number %s: extension addition value %d must exceed previous %d", nn.Name, nn.Value, prevExt)
+			}
+			prevExt = nn.Value
+			hasExt = true
 		}
 		if s.Builtin == BuiltinBitString && nn.Value < 0 {
 			return fmt.Errorf("named bit %s: negative bit index %d", nn.Name, nn.Value)

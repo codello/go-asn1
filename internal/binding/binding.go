@@ -11,10 +11,11 @@
 //
 // # Encoding
 //
-// To encode a Go value, obtain the top-level [Use] from [Cache.BindEncode]. For
-// each [Use], dereference the Go value with [Deref]. If [Binding.IsDeferred] is
-// true, resolve the concrete type with [Binding.BindDeferred] and recurse.
-// Otherwise, encode the value by checking, in order:
+// To encode a Go value, obtain the top-level [Binding] from [Cache.BindEncode].
+// For each [Binding], dereference the Go value with [Deref]. If
+// [Binding.IsDeferred] is true, resolve the concrete type with
+// [Binding.BindDeferred] and recurse. Otherwise, encode the value by checking,
+// in order:
 //
 //   - Custom [Binding.Codec], if it handles encoding.
 //   - [Binding.Valuer], via [Binding.InvokeValuer].
@@ -30,9 +31,9 @@
 //
 // # Decoding
 //
-// To decode into a pointer, obtain the top-level [Use] and target from
+// To decode into a pointer, obtain the top-level [Binding] and target from
 // [Cache.BindDecode] (or [Cache.BindDecodeAll] for a stream of elements). For
-// each [Use], if [Binding.IsDeferred] is true, resolve the target with
+// each [Binding], if [Binding.IsDeferred] is true, resolve the target with
 // [Binding.DecodeDeferred] (providing an openAny fallback if the encoding rule
 // can choose a Go type for an any target with [asn1.BuiltinOpen]) and recurse.
 // Otherwise, decode the value by checking, in order:
@@ -68,38 +69,27 @@ import (
 	"codello.dev/asn1/internal/options"
 )
 
-// Binding describes the mapping between a Go type and its [*asn1.Schema]. C is
-// the encoding-rule-specific codec type associated with the owning [Cache].
-//
-// A Binding can either be immediate or deferred:
-//
-//   - An immediate binding is fully resolved at bind time and populates the
-//     hooks for its schema.
-//   - A deferred binding maps an interface Go type (other than a CHOICE) whose
-//     concrete value is only known at runtime. Encoding rules resolve it at
-//     runtime from the dynamic value using [Binding.BindDeferred] (when
-//     encoding) or [Binding.DecodeDeferred] (when decoding), with optional
-//     encoding-specific fallbacks. When Schema.Builtin is [asn1.BuiltinOpen],
-//     the concrete type supplies its own schema and tags, otherwise it is bound
-//     against Schema.
-type Binding[C any] struct {
+// typeBinding holds the cached mapping between a dereferenced Go type and an
+// [*asn1.Schema].
+type typeBinding[C any] struct {
 	cache *Cache[C]
 
 	Type   reflect.Type // the dereferenced Go type
 	Schema *asn1.Schema // the resolved ASN.1 schema
 
-	explicitTags []asn1.Tag // precomputed outer EXPLICIT tags for Schema
-	valueTag     asn1.Tag   // precomputed innermost value tag for Schema (0 for CHOICE / open)
+	defaultExplicitTags []asn1.Tag           // precomputed outer EXPLICIT tags for Schema
+	defaultValueTag     asn1.Tag             // precomputed innermost value tag for Schema (0 for CHOICE / open)
+	defaultConstraints  *compiledConstraints // precomputed data constraints and closed ENUMERATED values
 
 	// Codec holds encoding-rule-specific codec data returned by [Cache.Codec]
 	// for Type, or the zero value of C if no custom codec applies.
 	Codec C
 
 	// Valuer and ValueSetter wrap [asn1.Valuer] and [asn1.ValueSetter] when
-	// implemented by Type or *Type. When either is non-nil, it is used during
-	// encoding or decoding respectively.
+	// implemented by Type or *Type. validate wraps [asn1.Validator].
 	Valuer      func(v reflect.Value) (any, error)
 	ValueSetter func(v reflect.Value, decode func(target any) error) error
+	validate    func(v reflect.Value) error
 
 	// Scalar types. Kind identifies the canonical [Kind] produced by Get and
 	// expected by Set. Either Get or Set may be nil if only one direction is
@@ -123,7 +113,7 @@ type Binding[C any] struct {
 	SetChoice func(v reflect.Value, comp *Component[C], set func(target reflect.Value) error) error
 
 	// SEQUENCE OF, SET OF.
-	Elem     Use[C]
+	Elem     Binding[C]
 	Len      func(v reflect.Value) int                               // -1 if not known (iter.Seq)
 	Index    func(v reflect.Value, i int) reflect.Value              // encoding fixed-length lists (nil for iter.Seq)
 	Elems    func(v reflect.Value) iter.Seq[reflect.Value]           // encoding lists of unknown length (nil for slices and arrays)
@@ -132,45 +122,74 @@ type Binding[C any] struct {
 	Finalize func(v reflect.Value, count int) error                  // decoding: verify final count (nil for slices)
 }
 
-// IsDeferred reports whether b is a deferred binding (an interface type other
-// than a CHOICE) that must be resolved at runtime rather than an immediate
-// binding.
-func (b *Binding[C]) IsDeferred() bool {
-	return b.Type.Kind() == reflect.Interface && b.GetChoice == nil
-}
-
-// Use represents a specific occurrence of a [Binding]: a component of a
-// SEQUENCE, SET, or CHOICE, the element of a SEQUENCE OF or SET OF, a top-level
-// value (possibly with [asn1.Implicit]/[asn1.Explicit] options), or a
-// runtime-resolved deferred value.
+// Binding describes the mapping between a Go type and an [*asn1.Schema]. C is
+// the encoding-rule-specific codec type associated with the owning [Cache].
 //
-// While a [Binding] corresponds to a type definition and is shared across all
-// occurrences of the same (Go type, schema) pair, a Use carries the effective
-// tags for that specific occurrence after applying any outer tagging.
-type Use[C any] struct {
-	Binding *Binding[C]
+// A Binding can either be immediate or deferred:
+//
+//   - An immediate binding is fully resolved at bind time and populates its
+//     hooks for its schema.
+//   - A deferred binding maps an interface Go type (other than a CHOICE) whose
+//     concrete value is only known at runtime. Encoding rules resolve it at
+//     runtime from the dynamic value using [Binding.BindDeferred] (when
+//     encoding) or [Binding.DecodeDeferred] (when decoding), with optional
+//     encoding-specific fallbacks. When Schema.Builtin is [asn1.BuiltinOpen],
+//     the concrete type supplies its own schema and tags, otherwise it is bound
+//     against Schema.
+type Binding[C any] struct {
+	*typeBinding[C]
 
 	ExplicitTags []asn1.Tag // effective outer EXPLICIT tags, outermost first
 	ValueTag     asn1.Tag   // innermost value tag, or 0 for CHOICE and open types
+	constraints  *compiledConstraints
 }
 
-// OuterTag returns the outermost tag of u, or 0 for an untagged CHOICE or open
-// type.
-func (u Use[C]) OuterTag() asn1.Tag {
-	if len(u.ExplicitTags) > 0 {
-		return u.ExplicitTags[0]
+// IsDeferred reports whether b is a deferred binding (an interface type other
+// than a CHOICE) that must be resolved at runtime rather than an immediate
+// binding.
+func (b Binding[C]) IsDeferred() bool {
+	return b.Type.Kind() == reflect.Interface && b.GetChoice == nil
+}
+
+// Validate invokes [asn1.Validator.ASN1Validate] on v unless
+// [asn1.SkipValidation] is set in opts. If v is a nil pointer or nil
+// interface, Validate returns nil.
+func (b Binding[C]) Validate(v reflect.Value, opts asn1.Options) error {
+	if b.validate == nil || options.Test(opts, options.FlagASN1SkipValidation) {
+		return nil
 	}
-	return u.ValueTag
+	if v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		var err error
+		if v, err = Deref(v); err != nil {
+			return nil //nolint:nilerr // A nil pointer or interface has no value to validate.
+		}
+	}
+	return b.validate(v)
 }
 
-// MatchesTag reports whether tag is accepted by u. A tag is accepted if it
-// matches [Use.OuterTag] or it matches the tag of any of the choice
-// alternatives of u.
-func (u Use[C]) MatchesTag(tag asn1.Tag) bool {
-	if want := u.OuterTag(); want != 0 {
+// SchemaValueTag returns the innermost value tag of b.Schema before any
+// component or top-level tag overrides, or 0 for CHOICE and open types.
+func (b Binding[C]) SchemaValueTag() asn1.Tag {
+	return b.defaultValueTag
+}
+
+// OuterTag returns the outermost tag of b, or 0 for an untagged CHOICE or open
+// type.
+func (b Binding[C]) OuterTag() asn1.Tag {
+	if len(b.ExplicitTags) > 0 {
+		return b.ExplicitTags[0]
+	}
+	return b.ValueTag
+}
+
+// MatchesTag reports whether tag is accepted by b. A tag is accepted if it
+// matches [Binding.OuterTag] or it matches the tag of any of the choice
+// alternatives of b.
+func (b Binding[C]) MatchesTag(tag asn1.Tag) bool {
+	if want := b.OuterTag(); want != 0 {
 		return tag == want
 	}
-	for t := range u.acceptedTags() {
+	for t := range b.acceptedTags() {
 		if t == 0 || t == tag {
 			return true
 		}
@@ -179,13 +198,13 @@ func (u Use[C]) MatchesTag(tag asn1.Tag) bool {
 }
 
 // MinAcceptedTag returns the smallest canonical tag (Rec. ITU-T X.680, section
-// 8.6) accepted by u, or 0 for an untagged open type.
-func (u Use[C]) MinAcceptedTag() asn1.Tag {
-	if tag := u.OuterTag(); tag != 0 {
+// 8.6) accepted by b, or 0 for an untagged open type.
+func (b Binding[C]) MinAcceptedTag() asn1.Tag {
+	if tag := b.OuterTag(); tag != 0 {
 		return tag
 	}
 	var best asn1.Tag
-	for t := range u.acceptedTags() {
+	for t := range b.acceptedTags() {
 		if t == 0 {
 			return 0
 		}
@@ -196,15 +215,15 @@ func (u Use[C]) MinAcceptedTag() asn1.Tag {
 	return best
 }
 
-// acceptedTags iterates the possible outermost tags accepted by u, yielding 0
+// acceptedTags iterates the possible outermost tags accepted by b, yielding 0
 // for an untagged open type.
-func (u Use[C]) acceptedTags() iter.Seq[asn1.Tag] {
+func (b Binding[C]) acceptedTags() iter.Seq[asn1.Tag] {
 	return func(yield func(asn1.Tag) bool) {
-		if tag := u.OuterTag(); tag != 0 {
+		if tag := b.OuterTag(); tag != 0 {
 			yield(tag)
 			return
 		}
-		walkAcceptedTags(u.Binding.Schema, 0, nil, yield)
+		walkAcceptedTags(b.Schema, 0, nil, yield)
 	}
 }
 
@@ -245,10 +264,55 @@ func walkAcceptedTags(s *asn1.Schema, depth int, seen map[*asn1.Schema]bool, yie
 	return true
 }
 
+// WithOptions returns a [Binding] derived from b with any top-level options
+// from opts applied. It returns an error if opts are invalid in ASN.1.
+func (b Binding[C]) WithOptions(opts options.TypeOptions) (Binding[C], error) {
+	switch c := opts.Constraints.(type) {
+	case nil:
+	case error:
+		return Binding[C]{}, fmt.Errorf("asn1: invalid options: %w", c)
+	case asn1.Constraints:
+		if err := c.Validate(b.Schema.Builtin); err != nil {
+			return Binding[C]{}, fmt.Errorf("asn1: invalid options: %w", err)
+		}
+		if base := b.Constraints(); base != nil {
+			var err error
+			if c, err = base.Merge(c); err != nil {
+				return Binding[C]{}, fmt.Errorf("asn1: invalid options: %w", err)
+			}
+		}
+		b.constraints = compileConstraints(b.Schema, &c)
+	default:
+		return Binding[C]{}, fmt.Errorf("asn1: invalid options: invalid constraints type %T", opts.Constraints)
+	}
+	if opts.Tag == 0 {
+		return b, nil
+	}
+	tag := asn1.Tag(opts.Tag)
+	if opts.Explicit {
+		explicitTags := make([]asn1.Tag, 1+len(b.ExplicitTags))
+		explicitTags[0] = tag
+		copy(explicitTags[1:], b.ExplicitTags)
+		b.ExplicitTags = explicitTags
+		return b, nil
+	}
+	if len(b.ExplicitTags) == 0 && b.ValueTag == 0 {
+		return Binding[C]{}, errors.New("asn1: invalid options: IMPLICIT tag for an untagged CHOICE or open type")
+	}
+	if len(b.ExplicitTags) == 0 {
+		b.ValueTag = tag
+		return b, nil
+	}
+	explicitTags := slices.Clone(b.ExplicitTags)
+	explicitTags[0] = tag
+	b.ExplicitTags = explicitTags
+	return b, nil
+}
+
 // Component binds one component of a SEQUENCE, SET, or CHOICE schema to a Go
 // struct field.
 type Component[C any] struct {
-	Use[C]
+	Binding[C]
 	Schema *asn1.Component
 
 	field   *fields.Field[asn1.Tag]
@@ -279,46 +343,6 @@ func (c *Component[C]) Present(v reflect.Value) (bool, error) {
 		return true, nil
 	}
 	return c.present(v)
-}
-
-// DefaultUse returns the [Use] for b with no component or top-level tag
-// overrides.
-func (b *Binding[C]) DefaultUse() Use[C] {
-	return Use[C]{Binding: b, ExplicitTags: b.explicitTags, ValueTag: b.valueTag}
-}
-
-// Use returns a [Use] for b with any top-level options from opts applied. It
-// returns an error if opts indicate an invalid use in ASN.1.
-func (b *Binding[C]) Use(opts options.TypeOptions) (Use[C], error) {
-	if opts.Tag == 0 {
-		return b.DefaultUse(), nil
-	}
-	tag := asn1.Tag(opts.Tag)
-	if opts.Explicit {
-		explicitTags := make([]asn1.Tag, 1+len(b.explicitTags))
-		explicitTags[0] = tag
-		copy(explicitTags[1:], b.explicitTags)
-		return Use[C]{Binding: b, ExplicitTags: explicitTags, ValueTag: b.valueTag}, nil
-	}
-	if len(b.explicitTags) == 0 && b.valueTag == 0 {
-		return Use[C]{}, errors.New("asn1: invalid options: IMPLICIT tag for an untagged CHOICE or open type")
-	}
-	if len(b.explicitTags) == 0 {
-		return Use[C]{Binding: b, ValueTag: tag}, nil
-	}
-	explicitTags := slices.Clone(b.explicitTags)
-	explicitTags[0] = tag
-	return Use[C]{Binding: b, ExplicitTags: explicitTags, ValueTag: b.valueTag}, nil
-}
-
-// newUse returns a [Use] for b with the precomputed effective tags of comp.
-func newUse[C any](b *Binding[C], comp *asn1.Component) Use[C] {
-	explicitTags, valueTag := splitTags(comp.Taggings, comp.Schema)
-	return Use[C]{
-		Binding:      b,
-		ExplicitTags: explicitTags,
-		ValueTag:     valueTag,
-	}
 }
 
 // splitTags computes the effective outer EXPLICIT tags (outermost first) and
@@ -376,13 +400,13 @@ type Cache[C any] struct {
 
 	// derived maps a Go type to its binding with the derived schema. It saves
 	// the schema lookup for the common case.
-	derived sync.Map // reflect.Type -> *Binding[C]
+	derived sync.Map // reflect.Type -> *typeBinding[C]
 }
 
-// BindEncode resolves the top-level [Use] for encoding v with opts.
-func (c *Cache[C]) BindEncode(v reflect.Value, opts options.TypeOptions) (Use[C], error) {
+// BindEncode resolves the top-level [Binding] for encoding v with opts.
+func (c *Cache[C]) BindEncode(v reflect.Value, opts options.TypeOptions) (Binding[C], error) {
 	if !v.IsValid() {
-		return Use[C]{}, &asn1.UnsupportedTypeError{}
+		return Binding[C]{}, &asn1.UnsupportedTypeError{}
 	}
 	schema, _ := opts.Schema.(*asn1.Schema)
 	t := v.Type()
@@ -393,28 +417,28 @@ func (c *Cache[C]) BindEncode(v reflect.Value, opts options.TypeOptions) (Use[C]
 	}
 	b, err := c.BindType(t, schema)
 	if err != nil {
-		return Use[C]{}, &asn1.UnsupportedTypeError{Type: v.Type(), Err: err}
+		return Binding[C]{}, &asn1.UnsupportedTypeError{Type: v.Type(), Err: err}
 	}
-	return b.Use(opts)
+	return b.WithOptions(opts)
 }
 
-// BindDecode resolves the top-level [Use] and target element for decoding into
-// the pointer value v with opts.
-func (c *Cache[C]) BindDecode(v reflect.Value, opts options.TypeOptions) (Use[C], reflect.Value, error) {
+// BindDecode resolves the top-level [Binding] and target element for decoding
+// into the pointer value v with opts.
+func (c *Cache[C]) BindDecode(v reflect.Value, opts options.TypeOptions) (Binding[C], reflect.Value, error) {
 	if v.Kind() != reflect.Pointer || v.IsNil() {
-		return Use[C]{}, reflect.Value{}, &asn1.InvalidDecodeError{Value: v}
+		return Binding[C]{}, reflect.Value{}, &asn1.InvalidDecodeError{Value: v}
 	}
 	elem := v.Elem()
 	schema, _ := opts.Schema.(*asn1.Schema)
 	b, err := c.BindType(elem.Type(), schema)
 	if err != nil {
-		return Use[C]{}, reflect.Value{}, &asn1.InvalidDecodeError{Value: elem, Err: err}
+		return Binding[C]{}, reflect.Value{}, &asn1.InvalidDecodeError{Value: elem, Err: err}
 	}
-	u, err := b.Use(opts)
+	b, err = b.WithOptions(opts)
 	if err != nil {
-		return Use[C]{}, reflect.Value{}, err
+		return Binding[C]{}, reflect.Value{}, err
 	}
-	return u, elem, nil
+	return b, elem, nil
 }
 
 // BindDecodeAll resolves a lightweight list [Binding] for decoding a stream of
@@ -434,49 +458,46 @@ func (c *Cache[C]) BindDecodeAll(v reflect.Value, opts options.TypeOptions) (Bin
 	if err != nil {
 		return Binding[C]{}, reflect.Value{}, &asn1.InvalidDecodeError{Value: target, Err: err}
 	}
-	u, err := elem.Use(opts)
+	elem, err = elem.WithOptions(opts)
 	if err != nil {
 		return Binding[C]{}, reflect.Value{}, err
 	}
-	b := Binding[C]{Type: target.Type(), Elem: u}
+	tb := &typeBinding[C]{Type: target.Type(), Elem: elem}
 	if k == reflect.Slice {
-		b.Reset = sliceReset
-		b.Append = sliceAppend
+		tb.Reset = sliceReset
+		tb.Append = sliceAppend
 	} else {
-		b.Append = arrayAppend
-		b.Finalize = arrayFinalize
+		tb.Append = arrayAppend
+		tb.Finalize = arrayFinalize
 	}
-	return b, target, nil
+	return Binding[C]{typeBinding: tb}, target, nil
 }
 
 // BindDeferred binds the concrete type t for a deferred binding b and returns
-// the resulting [Use]. valueTag is the enclosing [Use.ValueTag] (or 0 if the
-// encoding rule does not use tags).
-func (b *Binding[C]) BindDeferred(t reflect.Type, valueTag asn1.Tag) (Use[C], error) {
+// the resulting [Binding], preserving b's value tag and constraints for
+// non-open schemas.
+func (b Binding[C]) BindDeferred(t reflect.Type) (Binding[C], error) {
 	if b.Schema.Builtin == asn1.BuiltinOpen {
-		cb, err := b.cache.BindType(t, nil)
-		if err != nil {
-			return Use[C]{}, err
-		}
-		return cb.DefaultUse(), nil
+		return b.cache.BindType(t, nil)
 	}
-	cb, err := b.cache.BindType(t, b.Schema)
+	tb, err := b.cache.bindType(t, b.Schema)
 	if err != nil {
-		return Use[C]{}, err
+		return Binding[C]{}, err
 	}
-	return Use[C]{Binding: cb, ValueTag: valueTag}, nil
+	return Binding[C]{typeBinding: tb, ValueTag: b.ValueTag, constraints: b.constraints}, nil
 }
 
 // DecodeDeferred resolves a deferred empty-interface target v by choosing a
 // default Go type for b.Schema. The value is decoded by invoking
-// decode(u, target) on a new value of that type and assigning it to v on
-// success. Non-empty interfaces (interfaces other than any) return an error.
+// decode(inner, target) on a new value of that type and assigning it to v on
+// success, preserving b's constraints. Non-empty interfaces (interfaces other
+// than any) return an error.
 //
-// When b.Schema is [asn1.BuiltinOpen], DecodeDeferred calls openAny(dv) instead.
-// openAny is responsible for setting dv to an appropriate value.
-func (b *Binding[C]) DecodeDeferred(
+// When b.Schema is [asn1.BuiltinOpen], DecodeDeferred calls openAny(dv)
+// instead. openAny is responsible for setting dv to an appropriate value.
+func (b Binding[C]) DecodeDeferred(
 	v reflect.Value,
-	decode func(u Use[C], target reflect.Value) error,
+	decode func(b Binding[C], target reflect.Value) error,
 	openAny func(dv reflect.Value) error,
 ) error {
 	dv, err := Alloc(v)
@@ -496,12 +517,12 @@ func (b *Binding[C]) DecodeDeferred(
 	if goType == nil {
 		return &asn1.InvalidDecodeError{Value: dv}
 	}
-	cb, err := b.cache.BindType(goType, b.Schema)
+	tb, err := b.cache.bindType(goType, b.Schema)
 	if err != nil {
 		return &asn1.InvalidDecodeError{Value: dv, Err: err}
 	}
 	x := reflect.New(goType).Elem()
-	if err := decode(Use[C]{Binding: cb}, x); err != nil {
+	if err := decode(Binding[C]{typeBinding: tb, constraints: b.constraints}, x); err != nil {
 		return err
 	}
 	dv.Set(x)
@@ -509,35 +530,37 @@ func (b *Binding[C]) DecodeDeferred(
 }
 
 // InvokeValuer invokes b.Valuer on dv, dereferences the returned value, and
-// binds it to a [Use]. It enforces the contract of [asn1.Valuer].
-func (b *Binding[C]) InvokeValuer(dv reflect.Value, valueTag asn1.Tag) (Use[C], reflect.Value, error) {
+// binds it to a [Binding] that preserves b's value tag and constraints. It
+// enforces the contract of [asn1.Valuer].
+func (b Binding[C]) InvokeValuer(dv reflect.Value) (Binding[C], reflect.Value, error) {
 	val, err := b.Valuer(dv)
 	if err != nil {
-		return Use[C]{}, reflect.Value{}, err
+		return Binding[C]{}, reflect.Value{}, err
 	}
 	if val == nil {
-		return Use[C]{}, reflect.Value{}, errors.New("ASN1Value returned nil")
+		return Binding[C]{}, reflect.Value{}, errors.New("ASN1Value returned nil")
 	}
 	raw := reflect.ValueOf(val)
 	rv, err := Deref(raw)
 	if err != nil {
-		return Use[C]{}, reflect.Value{}, err
+		return Binding[C]{}, reflect.Value{}, err
 	}
 	dt := derefType(raw.Type())
-	u, err := b.BindDeferred(dt, valueTag)
+	inner, err := b.BindDeferred(dt)
 	if err != nil {
-		return Use[C]{}, reflect.Value{}, err
+		return Binding[C]{}, reflect.Value{}, err
 	}
-	if u.Binding.Valuer != nil || u.Binding.IsDeferred() {
-		return Use[C]{}, reflect.Value{}, fmt.Errorf("ASN1Value returned non-native type %s", dt)
+	if inner.Valuer != nil || inner.IsDeferred() {
+		return Binding[C]{}, reflect.Value{}, fmt.Errorf("ASN1Value returned non-native type %s", dt)
 	}
-	return u, rv, nil
+	return inner, rv, nil
 }
 
 // InvokeValueSetter invokes b.ValueSetter on dv with a callback that validates
-// and allocates the supplied target pointer, binds it to a [Use], and calls
-// decode(u, tdv). It enforces the contract of [asn1.ValueSetter].
-func (b *Binding[C]) InvokeValueSetter(dv reflect.Value, decode func(u Use[C], tdv reflect.Value) error) error {
+// and allocates the supplied target pointer, binds it to a [Binding] that
+// preserves b's constraints, and calls decode(inner, tdv). It enforces the
+// contract of [asn1.ValueSetter].
+func (b Binding[C]) InvokeValueSetter(dv reflect.Value, decode func(b Binding[C], tdv reflect.Value) error) error {
 	called := false
 	err := b.ValueSetter(dv, func(target any) error {
 		if called {
@@ -552,14 +575,17 @@ func (b *Binding[C]) InvokeValueSetter(dv reflect.Value, decode func(u Use[C], t
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: tv, Err: err}
 		}
-		u, err := b.BindDeferred(tdv.Type(), 0)
+		inner, err := b.BindDeferred(tdv.Type())
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: tdv, Err: err}
 		}
-		if u.Binding.ValueSetter != nil || u.Binding.IsDeferred() {
+		if b.Schema.Builtin != asn1.BuiltinOpen {
+			inner.ValueTag = 0
+		}
+		if inner.ValueSetter != nil || inner.IsDeferred() {
 			return &asn1.InvalidDecodeError{Value: tdv, Err: fmt.Errorf("SetASN1Value: decode target %s is a non-native type", tdv.Type())}
 		}
-		return decode(u, tdv)
+		return decode(inner, tdv)
 	})
 	if err != nil {
 		return err
@@ -572,24 +598,38 @@ func (b *Binding[C]) InvokeValueSetter(dv reflect.Value, decode func(u Use[C], t
 
 // Bind returns the cached [Binding] pairing the Go type T with s. If s is nil,
 // the schema is derived with [asn1.SchemaForType].
-func (c *Cache[C]) Bind[T any](s *asn1.Schema) (*Binding[C], error) {
+func (c *Cache[C]) Bind[T any](s *asn1.Schema) (Binding[C], error) {
 	return c.BindType(reflect.TypeFor[T](), s)
 }
 
 // BindType returns the cached [Binding] pairing the Go type t with s. If s is
 // nil, the schema is derived with [asn1.SchemaForType].
-func (c *Cache[C]) BindType(t reflect.Type, s *asn1.Schema) (*Binding[C], error) {
+func (c *Cache[C]) BindType(t reflect.Type, s *asn1.Schema) (Binding[C], error) {
+	tb, err := c.bindType(t, s)
+	if err != nil {
+		return Binding[C]{}, err
+	}
+	return Binding[C]{
+		typeBinding:  tb,
+		ExplicitTags: tb.defaultExplicitTags,
+		ValueTag:     tb.defaultValueTag,
+		constraints:  tb.defaultConstraints,
+	}, nil
+}
+
+// bindType returns the cached [typeBinding] pairing t with s.
+func (c *Cache[C]) bindType(t reflect.Type, s *asn1.Schema) (*typeBinding[C], error) {
 	if s == nil && t != nil {
-		if b, ok := c.derived.Load(t); ok {
-			return b.(*Binding[C]), nil
+		if tb, ok := c.derived.Load(t); ok {
+			return tb.(*typeBinding[C]), nil
 		}
 	}
 	return c.bindTypeSlow(t, s)
 }
 
-// bindTypeSlow resolves and caches the [Binding] for (t, s) when it is not
+// bindTypeSlow resolves and caches the [typeBinding] for (t, s) when it is not
 // found in the derived fast-path cache.
-func (c *Cache[C]) bindTypeSlow(t reflect.Type, s *asn1.Schema) (*Binding[C], error) {
+func (c *Cache[C]) bindTypeSlow(t reflect.Type, s *asn1.Schema) (*typeBinding[C], error) {
 	if t == nil {
 		return nil, errors.New("nil type")
 	}
@@ -663,7 +703,7 @@ var builtinSchemas = [...]asn1.Schema{
 // canonicalSchema returns a stable shared schema pointer if s is a bare
 // built-in schema with no other fields set. Otherwise it returns s unchanged.
 func canonicalSchema(s *asn1.Schema) *asn1.Schema {
-	if s.Name == "" && len(s.Taggings) == 0 && s.Elem == nil &&
+	if s.Name == "" && len(s.Taggings) == 0 && s.Constraints == nil && s.Elem == nil &&
 		len(s.Components) == 0 && len(s.Extensions) == 0 && len(s.Components2) == 0 &&
 		!s.Extensible && len(s.NamedNumbers) == 0 && int(s.Builtin) < len(builtinSchemas) &&
 		builtinSchemas[s.Builtin].Builtin != 0 {
@@ -672,12 +712,12 @@ func canonicalSchema(s *asn1.Schema) *asn1.Schema {
 	return s
 }
 
-// bindingNode holds the cached [Binding] for one (Go type, schema) pair.
+// bindingNode holds the cached [typeBinding] for one (Go type, schema) pair.
 type bindingNode[C any] struct {
 	key cacheKey
 
-	resolved atomic.Bool // all nodes reachable from binding are bound and valid
-	binding  Binding[C]  // populated once by bind
+	resolved atomic.Bool    // all nodes reachable from binding are bound and valid
+	binding  typeBinding[C] // populated once by bind
 	deps     []*bindingNode[C]
 
 	bindOnce sync.Once
@@ -691,7 +731,7 @@ func (c *Cache[C]) nodeFor(t reflect.Type, s *asn1.Schema) *bindingNode[C] {
 	if n, ok := c.m.Load(k); ok {
 		return n.(*bindingNode[C])
 	}
-	v, _ := c.m.LoadOrStore(k, &bindingNode[C]{key: k, binding: Binding[C]{cache: c}})
+	v, _ := c.m.LoadOrStore(k, &bindingNode[C]{key: k, binding: typeBinding[C]{cache: c}})
 	return v.(*bindingNode[C])
 }
 
@@ -719,7 +759,32 @@ func (n *bindingNode[C]) bind() {
 	n.binding, n.deps, n.err = c.newBinding(n.key.schema, n.key.typ)
 	n.binding.cache = c
 	if n.err == nil {
-		n.binding.explicitTags, n.binding.valueTag = splitTags(nil, n.key.schema)
+		n.binding.defaultExplicitTags, n.binding.defaultValueTag = splitTags(nil, n.key.schema)
+		n.binding.defaultConstraints = compileConstraints(n.key.schema, n.key.schema.Constraints)
+	}
+}
+
+// bindingFor returns a [Binding] backed by n with the effective tags and merged
+// constraints of comp.
+func (n *bindingNode[C]) bindingFor(comp *asn1.Component) Binding[C] {
+	explicitTags, valueTag := splitTags(comp.Taggings, comp.Schema)
+	raw := comp.Schema.Constraints
+	if comp.Constraints != nil {
+		if raw == nil {
+			raw = comp.Constraints
+		} else {
+			merged, err := raw.Merge(*comp.Constraints)
+			if err != nil {
+				panic("binding: invalid pre-validated constraints: " + err.Error())
+			}
+			raw = &merged
+		}
+	}
+	return Binding[C]{
+		typeBinding:  &n.binding,
+		ExplicitTags: explicitTags,
+		ValueTag:     valueTag,
+		constraints:  compileConstraints(comp.Schema, raw),
 	}
 }
 
@@ -731,10 +796,10 @@ func (n *bindingNode[C]) bind() {
 // Go type for the schema's built-in.
 var errCannotBind = errors.New("cannot bind")
 
-// newBinding returns the Binding for the dereferenced Go type t and ASN.1
+// newBinding returns the typeBinding for the dereferenced Go type t and ASN.1
 // schema s. For composite types, it also returns the dependencies of the
 // binding.
-func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b Binding[C], deps []*bindingNode[C], err error) {
+func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b typeBinding[C], deps []*bindingNode[C], err error) {
 	defer func() {
 		if err == nil {
 			b.Type = t
@@ -743,12 +808,12 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b Binding[C], dep
 	}()
 	switch t.Kind() {
 	case reflect.Pointer:
-		return Binding[C]{}, nil, errors.New("the type points to itself")
+		return typeBinding[C]{}, nil, errors.New("the type points to itself")
 	case reflect.Interface:
 		if s.Builtin == asn1.BuiltinChoice {
 			return c.newChoiceInterfaceBinding(s, t)
 		}
-		return Binding[C]{}, nil, nil
+		return typeBinding[C]{}, nil, nil
 	}
 
 	var codec C
@@ -769,12 +834,18 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b Binding[C], dep
 			return settableReceiver(v, needAddr).(asn1.ValueSetter).SetASN1Value(decode)
 		}
 	}
+	var validate func(reflect.Value) error
+	if needAddr, ok := implements[asn1.Validator](t); ok {
+		validate = func(v reflect.Value) error {
+			return receiver(v, needAddr).(asn1.Validator).ASN1Validate()
+		}
+	}
 	hasEncode := valuer != nil || customEncode
 	hasDecode := valueSetter != nil || customDecode
 	if hasEncode && hasDecode {
 		// Both directions are handled by Valuer/ValueSetter or an encoding-rule
 		// codec; the Go type does not need to match the schema shape.
-		return Binding[C]{Codec: codec, Valuer: valuer, ValueSetter: valueSetter}, nil, nil
+		return typeBinding[C]{Codec: codec, Valuer: valuer, ValueSetter: valueSetter, validate: validate}, nil, nil
 	}
 
 	switch s.Builtin {
@@ -825,7 +896,7 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b Binding[C], dep
 		err = fmt.Errorf("unsupported ASN.1 type %s", s.Builtin)
 	}
 	if err != nil {
-		b, deps = Binding[C]{}, nil
+		b, deps = typeBinding[C]{}, nil
 		if !hasEncode && !hasDecode {
 			if errors.Is(err, errCannotBind) {
 				err = fmt.Errorf("cannot bind %s to %s", t, s.Builtin)
@@ -836,26 +907,27 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b Binding[C], dep
 	b.Codec = codec
 	b.Valuer = valuer
 	b.ValueSetter = valueSetter
+	b.validate = validate
 	return b, deps, nil
 }
 
-// newStructBinding creates a [Binding] for the Go struct type t and ASN.1
+// newStructBinding creates a [typeBinding] for the Go struct type t and ASN.1
 // SEQUENCE or SET schema s, matching struct fields to s.Components,
 // s.Extensions, and s.Components2 by order.
-func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C], []*bindingNode[C], error) {
+func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C], []*bindingNode[C], error) {
 	if t.Kind() != reflect.Struct {
-		return Binding[C]{}, nil, errCannotBind
+		return typeBinding[C]{}, nil, errCannotBind
 	}
 	layout, err := fields.Of[asn1.Tag](t)
 	if err != nil {
-		return Binding[C]{}, nil, err
+		return typeBinding[C]{}, nil, err
 	}
 	total := len(s.Components) + len(s.Extensions) + len(s.Components2)
 	if len(layout.Fields) != total {
-		return Binding[C]{}, nil, fmt.Errorf("struct %s has %d fields, schema %s has %d components", t, len(layout.Fields), s.Builtin, total)
+		return typeBinding[C]{}, nil, fmt.Errorf("struct %s has %d fields, schema %s has %d components", t, len(layout.Fields), s.Builtin, total)
 	}
 	if total == 0 {
-		return Binding[C]{}, nil, nil
+		return typeBinding[C]{}, nil, nil
 	}
 
 	components := make([]Component[C], total)
@@ -869,24 +941,27 @@ func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C],
 			childNode := c.nodeFor(vf.Type, sc.Schema)
 			deps[i] = childNode
 
+			compBinding := childNode.bindingFor(sc)
+
 			var defaultVal Value
 			hasDefault := sc.Default != nil
 			if hasDefault {
 				if !isScalarBuiltin(sc.Schema.Builtin) {
-					return Binding[C]{}, nil, fmt.Errorf("component %s: default values are not supported for %s", sc.Name, sc.Schema.Builtin)
+					return typeBinding[C]{}, nil, fmt.Errorf("component %s: default values are not supported for %s", sc.Name, sc.Schema.Builtin)
 				}
 				rv := reflect.ValueOf(sc.Default)
 				db, err := c.BindType(rv.Type(), sc.Schema)
 				if err != nil {
-					return Binding[C]{}, nil, fmt.Errorf("component %s: invalid default: %w", sc.Name, err)
+					return typeBinding[C]{}, nil, fmt.Errorf("component %s: invalid default: %w", sc.Name, err)
 				}
 				if defaultVal, err = db.readScalar(rv); err != nil {
-					return Binding[C]{}, nil, fmt.Errorf("component %s: invalid default: %w", sc.Name, err)
+					return typeBinding[C]{}, nil, fmt.Errorf("component %s: invalid default: %w", sc.Name, err)
+				}
+				if err := compBinding.ValidateValue(defaultVal); err != nil {
+					return typeBinding[C]{}, nil, fmt.Errorf("component %s: invalid default: %w", sc.Name, err)
 				}
 				defaultVal = defaultVal.Clone()
 			}
-
-			childBinding := &childNode.binding
 
 			var presentFn func(reflect.Value) (bool, error)
 			switch {
@@ -897,7 +972,7 @@ func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C],
 					if err != nil || !fv.IsValid() {
 						return false, err
 					}
-					val, err := childBinding.readScalar(fv)
+					val, err := compBinding.readScalar(fv)
 					if err != nil {
 						return false, err
 					}
@@ -932,12 +1007,12 @@ func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C],
 					if err != nil {
 						return err
 					}
-					return childBinding.writeScalar(fv, defaultVal.Clone())
+					return compBinding.writeScalar(fv, defaultVal.Clone())
 				}
 			}
 
 			components[i] = Component[C]{
-				Use:        newUse(childBinding, sc),
+				Binding:    compBinding,
 				Schema:     sc,
 				field:      vf,
 				present:    presentFn,
@@ -948,27 +1023,27 @@ func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C],
 	}
 	extStart := len(s.Components)
 	extEnd := extStart + len(s.Extensions)
-	return Binding[C]{
+	return typeBinding[C]{
 		Components:  components[:extStart:extStart],
 		Extensions:  components[extStart:extEnd:extEnd],
 		Components2: components[extEnd:total:total],
 	}, deps, nil
 }
 
-// newChoiceStructBinding creates a [Binding] for a Go struct type t and ASN.1
-// CHOICE schema s. Each struct field corresponds to one alternative in
+// newChoiceStructBinding creates a [typeBinding] for a Go struct type t and
+// ASN.1 CHOICE schema s. Each struct field corresponds to one alternative in
 // s.Components or s.Extensions and must have a nilable type.
-func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (Binding[C], []*bindingNode[C], error) {
+func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C], []*bindingNode[C], error) {
 	if t.Kind() != reflect.Struct {
-		return Binding[C]{}, nil, errCannotBind
+		return typeBinding[C]{}, nil, errCannotBind
 	}
 	layout, err := fields.Of[asn1.Tag](t)
 	if err != nil {
-		return Binding[C]{}, nil, err
+		return typeBinding[C]{}, nil, err
 	}
 	total := len(s.Components) + len(s.Extensions)
 	if len(layout.Fields) != total {
-		return Binding[C]{}, nil, fmt.Errorf("struct %s has %d fields, CHOICE schema has %d alternatives", t, len(layout.Fields), total)
+		return typeBinding[C]{}, nil, fmt.Errorf("struct %s has %d fields, CHOICE schema has %d alternatives", t, len(layout.Fields), total)
 	}
 	components := make([]Component[C], total)
 	deps := make([]*bindingNode[C], total)
@@ -978,22 +1053,22 @@ func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (Bindi
 			sc := &list[j]
 			vf := &layout.Fields[i]
 			if vf.Group > 0 {
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE alternative %s cannot use an extension group", vf.Name)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE alternative %s cannot use an extension group", vf.Name)
 			}
 			if !isNilable(vf.Type.Kind()) {
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE alternative %s of type %s must be nilable", vf.Name, vf.Type)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE alternative %s of type %s must be nilable", vf.Name, vf.Type)
 			}
 			childNode := c.nodeFor(vf.Type, sc.Schema)
 			deps[i] = childNode
 			components[i] = Component[C]{
-				Use:    newUse(&childNode.binding, sc),
-				Schema: sc,
-				field:  vf,
+				Binding: childNode.bindingFor(sc),
+				Schema:  sc,
+				field:   vf,
 			}
 			i++
 		}
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Components: components[:len(s.Components):len(s.Components)],
 		Extensions: components[len(s.Components):total:total],
 		GetChoice: func(v reflect.Value) (*Component[C], reflect.Value, error) {
@@ -1040,24 +1115,24 @@ func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (Bindi
 	}, deps, nil
 }
 
-// newChoiceInterfaceBinding creates a [Binding] for a CHOICE interface type t.
-// If t does not have a CHOICE marker method, it returns a deferred Binding to
-// bind the dynamic value in the interface.
-func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Binding[C], []*bindingNode[C], error) {
+// newChoiceInterfaceBinding creates a [typeBinding] for a CHOICE interface type
+// t. If t does not have a CHOICE marker method, it returns a deferred binding
+// to bind the dynamic value in the interface.
+func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C], []*bindingNode[C], error) {
 	if t.Kind() != reflect.Interface {
-		return Binding[C]{}, nil, errCannotBind
+		return typeBinding[C]{}, nil, errCannotBind
 	}
 	alts, err := fields.FindChoiceStruct(t)
 	if err != nil || alts == nil {
-		return Binding[C]{}, nil, err
+		return typeBinding[C]{}, nil, err
 	}
 	layout, err := fields.Of[asn1.Tag](alts)
 	if err != nil {
-		return Binding[C]{}, nil, err
+		return typeBinding[C]{}, nil, err
 	}
 	total := len(s.Components) + len(s.Extensions)
 	if len(layout.Fields) != total {
-		return Binding[C]{}, nil, fmt.Errorf("CHOICE struct %s has %d fields, schema has %d alternatives", alts, len(layout.Fields), total)
+		return typeBinding[C]{}, nil, fmt.Errorf("CHOICE struct %s has %d fields, schema has %d alternatives", alts, len(layout.Fields), total)
 	}
 
 	components := make([]Component[C], total)
@@ -1071,16 +1146,16 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Bi
 			sc := &list[j]
 			vf := &layout.Fields[i]
 			if vf.Group > 0 {
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE alternative %s cannot use an extension group", vf.Name)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE alternative %s cannot use an extension group", vf.Name)
 			}
 			base := derefType(vf.Type)
 			if base.Kind() == reflect.Interface {
 				// We cannot represent a choice option as an interface, because interface values don't exist
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE interface %s alternative %s cannot be interface type %s", t, sc.Name, base)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE interface %s alternative %s cannot be interface type %s", t, sc.Name, base)
 			}
 			if _, dup := byType[base]; dup {
 				// Valid for ASN.1 CHOICE, but same-type options cannot be distinguished in Go.
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE interface %s has duplicate alternative type %s", t, base)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE interface %s has duplicate alternative type %s", t, base)
 			}
 			var usePtr bool
 			switch {
@@ -1088,13 +1163,13 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Bi
 			case reflect.PointerTo(base).Implements(t):
 				usePtr = true
 			default:
-				return Binding[C]{}, nil, fmt.Errorf("CHOICE alternative %s (%s) does not implement %s", sc.Name, base, t)
+				return typeBinding[C]{}, nil, fmt.Errorf("CHOICE alternative %s (%s) does not implement %s", sc.Name, base, t)
 			}
 			childNode := c.nodeFor(base, sc.Schema)
 			deps[i] = childNode
 			components[i] = Component[C]{
-				Use:    newUse(&childNode.binding, sc),
-				Schema: sc,
+				Binding: childNode.bindingFor(sc),
+				Schema:  sc,
 			}
 			comp := &components[i]
 			byType[base] = comp
@@ -1107,7 +1182,7 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Bi
 			i++
 		}
 	}
-	return Binding[C]{
+	return typeBinding[C]{
 		Components: components[:len(s.Components):len(s.Components)],
 		Extensions: components[len(s.Components):total:total],
 		GetChoice: func(v reflect.Value) (*Component[C], reflect.Value, error) {
@@ -1125,7 +1200,7 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Bi
 			if err != nil {
 				return &asn1.InvalidDecodeError{Value: v, Err: err}
 			}
-			ptr := reflect.New(comp.Binding.Type)
+			ptr := reflect.New(comp.Type)
 			if err := set(ptr.Elem()); err != nil {
 				return err
 			}
@@ -1139,14 +1214,14 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (Bi
 	}, deps, nil
 }
 
-// newListBinding creates a [Binding] for a slice, array, or iter.Seq type t and
-// ASN.1 SEQUENCE OF or SET OF schema s.
-func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (Binding[C], []*bindingNode[C], error) {
+// newListBinding creates a [typeBinding] for a slice, array, or iter.Seq type t
+// and ASN.1 SEQUENCE OF or SET OF schema s.
+func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C], []*bindingNode[C], error) {
 	switch t.Kind() {
 	case reflect.Slice:
 		elemNode := c.nodeFor(t.Elem(), s.Elem.Schema)
-		b := Binding[C]{
-			Elem:   newUse(&elemNode.binding, s.Elem),
+		b := typeBinding[C]{
+			Elem:   elemNode.bindingFor(s.Elem),
 			Len:    reflect.Value.Len,
 			Index:  reflect.Value.Index,
 			Reset:  sliceReset,
@@ -1156,8 +1231,8 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (Binding[C], [
 
 	case reflect.Array:
 		elemNode := c.nodeFor(t.Elem(), s.Elem.Schema)
-		b := Binding[C]{
-			Elem:     newUse(&elemNode.binding, s.Elem),
+		b := typeBinding[C]{
+			Elem:     elemNode.bindingFor(s.Elem),
 			Len:      reflect.Value.Len,
 			Index:    reflect.Value.Index,
 			Append:   arrayAppend,
@@ -1168,8 +1243,8 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (Binding[C], [
 	case reflect.Func:
 		if t.CanSeq() && t.In(0).NumIn() == 1 {
 			elemNode := c.nodeFor(t.In(0).In(0), s.Elem.Schema)
-			b := Binding[C]{
-				Elem: newUse(&elemNode.binding, s.Elem),
+			b := typeBinding[C]{
+				Elem: elemNode.bindingFor(s.Elem),
 				Len:  func(reflect.Value) int { return -1 },
 				Elems: func(v reflect.Value) iter.Seq[reflect.Value] {
 					if v.IsNil() {
@@ -1181,7 +1256,7 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (Binding[C], [
 			return b, []*bindingNode[C]{elemNode}, nil
 		}
 	}
-	return Binding[C]{}, nil, errCannotBind
+	return typeBinding[C]{}, nil, errCannotBind
 }
 
 // sliceReset resets the slice v to length 0, allocating an empty non-nil slice

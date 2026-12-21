@@ -310,6 +310,15 @@ func (v Value) BitStringUint() (u uint64, bitLen int, ok bool) {
 	return u, bs.BitLength, ok
 }
 
+// BitStringLen returns the bit length of v. It panics if v.Kind() != KindBitString.
+func (v Value) BitStringLen() int {
+	v.assertKind(KindBitString)
+	if v.any == nil {
+		return int(v.bitLen)
+	}
+	return int(v.num)
+}
+
 // OID returns v's value as an asn1.ObjectIdentifier. It panics if v.Kind() != KindOID.
 func (v Value) OID() asn1.ObjectIdentifier {
 	v.assertKind(KindOID)
@@ -531,30 +540,29 @@ func equalBitStrings(a, b Value, namedBits bool) bool {
 
 // readScalar reads the canonical scalar [Value] of v under b, following
 // pointers and interfaces and invoking [asn1.Valuer] at most once.
-func (b *Binding[C]) readScalar(v reflect.Value) (Value, error) {
+func (b Binding[C]) readScalar(v reflect.Value) (Value, error) {
 	dv, err := Deref(v)
 	if err != nil {
 		return Value{}, err
 	}
 	if b.IsDeferred() {
-		u, err := b.BindDeferred(dv.Type(), 0)
+		b, err = b.BindDeferred(dv.Type())
 		if err != nil {
 			return Value{}, err
 		}
-		b = u.Binding
 	}
 	if b.Valuer == nil {
 		return b.readNativeScalar(dv)
 	}
-	u, rv, err := b.InvokeValuer(dv, 0)
+	inner, rv, err := b.InvokeValuer(dv)
 	if err != nil {
 		return Value{}, err
 	}
-	return u.Binding.readNativeScalar(rv)
+	return inner.readNativeScalar(rv)
 }
 
 // readNativeScalar dereferences pointers on v and reads its value using b.Get.
-func (b *Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
+func (b Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
 	dv, err := Deref(v)
 	if err != nil {
 		return Value{}, err
@@ -568,10 +576,10 @@ func (b *Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
 // writeScalar writes the canonical scalar [Value] val into v under b,
 // allocating pointers, handling interfaces, and invoking [asn1.ValueSetter] at
 // most once.
-func (b *Binding[C]) writeScalar(v reflect.Value, val Value) error {
+func (b Binding[C]) writeScalar(v reflect.Value, val Value) error {
 	if b.IsDeferred() {
-		return b.DecodeDeferred(v, func(u Use[C], target reflect.Value) error {
-			return u.Binding.writeScalar(target, val)
+		return b.DecodeDeferred(v, func(inner Binding[C], target reflect.Value) error {
+			return inner.writeScalar(target, val)
 		}, nil)
 	}
 	dv, err := Alloc(v)
@@ -581,13 +589,13 @@ func (b *Binding[C]) writeScalar(v reflect.Value, val Value) error {
 	if b.ValueSetter == nil {
 		return b.writeNativeScalar(dv, val)
 	}
-	return b.InvokeValueSetter(dv, func(u Use[C], tdv reflect.Value) error {
-		return u.Binding.writeNativeScalar(tdv, val)
+	return b.InvokeValueSetter(dv, func(inner Binding[C], tdv reflect.Value) error {
+		return inner.writeNativeScalar(tdv, val)
 	})
 }
 
 // writeNativeScalar allocates pointers on v and writes val using b.Set.
-func (b *Binding[C]) writeNativeScalar(v reflect.Value, val Value) error {
+func (b Binding[C]) writeNativeScalar(v reflect.Value, val Value) error {
 	dv, err := Alloc(v)
 	if err != nil {
 		return err

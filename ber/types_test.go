@@ -548,8 +548,11 @@ func TestBigFloatCodec(t *testing.T) {
 // testEnum is a type for testing the ENUMERATED ASN.1 type.
 type testEnum int
 
-func (t testEnum) IsValid() bool {
-	return t > -10 && t < 10
+func (t testEnum) ASN1Validate() error {
+	if t <= -10 || t >= 10 {
+		return errors.New("enum out of range")
+	}
+	return nil
 }
 
 func TestEnumeratedCodec(t *testing.T) {
