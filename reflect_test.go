@@ -865,3 +865,85 @@ func TestSchemaFor_Set(t *testing.T) {
 		t.Fatalf("person counts = (%d, %d, %d), want (2, 1, 1)", len(ps.Components), len(ps.Extensions), len(ps.Components2))
 	}
 }
+
+type tagByteInt int
+
+func (tagByteInt) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin:     asn1.BuiltinInteger,
+		Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
+	}
+}
+
+func TestSchemaFor_TagConstraints(t *testing.T) {
+	t.Parallel()
+	type tagged struct {
+		Version int        `asn1:"value:3"`
+		Offset  int        `asn1:"value:-128..127"`
+		Count   int        `asn1:"value:0..MAX"`
+		Port    int        `asn1:"tag:0,value:0..65535,..."`
+		Name    string     `asn1:"size:1..64"`
+		Hash    []byte     `asn1:"size:32"`
+		Items   []int      `asn1:"size:1..MAX,..."`
+		Narrow  tagByteInt `asn1:"value:0..10,..."`
+	}
+	want := []*asn1.Constraints{
+		{Value: asn1.Bounds{Lower: int64(3), Upper: int64(3)}},
+		{Value: asn1.Bounds{Lower: int64(-128), Upper: int64(127)}},
+		{Value: asn1.Bounds{Lower: int64(0)}},
+		{Value: asn1.Bounds{Lower: int64(0), Upper: int64(65535)}, Extensible: true},
+		{Size: asn1.Bounds{Lower: int64(1), Upper: int64(64)}},
+		{Size: asn1.Bounds{Lower: int64(32), Upper: int64(32)}},
+		{Size: asn1.Bounds{Lower: int64(1)}, Extensible: true},
+		{Value: asn1.Bounds{Lower: int64(0), Upper: int64(10)}, Extensible: true},
+	}
+
+	s := schemaFor[tagged](t)
+	if len(s.Components) != len(want) {
+		t.Fatalf("len(Components) = %d, want %d", len(s.Components), len(want))
+	}
+	for i, c := range s.Components {
+		if c.Constraints == nil || *c.Constraints != *want[i] {
+			t.Errorf("component %s constraints = %+v, want %+v", c.Name, c.Constraints, want[i])
+		}
+	}
+
+	type choiceTagged struct {
+		asn1.Choice
+		ID   *int    `asn1:"tag:0,value:1..100"`
+		Name *string `asn1:"tag:1,size:1..32"`
+	}
+	cs := schemaFor[choiceTagged](t)
+	wantChoice := []*asn1.Constraints{
+		{Value: asn1.Bounds{Lower: int64(1), Upper: int64(100)}},
+		{Size: asn1.Bounds{Lower: int64(1), Upper: int64(32)}},
+	}
+	for i, c := range cs.Components {
+		if c.Constraints == nil || *c.Constraints != *wantChoice[i] {
+			t.Errorf("choice %s constraints = %+v, want %+v", c.Name, c.Constraints, wantChoice[i])
+		}
+	}
+
+	type valueOnString struct {
+		S string `asn1:"value:0..10"`
+	}
+	type sizeOnInt struct {
+		N int `asn1:"size:1..10"`
+	}
+	type disjointSerial struct {
+		X tagByteInt `asn1:"value:300..400"`
+	}
+	type badTagSyntax struct {
+		N int `asn1:"value:10..5"`
+	}
+	for name, err := range map[string]error{
+		"ValueOnString":  schemaError[valueOnString](),
+		"SizeOnInt":      schemaError[sizeOnInt](),
+		"DisjointSerial": schemaError[disjointSerial](),
+		"BadTagSyntax":   schemaError[badTagSyntax](),
+	} {
+		if err == nil {
+			t.Errorf("%s: SchemaFor() error = nil, want error", name)
+		}
+	}
+}

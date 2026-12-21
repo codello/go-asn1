@@ -775,3 +775,42 @@ func TestConstraints_TopLevelOptionsAndDecodeAll(t *testing.T) {
 		}
 	})
 }
+
+type tagByteInt int
+
+func (tagByteInt) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin:     asn1.BuiltinInteger,
+		Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
+	}
+}
+
+func TestStructTagConstraints(t *testing.T) {
+	t.Parallel()
+	type packet struct {
+		Version int        `asn1:"value:1..3"`
+		Name    string     `asn1:"size:1..4"`
+		Ext     int        `asn1:"value:0..10,..."`
+		Narrow  tagByteInt `asn1:"value:0..10,..."`
+	}
+	type rawPacket struct {
+		Version int
+		Name    string
+		Ext     int
+		Narrow  int
+	}
+
+	valid := packet{Version: 2, Name: "ok", Ext: 999, Narrow: 200}
+
+	testCodec(t, map[string]testCase[packet]{
+		"Valid": {val: valid, data: mustMarshalBER(t, valid)},
+	}, map[string]testCase[packet]{
+		"VersionOutOfRange":   {val: packet{Version: 4, Name: "ok", Ext: 5, Narrow: 5}, wantErr: &ber.EncodeError{}},
+		"NameTooLong":         {val: packet{Version: 2, Name: "toolong", Ext: 5, Narrow: 5}, wantErr: &ber.EncodeError{}},
+		"SerialOuterViolated": {val: packet{Version: 2, Name: "ok", Ext: 5, Narrow: 300}, wantErr: &ber.EncodeError{}},
+	}, map[string]testCase[packet]{
+		"VersionOutOfRange":   {data: mustMarshalBER(t, rawPacket{Version: 4, Name: "ok", Ext: 5, Narrow: 5}), wantErr: &ber.StructuralError{}},
+		"NameTooLong":         {data: mustMarshalBER(t, rawPacket{Version: 2, Name: "toolong", Ext: 5, Narrow: 5}), wantErr: &ber.StructuralError{}},
+		"SerialOuterViolated": {data: mustMarshalBER(t, rawPacket{Version: 2, Name: "ok", Ext: 5, Narrow: 300}), wantErr: &ber.StructuralError{}},
+	})
+}

@@ -5,6 +5,7 @@
 package fields_test
 
 import (
+	"math"
 	"reflect"
 	"slices"
 	"testing"
@@ -31,6 +32,66 @@ func TestParse(t *testing.T) {
 		"All":         {"tag:1,explicit,optional", fields.Parameters[asn1.Tag]{Tag: asn1.ClassContextSpecific | 1, Explicit: true, Optional: true}},
 		"Group":       {"group", fields.Parameters[asn1.Tag]{Group: true}},
 		"Inline":      {"inline", fields.Parameters[asn1.Tag]{Inline: true}},
+		"ValueSingle": {
+			"value:3",
+			fields.Parameters[asn1.Tag]{Value: fields.Bounds{Lower: 3, HasLower: true, Upper: 3, HasUpper: true}},
+		},
+		"ValueRange": {
+			"value:-128..127",
+			fields.Parameters[asn1.Tag]{Value: fields.Bounds{Lower: -128, HasLower: true, Upper: 127, HasUpper: true}},
+		},
+		"ValueInt64Limits": {
+			"value:-9223372036854775808..9223372036854775807",
+			fields.Parameters[asn1.Tag]{Value: fields.Bounds{Lower: math.MinInt64, HasLower: true, Upper: math.MaxInt64, HasUpper: true}},
+		},
+		"ValueMin": {
+			"value:MIN..0",
+			fields.Parameters[asn1.Tag]{Value: fields.Bounds{Upper: 0, HasUpper: true}},
+		},
+		"ValueMax": {
+			"value:0..MAX",
+			fields.Parameters[asn1.Tag]{Value: fields.Bounds{Lower: 0, HasLower: true}},
+		},
+		"ValueExtensible": {
+			"tag:0,value:0..255,...",
+			fields.Parameters[asn1.Tag]{
+				Tag:        asn1.ClassContextSpecific,
+				Value:      fields.Bounds{Lower: 0, HasLower: true, Upper: 255, HasUpper: true},
+				Extensible: true,
+			},
+		},
+		"ValueExtensibleBefore": {
+			"...,value:0..255",
+			fields.Parameters[asn1.Tag]{
+				Value:      fields.Bounds{Lower: 0, HasLower: true, Upper: 255, HasUpper: true},
+				Extensible: true,
+			},
+		},
+		"SizeSingle": {
+			"size:32",
+			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Lower: 32, HasLower: true, Upper: 32, HasUpper: true}},
+		},
+		"SizeRange": {
+			"size:1..64",
+			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Lower: 1, HasLower: true, Upper: 64, HasUpper: true}},
+		},
+		"SizeMin": {
+			"size:MIN..64",
+			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Upper: 64, HasUpper: true}},
+		},
+		"SizeMax": {
+			"size:1..MAX",
+			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Lower: 1, HasLower: true}},
+		},
+		"SizeExtensible": {
+			"tag:1,optional,size:1..64,...",
+			fields.Parameters[asn1.Tag]{
+				Tag:        asn1.ClassContextSpecific | 1,
+				Optional:   true,
+				Size:       fields.Bounds{Lower: 1, HasLower: true, Upper: 64, HasUpper: true},
+				Extensible: true,
+			},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -49,25 +110,63 @@ func TestParse(t *testing.T) {
 func TestParse_Errors(t *testing.T) {
 	t.Parallel()
 	tests := map[string]string{
-		"Unknown":          "optinal",
-		"TrailingComma":    "optional,",
-		"TagTooLarge":      "tag:16384",
-		"TagOverflow":      "tag:18446744073709551616",
-		"TagNegative":      "tag:-1",
-		"TagNotNumber":     "tag:x",
-		"TagEmpty":         "tag:",
-		"DuplicateOption":  "optional,optional",
-		"DuplicateTag":     "tag:1,tag:2",
-		"TwoClasses":       "application,private,tag:1",
-		"ClassWithoutTag":  "application",
-		"ExplicitNoTag":    "explicit",
-		"ImplicitNoTag":    "implicit",
-		"ExplicitImplicit": "tag:1,explicit,implicit",
-		"UniversalZero":    "universal,tag:0",
-		"IgnoreWithOthers": "-,optional",
-		"GroupWithOther":   "group,optional",
-		"InlineWithOther":  "inline,optional",
-		"InlineWithTag":    "inline,tag:1",
+		"Unknown":              "optinal",
+		"TrailingComma":        "optional,",
+		"TagTooLarge":          "tag:16384",
+		"TagOverflow":          "tag:18446744073709551616",
+		"TagNegative":          "tag:-1",
+		"TagNotNumber":         "tag:x",
+		"TagEmpty":             "tag:",
+		"DuplicateOption":      "optional,optional",
+		"DuplicateTag":         "tag:1,tag:2",
+		"TwoClasses":           "application,private,tag:1",
+		"ClassWithoutTag":      "application",
+		"ExplicitNoTag":        "explicit",
+		"ImplicitNoTag":        "implicit",
+		"ExplicitImplicit":     "tag:1,explicit,implicit",
+		"UniversalZero":        "universal,tag:0",
+		"IgnoreWithOthers":     "-,optional",
+		"GroupWithOther":       "group,optional",
+		"InlineWithOther":      "inline,optional",
+		"InlineWithTag":        "inline,tag:1",
+		"ValueEmpty":           "value:",
+		"ValueNotNumber":       "value:x",
+		"ValuePlusSign":        "value:+1",
+		"ValueSpace":           "value: 1..2",
+		"ValueMissingUpper":    "value:0..",
+		"ValueMissingLower":    "value:..10",
+		"ValueEmptyRange":      "value:..",
+		"ValueSingleMin":       "value:MIN",
+		"ValueSingleMax":       "value:MAX",
+		"ValueMinMax":          "value:MIN..MAX",
+		"ValueLowercaseMax":    "value:0..max",
+		"ValueSwappedMinMax":   "value:MAX..MIN",
+		"ValueLowerExceeds":    "value:10..5",
+		"ValueExtraDots":       "value:1..2..3",
+		"ValueOverflowPos":     "value:9223372036854775808",
+		"ValueOverflowNeg":     "value:-9223372036854775809",
+		"ValueDuplicate":       "value:0..10,value:0..20",
+		"SizeEmpty":            "size:",
+		"SizeNegative":         "size:-1",
+		"SizeNegZero":          "size:-0",
+		"SizeNegativeLower":    "size:-1..10",
+		"SizePlusSign":         "size:+1",
+		"SizeMinMax":           "size:MIN..MAX",
+		"SizeLowerExceeds":     "size:10..5",
+		"SizeDuplicate":        "size:1..10,size:1..20",
+		"ValueAndSize":         "value:0..10,size:1..5",
+		"ExtensibleAlone":      "...",
+		"ExtensibleWithTag":    "tag:0,...",
+		"ExtensibleDuplicate":  "value:0..10,...,...",
+		"GroupWithValue":       "group,value:0..10",
+		"InlineWithSize":       "inline,size:1..10",
+		"IgnoreWithConstraint": "-,size:1..10",
+		"FlagWithValue":        "optional:1",
+		"FlagWithEmptyColon":   "explicit:",
+		"IgnoreWithColon":      "-:1",
+		"TagWithoutColon":      "tag",
+		"ValueWithoutColon":    "value",
+		"SizeWithoutColon":     "size",
 	}
 	for name, str := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -521,6 +620,13 @@ func TestOf_Errors(t *testing.T) {
 			asn1.Choice
 			asn1.Set
 			A *int
+		}{},
+		"ConstraintOnMarker": struct {
+			_ asn1.Extensible `asn1:"value:0..10"`
+			A int
+		}{},
+		"ConstraintOnEmbeddedNoTag": struct {
+			A `asn1:"size:1..5"`
 		}{},
 	}
 	for name, v := range tests {

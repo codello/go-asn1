@@ -10,6 +10,7 @@ package fields
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -27,15 +28,31 @@ const (
 	maxTag = 0x3FFF
 )
 
+// Bounds holds parsed lower and upper integer bounds from a struct tag.
+type Bounds struct {
+	Lower    int64
+	HasLower bool
+	Upper    int64
+	HasUpper bool
+}
+
+// IsZero reports whether both bounds are absent.
+func (b Bounds) IsZero() bool {
+	return !b.HasLower && !b.HasUpper
+}
+
 // Parameters is the parsed representation of a struct tag.
 type Parameters[T ~uint16] struct {
-	Ignore   bool // true iff this field should be ignored
-	Tag      T    // the EXPLICIT or IMPLICIT class and tag number (may be 0).
-	Optional bool // true iff the field is OPTIONAL
-	Explicit bool // true iff an EXPLICIT tag is in use.
-	Implicit bool // true iff an IMPLICIT tag is in use.
-	Group    bool // true iff the field is an extension addition group
-	Inline   bool // true iff the fields of the field belong to the containing struct
+	Ignore     bool   // true iff this field should be ignored
+	Tag        T      // the EXPLICIT or IMPLICIT class and tag number (may be 0).
+	Optional   bool   // true iff the field is OPTIONAL
+	Explicit   bool   // true iff an EXPLICIT tag is in use.
+	Implicit   bool   // true iff an IMPLICIT tag is in use.
+	Group      bool   // true iff the field is an extension addition group
+	Inline     bool   // true iff the fields of the field belong to the containing struct
+	Value      Bounds // parsed value constraint bounds
+	Size       Bounds // parsed size constraint bounds
+	Extensible bool   // true iff the value or size constraint is extensible
 }
 
 // Parse parses the asn1 struct tag str. The string must be formatted according
@@ -58,13 +75,17 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 		optOptional
 		optGroup
 		optInline
+		optValue
+		optSize
+		optExtensible
 	)
 	class := T(classContextSpecific)
 	var number uint64
 	var seen int
 	for part := range strings.SplitSeq(str, ",") {
+		key, val, hasVal := strings.Cut(part, ":")
 		var opt int
-		switch part {
+		switch key {
 		case "application":
 			class, opt = classApplication, optClass
 		case "private":
@@ -81,18 +102,36 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 			ret.Group, opt = true, optGroup
 		case "inline":
 			ret.Inline, opt = true, optInline
+		case "...":
+			ret.Extensible, opt = true, optExtensible
 		case "-":
-			return Parameters[T]{}, errors.New(`option "-" must be the only option`)
-		default:
-			s, ok := strings.CutPrefix(part, "tag:")
-			if !ok {
+			if hasVal {
 				return Parameters[T]{}, fmt.Errorf("unknown option %q", part)
 			}
-			n, err := strconv.ParseUint(s, 10, 64)
+			return Parameters[T]{}, errors.New(`option "-" must be the only option`)
+		case "tag":
+			n, err := strconv.ParseUint(val, 10, 64)
 			if err != nil || n > maxTag {
-				return Parameters[T]{}, fmt.Errorf("invalid tag number %q", s)
+				return Parameters[T]{}, fmt.Errorf("invalid tag number %q", val)
 			}
 			number, opt = n, optTag
+		case "value":
+			b, err := parseBounds(val, false)
+			if err != nil {
+				return Parameters[T]{}, fmt.Errorf("invalid value constraint: %w", err)
+			}
+			ret.Value, opt = b, optValue
+		case "size":
+			b, err := parseBounds(val, true)
+			if err != nil {
+				return Parameters[T]{}, fmt.Errorf("invalid size constraint: %w", err)
+			}
+			ret.Size, opt = b, optSize
+		default:
+			return Parameters[T]{}, fmt.Errorf("unknown option %q", part)
+		}
+		if hasVal && opt&(optTag|optValue|optSize) == 0 {
+			return Parameters[T]{}, fmt.Errorf("option %q does not take a value", key)
 		}
 		if seen&opt != 0 {
 			if opt == optClass {
@@ -113,6 +152,58 @@ func Parse[T ~uint16](str string) (Parameters[T], error) {
 	return ret, ret.Validate()
 }
 
+// parseBounds parses a single bound "n" or a range "lo..hi" into [Bounds].
+// "MIN" is accepted as an unbounded lower bound and "MAX" as an unbounded upper
+// bound. If nonNeg is true, numeric bounds must be in [0, math.MaxInt].
+func parseBounds(s string, nonNeg bool) (Bounds, error) {
+	loStr, hiStr, isRange := strings.Cut(s, "..")
+	if !isRange {
+		n, err := parseBoundInt(s, nonNeg)
+		if err != nil {
+			return Bounds{}, err
+		}
+		return Bounds{Lower: n, HasLower: true, Upper: n, HasUpper: true}, nil
+	}
+	var b Bounds
+	if loStr != "MIN" {
+		n, err := parseBoundInt(loStr, nonNeg)
+		if err != nil {
+			return Bounds{}, err
+		}
+		b.Lower, b.HasLower = n, true
+	}
+	if hiStr != "MAX" {
+		n, err := parseBoundInt(hiStr, nonNeg)
+		if err != nil {
+			return Bounds{}, err
+		}
+		b.Upper, b.HasUpper = n, true
+	}
+	if b.IsZero() {
+		return Bounds{}, errors.New("bounds cannot be MIN..MAX")
+	}
+	if b.HasLower && b.HasUpper && b.Lower > b.Upper {
+		return Bounds{}, fmt.Errorf("lower bound %d exceeds upper bound %d", b.Lower, b.Upper)
+	}
+	return b, nil
+}
+
+// parseBoundInt parses a single decimal integer bound. Leading "+" signs are
+// rejected. If nonNeg is true, the value must be in [0, math.MaxInt].
+func parseBoundInt(s string, nonNeg bool) (int64, error) {
+	if strings.HasPrefix(s, "+") || (nonNeg && strings.HasPrefix(s, "-")) {
+		return 0, fmt.Errorf("invalid bound %q", s)
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid bound %q", s)
+	}
+	if nonNeg && (n < 0 || n > math.MaxInt) {
+		return 0, fmt.Errorf("size bound %q out of range", s)
+	}
+	return n, nil
+}
+
 // Validate returns an error if the fields of p indicate a configuration that is
 // not allowed by ASN.1.
 func (p *Parameters[T]) Validate() error {
@@ -123,6 +214,10 @@ func (p *Parameters[T]) Validate() error {
 		return errors.New("explicit without tag number")
 	case p.Implicit && p.Tag == 0:
 		return errors.New("implicit without tag number")
+	case !p.Value.IsZero() && !p.Size.IsZero():
+		return errors.New("value and size constraints are mutually exclusive")
+	case p.Extensible && p.Value.IsZero() && p.Size.IsZero():
+		return errors.New(`option "..." requires a value or size constraint`)
 	case p.Group && *p != (Parameters[T]{Group: true}):
 		return errors.New("group with other options")
 	case p.Inline && *p != (Parameters[T]{Inline: true}):
@@ -203,6 +298,9 @@ type Field[T ~uint16] struct {
 	Explicit   bool
 	Implicit   bool
 	Optional   bool
+	Value      Bounds
+	Size       Bounds
+	Extensible bool
 	Group      int // >0 identifies an extension addition group
 	groupDepth int // >0 when inside an asn1:"group" pointer; index step of group pointer
 }
@@ -304,6 +402,9 @@ func (b *layoutBuilder[T]) buildFields(t reflect.Type, index []int, group, group
 				Explicit:   params.Explicit,
 				Implicit:   params.Implicit,
 				Optional:   params.Optional,
+				Value:      params.Value,
+				Size:       params.Size,
+				Extensible: params.Extensible,
 				Group:      group,
 				groupDepth: groupDepth,
 			})

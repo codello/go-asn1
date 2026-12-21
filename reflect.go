@@ -248,6 +248,9 @@ func SchemaForType(t reflect.Type) (*Schema, error) {
 //	explicit    use EXPLICIT tagging (requires tag:x)
 //	implicit    use IMPLICIT tagging (requires tag:x)
 //	optional    mark the component as ASN.1 OPTIONAL
+//	value:b     INTEGER value constraint: n or lo..hi (int64, MIN, or MAX)
+//	size:b      SIZE constraint: n or lo..hi (non-negative int, MIN, or MAX)
+//	...         mark the value or size constraint as extensible (requires value:b or size:b)
 //	group       mark a pointer-to-struct field as an extension addition group
 //	inline      flatten a struct field's components into the surrounding SEQUENCE
 //	-           ignore the field
@@ -410,7 +413,26 @@ func reflectComponents(fs []fields.Field[Tag]) []Component {
 		if f.Tag != 0 {
 			c.Taggings = []Tagging{{Tag: f.Tag, Explicit: f.Explicit, unresolved: !f.Explicit && !f.Implicit}}
 		}
+		if !f.Value.IsZero() || !f.Size.IsZero() {
+			c.Constraints = &Constraints{
+				Value:      boundsFromField(f.Value),
+				Size:       boundsFromField(f.Size),
+				Extensible: f.Extensible,
+			}
+		}
 		out[i] = c
+	}
+	return out
+}
+
+// boundsFromField converts parsed struct tag bounds into [Bounds].
+func boundsFromField(b fields.Bounds) Bounds {
+	var out Bounds
+	if b.HasLower {
+		out.Lower = b.Lower
+	}
+	if b.HasUpper {
+		out.Upper = b.Upper
 	}
 	return out
 }
