@@ -6,6 +6,7 @@ package asn1_test
 
 import (
 	"iter"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
@@ -283,6 +284,102 @@ func TestReflectSchema(t *testing.T) {
 				A int `asn1:"bad"`
 			}]()
 		},
+	} {
+		t.Run("Panic/"+name, func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if recover() == nil {
+					t.Error("expected panic")
+				}
+			}()
+			fn()
+		})
+	}
+}
+
+type (
+	shade int
+	usage uint16
+)
+
+const (
+	shadeLight shade = iota
+	shadeDark
+	shadeBlack
+)
+
+const (
+	usageSign usage = 1 << iota
+	usageEncrypt
+	usageAgree usage = 1 << 8
+)
+
+func (s shade) String() string { return [...]string{"light", "dark", "black"}[s] }
+
+func (shade) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin:      asn1.BuiltinEnumerated,
+		Extensible:   true,
+		NamedNumbers: asn1.NamedNumbers(shadeLight, shadeDark, asn1.Extensible{}, shadeBlack),
+	}
+}
+
+func (u usage) String() string {
+	return map[usage]string{usageSign: "sign", usageEncrypt: "encrypt", usageAgree: "agree"}[u]
+}
+
+func (usage) ASN1Schema() *asn1.Schema {
+	return &asn1.Schema{
+		Builtin:      asn1.BuiltinBitString,
+		NamedNumbers: asn1.NamedBits(usageSign, usageEncrypt, usageAgree),
+	}
+}
+
+func TestNamedNumbers(t *testing.T) {
+	t.Parallel()
+	want := []asn1.NamedNumber{{Name: "light"}, {Name: "dark", Value: 1}, {Name: "black", Value: 2, Extension: true}}
+	if got := schemaFor[shade](t).NamedNumbers; !slices.Equal(got, want) {
+		t.Errorf("shade NamedNumbers = %+v, want %+v", got, want)
+	}
+	want = []asn1.NamedNumber{{Value: -1}, {Value: math.MaxInt64}}
+	if got := asn1.NamedNumbers(int8(-1), uint64(math.MaxInt64)); !slices.Equal(got, want) {
+		t.Errorf("NamedNumbers(-1, MaxInt64) = %+v, want %+v", got, want)
+	}
+
+	for name, fn := range map[string]func(){
+		"NotInteger":     func() { asn1.NamedNumbers("a") },
+		"Nil":            func() { asn1.NamedNumbers(nil) },
+		"Uintptr":        func() { asn1.NamedNumbers(uintptr(1)) },
+		"Overflow":       func() { asn1.NamedNumbers(uint64(math.MaxInt64 + 1)) },
+		"SecondMarker":   func() { asn1.NamedNumbers(1, asn1.Extensible{}, 2, asn1.Extensible{}, 3) },
+		"TrailingMarker": func() { asn1.NamedNumbers(1, asn1.Extensible{}) },
+		"OnlyMarker":     func() { asn1.NamedNumbers(asn1.Extensible{}) },
+	} {
+		t.Run("Panic/"+name, func(t *testing.T) {
+			t.Parallel()
+			defer func() {
+				if recover() == nil {
+					t.Error("expected panic")
+				}
+			}()
+			fn()
+		})
+	}
+}
+
+func TestNamedBits(t *testing.T) {
+	t.Parallel()
+	want := []asn1.NamedNumber{{Name: "sign"}, {Name: "encrypt", Value: 1}, {Name: "agree", Value: 8}}
+	if got := schemaFor[usage](t).NamedNumbers; !slices.Equal(got, want) {
+		t.Errorf("usage NamedNumbers = %+v, want %+v", got, want)
+	}
+	if got := asn1.NamedBits(uint64(1) << 63); !slices.Equal(got, []asn1.NamedNumber{{Value: 63}}) {
+		t.Errorf("NamedBits(1 << 63) = %+v, want bit 63", got)
+	}
+
+	for name, fn := range map[string]func(){
+		"NoBit":   func() { asn1.NamedBits(usage(0)) },
+		"TwoBits": func() { asn1.NamedBits(usageSign | usageEncrypt) },
 	} {
 		t.Run("Panic/"+name, func(t *testing.T) {
 			t.Parallel()

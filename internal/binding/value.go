@@ -606,8 +606,9 @@ func (b Binding[C]) writeNativeScalar(v reflect.Value, val Value) error {
 	return b.Set(dv, val)
 }
 
-// defaultGoType returns the Go type used when decoding an ASN.1 built-in type
-// into a nil empty interface.
+// defaultGoType returns the fixed Go type used when decoding an ASN.1 built-in
+// type into a nil empty interface. Each built-in type maps to one Go type
+// independent of the decoded value (for example, INTEGER always maps to int).
 func defaultGoType(b asn1.Builtin) reflect.Type {
 	switch b {
 	case asn1.BuiltinBoolean:

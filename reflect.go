@@ -8,7 +8,9 @@ import (
 	"encoding"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"slices"
 	"sync"
@@ -289,6 +291,89 @@ func ReflectSchema[T any](opts ...TypeOption) *Schema {
 //	}
 func ComponentSchema[T any]() *Schema {
 	return &Schema{ref: schemas.nodeFor(reflect.TypeFor[T]())}
+}
+
+// NamedNumbers returns the named numbers of an INTEGER type, the enumeration
+// items of an ENUMERATED type, or the named bit indices of a BIT STRING type
+// for Go constants, in the order of the arguments. For BIT STRING flag
+// constants (1 << i), use [NamedBits].
+//
+//	// Color ::= ENUMERATED { red(0), green(1), ..., blue(2) }
+//	func (Color) ASN1Schema() *asn1.Schema {
+//		return &asn1.Schema{
+//			Builtin:      asn1.BuiltinEnumerated,
+//			Extensible:   true,
+//			NamedNumbers: asn1.NamedNumbers(Red, Green, asn1.Extensible{}, Blue),
+//		}
+//	}
+//
+// Each argument must be an integer or [Extensible]. As in ASN.1 notation the
+// integers after the Extensible value are the extension additions. Extensible
+// must be followed by at least one integer. If an integer implements
+// [fmt.Stringer], its String method determines the identifier.
+//
+// NamedNumbers panics if an argument has an unsupported type, if an integer
+// does not fit in an int64, if there is more than one Extensible value, or if
+// Extensible is not followed by any integers.
+func NamedNumbers(numbers ...any) []NamedNumber {
+	out := make([]NamedNumber, 0, len(numbers))
+	extension := false
+	for i, n := range numbers {
+		if _, ok := n.(Extensible); ok {
+			if extension {
+				panic("asn1: NamedNumbers with a second extension marker")
+			}
+			if i == len(numbers)-1 {
+				panic("asn1: NamedNumbers with trailing extension marker; set Schema.Extensible instead")
+			}
+			extension = true
+			continue
+		}
+		nn := NamedNumber{Extension: extension}
+		switch v := reflect.ValueOf(n); {
+		case v.CanInt():
+			nn.Value = v.Int()
+		case v.CanUint() && v.Kind() != reflect.Uintptr && v.Uint() <= math.MaxInt64:
+			nn.Value = int64(v.Uint())
+		default:
+			panic(fmt.Sprintf("asn1: NamedNumbers with invalid %T value %v", n, n))
+		}
+		if s, ok := n.(fmt.Stringer); ok {
+			nn.Name = s.String()
+		}
+		out = append(out, nn)
+	}
+	return out
+}
+
+// NamedBits returns the named bits of a BIT STRING type for Go flag constants,
+// in the order of the arguments:
+//
+//	// KeyUsage ::= BIT STRING { digitalSignature(0), nonRepudiation(1) }
+//	func (KeyUsage) ASN1Schema() *asn1.Schema {
+//		return &asn1.Schema{
+//			Builtin:      asn1.BuiltinBitString,
+//			NamedNumbers: asn1.NamedBits(DigitalSignature, NonRepudiation),
+//		}
+//	}
+//
+// The flag 1 << i names bit i. If a flag implements [fmt.Stringer], its String
+// method determines the identifier.
+//
+// NamedBits panics if a flag does not have exactly one bit set.
+func NamedBits[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](flags ...T) []NamedNumber {
+	out := make([]NamedNumber, len(flags))
+	for i, f := range flags {
+		u := uint64(f)
+		if bits.OnesCount64(u) != 1 {
+			panic(fmt.Sprintf("asn1: NamedBits with flag %#x that does not have exactly one bit set", u))
+		}
+		out[i].Value = int64(bits.TrailingZeros64(u))
+		if s, ok := any(f).(fmt.Stringer); ok {
+			out[i].Name = s.String()
+		}
+	}
+	return out
 }
 
 func init() {

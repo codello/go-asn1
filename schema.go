@@ -455,6 +455,9 @@ func (s *Schema) validate(seen map[*Schema]bool) error {
 			return fmt.Errorf("component %s: %w", c.Name, err)
 		}
 	}
+	// Distinct tags are only checked for SET and CHOICE. SEQUENCE OPTIONAL and
+	// extension tags (Rec. ITU-T X.680, sections 25.6.1 and 25.7) cannot be
+	// checked in full because untagged open types accept all tags.
 	if s.Builtin == BuiltinSet || s.Builtin == BuiltinChoice {
 		if err := s.validateDistinctTags(); err != nil {
 			return err
