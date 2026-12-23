@@ -32,11 +32,13 @@ type Options struct {
 }
 
 // New returns the set that opts give. If options conflict, later options
-// override earlier ones.
+// override earlier ones. Nil options are ignored.
 func New[O Option](opts ...O) Options {
 	var o Options
 	for _, opt := range opts {
-		o = opt.apply(o)
+		if any(opt) != nil {
+			o = opt.apply(o)
+		}
 	}
 	return o
 }

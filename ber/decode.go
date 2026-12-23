@@ -264,9 +264,7 @@ func decodeConcrete(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Valu
 		case b.Codec != nil && b.Codec.unmarshal != nil:
 			err = b.Codec.unmarshal(d, dv)
 		case b.ValueSetter != nil:
-			err = b.InvokeValueSetter(dv, func(inner binding.Binding[*berCodec], tdv reflect.Value) error {
-				return decodeValue(d, inner, tdv)
-			})
+			err = decodeValueSetter(d, b, dv)
 		case b.Schema.Builtin == asn1.BuiltinSequence:
 			err = decodeSequence(d, b, dv)
 		case b.Schema.Builtin == asn1.BuiltinSet:
@@ -289,6 +287,29 @@ func decodeConcrete(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Valu
 		return &StructuralError{Type: b.Type, Err: err}
 	}
 	return nil
+}
+
+// decodeValueSetter invokes b.ValueSetter on dv and wraps value-level errors
+// returned by SetASN1Value in [*StructuralError].
+func decodeValueSetter(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) error {
+	var decodeErr error
+	err := b.InvokeValueSetter(dv, func(inner binding.Binding[*berCodec], tdv reflect.Value) error {
+		decodeErr = decodeValue(d, inner, tdv)
+		return decodeErr
+	})
+	if err == nil || (decodeErr != nil && errors.Is(err, decodeErr)) {
+		return err
+	}
+	if _, ok := errors.AsType[*asn1.InvalidDecodeError](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[*SyntaxError](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[*StructuralError](err); ok {
+		return err
+	}
+	return &StructuralError{Type: b.Type, Err: err}
 }
 
 // universalType maps a UNIVERSAL tag to the default Go type and schema used

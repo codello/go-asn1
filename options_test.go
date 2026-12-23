@@ -55,6 +55,31 @@ func TestGetOption(t *testing.T) {
 	}
 }
 
+func TestJoinOptions(t *testing.T) {
+	t.Parallel()
+
+	base := asn1.JoinOptions(
+		tlv.RequireDefiniteLength(true),
+		tlv.RequireMinimalLength(true),
+	)
+	got := asn1.JoinOptions(
+		nil,
+		base,
+		asn1.Implicit(asn1.ClassContextSpecific|0),
+		tlv.RequireMinimalLength(false),
+	)
+
+	if v, ok := asn1.GetOption(got, tlv.RequireDefiniteLength); !ok || !v {
+		t.Errorf("GetOption(RequireDefiniteLength) = %t, %t, want true, true", v, ok)
+	}
+	if v, ok := asn1.GetOption(got, tlv.RequireMinimalLength); !ok || v {
+		t.Errorf("GetOption(RequireMinimalLength) = %t, %t, want false, true", v, ok)
+	}
+	if empty := asn1.JoinOptions(nil, asn1.Implicit(asn1.ClassContextSpecific|1)); empty != (asn1.Options{}) {
+		t.Errorf("JoinOptions(nil, TypeOption) = %+v, want zero Options", empty)
+	}
+}
+
 func TestOptions_Panic(t *testing.T) {
 	t.Parallel()
 	var zeroOpts asn1.Options

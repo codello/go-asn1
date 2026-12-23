@@ -360,6 +360,17 @@ type noCallSetter struct{}
 func (*noCallSetter) ASN1Schema() *asn1.Schema           { return &asn1.Schema{Builtin: asn1.BuiltinInteger} }
 func (*noCallSetter) SetASN1Value(func(any) error) error { return nil }
 
+type errValueSetter struct{ err error }
+
+func (*errValueSetter) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinInteger} }
+func (s *errValueSetter) SetASN1Value(decode func(any) error) error {
+	var raw int
+	if err := decode(&raw); err != nil {
+		return err
+	}
+	return s.err
+}
+
 func TestValuerAndValueSetter(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
@@ -388,6 +399,12 @@ func TestValuerAndValueSetter(t *testing.T) {
 	}
 	if err := ber.Unmarshal([]byte{0x02, 0x01, 0x01}, new(noCallSetter)); err == nil {
 		t.Error("Unmarshal(noCallSetter) = nil, want error")
+	}
+
+	sentinel := errors.New("rejected value")
+	err := ber.Unmarshal([]byte{0x02, 0x01, 0x01}, &errValueSetter{err: sentinel})
+	if ste, ok := errors.AsType[*ber.StructuralError](err); !ok || !errors.Is(err, sentinel) || ste.Tag != asn1.TagInteger {
+		t.Errorf("Unmarshal(errValueSetter) = %T (%v), want *ber.StructuralError wrapping sentinel with tag INTEGER", err, err)
 	}
 }
 

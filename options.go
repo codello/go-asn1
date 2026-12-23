@@ -23,6 +23,13 @@ type TypeOption = options.TypeOption
 // considers the options that are relevant to its encoding rules.
 type Options = options.Options
 
+// JoinOptions combines opts into a single [Options] value. If options conflict,
+// a later option overrides an earlier one. JoinOptions ignores nil options and
+// [TypeOption] values.
+func JoinOptions(opts ...Option) Options {
+	return options.New(opts...)
+}
+
 // Implicit returns a TypeOption that uses IMPLICIT tagging with tag. The tag
 // replaces the outermost tag of the type. If tag is [TagReserved], Implicit
 // panics.
