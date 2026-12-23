@@ -1029,3 +1029,55 @@ func TestDecoder_NoReadAhead(t *testing.T) {
 		t.Errorf("read %d bytes, want %d", read, len(value))
 	}
 }
+
+// countReadsReader counts Read calls on r without implementing io.ByteReader.
+type countReadsReader struct {
+	r     io.Reader
+	reads int
+}
+
+func (r *countReadsReader) Read(p []byte) (int, error) {
+	r.reads++
+	return r.r.Read(p)
+}
+
+func TestDecoder_TopLevelHeaderReads(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		value     []byte
+		wantReads int
+	}{
+		"ShortHeader":      {[]byte{0x30, 0x03, 0x02, 0x01, 0x05}, 2},
+		"LongFormLength":   {[]byte{0x04, 0x82, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04}, 3},
+		"EmptyShortHeader": {[]byte{0x05, 0x00}, 1},
+	}
+	trailing := []byte{0x0A, 0x0B, 0x0C, 0x0D}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			br := bytes.NewReader(slices.Concat(tt.value, trailing))
+			cr := &countReadsReader{r: br}
+			d := tlv.NewDecoder(cr)
+			for {
+				_, val, err := d.ReadHeader()
+				if err != nil {
+					t.Fatalf("ReadHeader() error = %v", err)
+				}
+				if val != nil {
+					if _, err := val.Discard(val.Len()); err != nil {
+						t.Fatalf("Discard() error = %v", err)
+					}
+				}
+				if d.StackDepth() == 0 || (val != nil && d.StackDepth() == 1) {
+					break
+				}
+			}
+			if cr.reads != tt.wantReads {
+				t.Errorf("Read calls = %d, want %d", cr.reads, tt.wantReads)
+			}
+			if read := int(br.Size()) - br.Len(); read != len(tt.value) {
+				t.Errorf("read %d bytes, want %d", read, len(tt.value))
+			}
+		})
+	}
+}

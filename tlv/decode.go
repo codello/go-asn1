@@ -518,7 +518,9 @@ func (d *Decoder) readHeader() (Header, error) {
 
 	h, err := d.decodeHeader()
 	if err != nil {
-		if !d.root() {
+		if d.root() {
+			d.buf.SetLimit(0)
+		} else {
 			err = noEOF(err)
 		}
 		return h, err
@@ -553,6 +555,10 @@ func (d *Decoder) readHeader() (Header, error) {
 // returned if the header is syntactically valid but cannot be represented by
 // the [Header] type.
 func (d *Decoder) decodeHeader() (h Header, err error) {
+	if d.root() && d.buf.Buffered() == 0 {
+		// Every TLV header has at least 2 bytes (identifier and length).
+		d.buf.SetLimit(max(2-d.peekLen, 0))
+	}
 	b, err := d.readByte()
 	if err != nil {
 		return Header{}, err
@@ -592,7 +598,11 @@ func (d *Decoder) decodeHeader() (h Header, err error) {
 		return h, errors.New("invalid length")
 	default:
 		// Bottom 7 bits give the number of length bytes to follow.
-		for numBytes := int(b & 0x7f); numBytes > 0; numBytes-- {
+		numBytes := int(b & 0x7f)
+		if d.root() && d.buf.Buffered() == 0 {
+			d.buf.SetLimit(max(numBytes-(d.peekLen-d.peekAt), 0))
+		}
+		for ; numBytes > 0; numBytes-- {
 			if b, err = d.readByte(); err != nil {
 				return h, noEOF(err)
 			}
