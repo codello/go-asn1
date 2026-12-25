@@ -97,8 +97,11 @@ type Choice struct{}
 //     or pointer receiver).
 //
 // The receiver of the marker method determines the concrete Go type produced
-// during decoding. If T implements [SchemaDefiner], it must return a
-// [BuiltinChoice] schema that matches the fields of T.
+// during decoding. In most cases pointer receivers are recommended for all
+// alternatives, including slice and primitive types. With a value receiver, a
+// type switch case for *Alt compiles, but never matches the decoded value of
+// type Alt. If T implements [SchemaDefiner], it must return a [BuiltinChoice]
+// schema that matches the fields of T.
 //
 // When passing a choice interface value to a function that accepts any (such as
 // an encoding function or [Valuer.ASN1Value]), pass a pointer to the interface
