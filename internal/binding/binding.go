@@ -389,12 +389,18 @@ type cacheKey struct {
 // [codello.dev/asn1/ber.Marshaler].
 //
 // The zero Cache is ready to use with no custom codecs. A Cache must not be
-// copied after first use, and Codec must not be modified after first use.
+// copied after first use, and its exported fields must not be modified after
+// first use.
 type Cache[C any] struct {
 	// Codec returns encoding-rule-specific codec data for the dereferenced Go
 	// type t and indicates whether it handles encoding, decoding or both. The
 	// returned codec value is stored on [Binding.Codec].
 	Codec func(t reflect.Type) (codec C, encode, decode bool)
+
+	// IgnoreName allows bare built-in schemas that differ only in
+	// [asn1.Schema.Name] to share a cached [Binding]. When true,
+	// Binding.Schema.Name can be empty for bare built-in schemas.
+	IgnoreName bool
 
 	m sync.Map // cacheKey -> *bindingNode[C]
 
@@ -641,7 +647,7 @@ func (c *Cache[C]) bindTypeSlow(t reflect.Type, s *asn1.Schema) (*typeBinding[C]
 		}
 		derived = true
 	}
-	s = canonicalSchema(s)
+	s = c.canonicalSchema(s)
 	n := c.nodeFor(t, s)
 	if n.resolved.Load() {
 		if derived {
@@ -702,8 +708,8 @@ var builtinSchemas = [...]asn1.Schema{
 
 // canonicalSchema returns a stable shared schema pointer if s is a bare
 // built-in schema with no other fields set. Otherwise it returns s unchanged.
-func canonicalSchema(s *asn1.Schema) *asn1.Schema {
-	if s.Name == "" && len(s.Taggings) == 0 && s.Constraints == nil && s.Elem == nil &&
+func (c *Cache[C]) canonicalSchema(s *asn1.Schema) *asn1.Schema {
+	if (c.IgnoreName || s.Name == "") && len(s.Taggings) == 0 && s.Constraints == nil && s.Elem == nil &&
 		len(s.Components) == 0 && len(s.Extensions) == 0 && len(s.Components2) == 0 &&
 		!s.Extensible && len(s.NamedNumbers) == 0 && int(s.Builtin) < len(builtinSchemas) &&
 		builtinSchemas[s.Builtin].Builtin != 0 {
@@ -727,7 +733,7 @@ type bindingNode[C any] struct {
 // nodeFor returns the cached [bindingNode] for (derefType(t), s), creating it
 // if needed.
 func (c *Cache[C]) nodeFor(t reflect.Type, s *asn1.Schema) *bindingNode[C] {
-	k := cacheKey{typ: derefType(t), schema: canonicalSchema(s)}
+	k := cacheKey{typ: derefType(t), schema: c.canonicalSchema(s)}
 	if n, ok := c.m.Load(k); ok {
 		return n.(*bindingNode[C])
 	}

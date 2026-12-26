@@ -1101,6 +1101,33 @@ func TestRecursiveAndConcurrent(t *testing.T) {
 		mustBind[string](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinIA5String}); a.Schema != b.Schema {
 		t.Error("distinct bare built-in schemas did not share canonical cache entry")
 	}
+	namedA := &asn1.Schema{Name: "A", Builtin: asn1.BuiltinOctetString}
+	namedB := &asn1.Schema{Name: "B", Builtin: asn1.BuiltinOctetString}
+	if a, b := mustBind[string](t, &cache, namedA), mustBind[string](t, &cache, namedB); a.Schema != namedA || b.Schema != namedB {
+		t.Error("default cache did not preserve named bare built-in schemas")
+	}
+	ignoreNames := binding.Cache[struct{}]{IgnoreName: true}
+	bare := mustBind[string](t, &ignoreNames, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
+	if a, b := mustBind[string](t, &ignoreNames, namedA), mustBind[string](t, &ignoreNames, namedB); a.Schema != bare.Schema || b.Schema != bare.Schema {
+		t.Error("IgnoreSchemaName cache did not share canonical entry for named bare built-in schemas")
+	}
+	taggedNamed := &asn1.Schema{
+		Name:     "Tagged",
+		Builtin:  asn1.BuiltinOctetString,
+		Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 0}},
+	}
+	if got := mustBind[string](t, &ignoreNames, taggedNamed); got.Schema != taggedNamed {
+		t.Error("IgnoreSchemaName cache canonicalized tagged schema")
+	}
+	if bs := mustBind[struct{ A, B string }](t, &ignoreNames, &asn1.Schema{
+		Builtin: asn1.BuiltinSequence,
+		Components: []asn1.Component{
+			{Name: "a", Schema: namedA},
+			{Name: "b", Schema: namedB},
+		},
+	}); bs.Components[0].Binding.Schema != bare.Schema || bs.Components[1].Binding.Schema != bare.Schema {
+		t.Error("IgnoreSchemaName cache did not canonicalize component schemas")
+	}
 	if bt := mustBind[treeNode](t, &cache, nil); &bt.Components[1].Elem.Components[0] != &bt.Components[0] {
 		t.Error("treeNode slice recursion cycle not closed")
 	}

@@ -24,7 +24,10 @@ type berCodec struct {
 }
 
 // bindings caches [binding.Binding] graphs for BER encoding and decoding.
-var bindings = binding.Cache[*berCodec]{Codec: makeCustomCodec}
+var bindings = binding.Cache[*berCodec]{
+	Codec:      makeCustomCodec,
+	IgnoreName: true,
+}
 
 var (
 	// flagCodec is the [berCodec] for [Flag].
