@@ -590,16 +590,21 @@ func TestDeferred(t *testing.T) {
 			t.Errorf("AllocDeferred(nil any, INTEGER) = (%#v, %v), want int(42)", vNil, err)
 		}
 
-		// Open schema returns zero inner binding and the dereferenced any target.
+		// Open schema has no default Go type and must use AllocOpen.
 		var vOpen any
-		inner, target, err := bOpen.AllocDeferred(reflect.ValueOf(&vOpen).Elem())
-		if err != nil || !inner.IsZero() {
-			t.Fatalf("AllocDeferred(any, open) = (%+v, %+v, %v)", inner, target, err)
+		if _, _, err := bOpen.AllocDeferred(reflect.ValueOf(&vOpen).Elem()); err == nil {
+			t.Error("AllocDeferred(any, open) = nil, want error")
 		}
-		target.Value.Set(reflect.ValueOf("chosen"))
+		inner, target, err := bOpen.AllocOpen(reflect.ValueOf(&vOpen).Elem(), reflect.TypeFor[string](), nil)
+		if err != nil {
+			t.Fatalf("AllocOpen(any, string) = (%+v, %+v, %v)", inner, target, err)
+		}
+		if err := inner.Set(target.Value, binding.StringValue("chosen")); err != nil {
+			t.Fatalf("Set(chosen) = %v", err)
+		}
 		target.Commit()
 		if vOpen != "chosen" {
-			t.Errorf("AllocDeferred(open) = %#v, want \"chosen\"", vOpen)
+			t.Errorf("AllocOpen(any, string) = %#v, want \"chosen\"", vOpen)
 		}
 
 		// Non-empty non-CHOICE interface is not decodable (even when populated).
@@ -607,6 +612,9 @@ func TestDeferred(t *testing.T) {
 		var r io.Reader
 		if _, _, err := bReader.AllocDeferred(reflect.ValueOf(&r).Elem()); err == nil {
 			t.Error("AllocDeferred(io.Reader) = nil, want error")
+		}
+		if _, _, err := bReader.AllocOpen(reflect.ValueOf(&r).Elem(), reflect.TypeFor[string](), nil); err == nil {
+			t.Error("AllocOpen(io.Reader) = nil, want error")
 		}
 	})
 }

@@ -34,10 +34,10 @@
 // To decode into a pointer, obtain the top-level [Binding] and target from
 // [Cache.BindDecode] (or [Cache.BindDecodeAll] for a stream of elements). For
 // each [Binding], if [Binding.IsDeferred] is true, resolve the target with
-// [Binding.AllocDeferred], decode into target.Value (using an
-// encoding-rule-chosen Go type for [asn1.BuiltinOpen] or the returned inner
-// [Binding] otherwise), and call [Target.Commit]. Otherwise, decode the value
-// by checking, in order:
+// [Binding.AllocOpen] (for [asn1.BuiltinOpen], supplying an
+// encoding-rule-chosen Go type and schema) or [Binding.AllocDeferred], decode
+// into target.Value, and call [Target.Commit]. Otherwise, decode the value by
+// checking, in order:
 //
 //   - Custom [Binding.Codec], if it handles decoding.
 //   - [Binding.ValueSetter], via [Binding.InvokeValueSetter].
@@ -57,6 +57,7 @@
 package binding
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"iter"
@@ -71,8 +72,8 @@ import (
 )
 
 // Target holds an addressable decoding target prepared by
-// [typeBinding.AllocChoice] or [Binding.AllocDeferred]. Callers decode into
-// Value and call [Target.Commit] on success.
+// [typeBinding.AllocChoice], [Binding.AllocDeferred], or [Binding.AllocOpen].
+// Callers decode into Value and call [Target.Commit] on success.
 type Target struct {
 	Value reflect.Value
 	dst   reflect.Value
@@ -159,11 +160,6 @@ type Binding[C any] struct {
 	ExplicitTags []asn1.Tag // effective outer EXPLICIT tags, outermost first
 	ValueTag     asn1.Tag   // innermost value tag, or 0 for CHOICE and open types
 	constraints  *compiledConstraints
-}
-
-// IsZero reports whether b is the zero [Binding].
-func (b Binding[C]) IsZero() bool {
-	return b.typeBinding == nil
 }
 
 // IsDeferred reports whether b is a deferred binding (an interface type other
@@ -516,36 +512,38 @@ func (b Binding[C]) BindDeferred(t reflect.Type) (Binding[C], error) {
 	return Binding[C]{typeBinding: tb, ValueTag: b.ValueTag, constraints: b.constraints}, nil
 }
 
-// AllocDeferred prepares a deferred empty-interface target v for decoding.
-// Non-empty interfaces (interfaces other than any) return an error.
-//
-// When b.Schema.Builtin is [asn1.BuiltinOpen], AllocDeferred returns a zero
-// inner [Binding] and a [Target] whose Value is the dereferenced any interface
-// for the encoding rule to assign directly. Otherwise, it selects the default
-// Go type for b.Schema.Builtin, preserves b's constraints on the returned inner
-// [Binding], and returns a [Target] whose [Target.Commit] assigns the decoded
-// value back into v.
+// AllocDeferred prepares a deferred empty-interface target v for decoding
+// using the default Go type for b.Schema.Builtin. It preserves b's constraints
+// on the returned inner [Binding] and returns a [Target] whose [Target.Commit]
+// assigns the decoded value back into v. Non-empty interfaces and schemas
+// without a default Go type (including [asn1.BuiltinOpen]) return an error.
 func (b Binding[C]) AllocDeferred(v reflect.Value) (Binding[C], Target, error) {
+	return b.allocDeferred(v, defaultGoType(b.Schema.Builtin), b.Schema)
+}
+
+// AllocOpen prepares a deferred empty-interface target v for decoding an open
+// type as Go type t under schema s. It returns a [Target] whose [Target.Commit]
+// assigns the decoded value back into v. Non-empty interfaces return an error.
+func (b Binding[C]) AllocOpen(v reflect.Value, t reflect.Type, s *asn1.Schema) (Binding[C], Target, error) {
+	return b.allocDeferred(v, t, s)
+}
+
+// allocDeferred allocates a value of goType bound to s and returns a [Target]
+// whose [Target.Commit] assigns the value to the dereferenced empty interface v.
+func (b Binding[C]) allocDeferred(v reflect.Value, goType reflect.Type, s *asn1.Schema) (Binding[C], Target, error) {
 	dv, err := Alloc(v)
 	if err != nil {
 		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: v, Err: err}
 	}
-	if dv.Type().NumMethod() > 0 {
+	if dv.Type().NumMethod() > 0 || goType == nil {
 		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv}
 	}
-	if b.Schema.Builtin == asn1.BuiltinOpen {
-		return Binding[C]{}, Target{Value: dv}, nil
-	}
-	goType := defaultGoType(b.Schema.Builtin)
-	if goType == nil {
-		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv}
-	}
-	tb, err := b.cache.bindType(goType, b.Schema)
+	tb, err := b.cache.bindType(goType, s)
 	if err != nil {
 		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv, Err: err}
 	}
 	x := reflect.New(goType).Elem()
-	return Binding[C]{typeBinding: tb, constraints: b.constraints}, Target{Value: x, dst: dv, val: x}, nil
+	return Binding[C]{typeBinding: tb, constraints: cmp.Or(b.constraints, tb.defaultConstraints)}, Target{Value: x, dst: dv, val: x}, nil
 }
 
 // InvokeValuer invokes b.Valuer on dv, dereferences the returned value, and

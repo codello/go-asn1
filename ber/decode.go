@@ -244,14 +244,22 @@ func decodeUnwrapped(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Val
 // decodeDeferred resolves a deferred interface target v and decodes the next
 // data value of d (whose already-peeked header is h) into it.
 func decodeDeferred(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
-	inner, target, err := b.AllocDeferred(v)
+	var inner binding.Binding[*berCodec]
+	var target binding.Target
+	var err error
+	if b.Schema.Builtin == asn1.BuiltinOpen {
+		ut, ok := universalTypes[h.Tag]
+		if !ok {
+			ut = universalType{reflect.TypeFor[RawValue](), &asn1.Schema{Builtin: asn1.BuiltinOpen}}
+		}
+		inner, target, err = b.AllocOpen(v, ut.typ, ut.schema)
+	} else {
+		inner, target, err = b.AllocDeferred(v)
+	}
 	if err != nil {
 		return err
 	}
-	if inner.IsZero() {
-		return decodeOpenAny(d, target.Value, h)
-	}
-	if err := decodeValueWithHeader(d, inner, target.Value, h); err != nil {
+	if err := decodeConcrete(d, inner, target.Value, h); err != nil {
 		return err
 	}
 	target.Commit()
@@ -358,25 +366,6 @@ var universalTypes = map[asn1.Tag]universalType{
 	asn1.TagTimeOfDay:       {reflect.TypeFor[time.Time](), &asn1.Schema{Builtin: asn1.BuiltinTimeOfDay}},
 	asn1.TagDateTime:        {reflect.TypeFor[time.Time](), &asn1.Schema{Builtin: asn1.BuiltinDateTime}},
 	asn1.TagDuration:        {reflect.TypeFor[time.Duration](), &asn1.Schema{Builtin: asn1.BuiltinDuration}},
-}
-
-// decodeOpenAny decodes the next data value of d into the any value v,
-// choosing the Go type from the wire tag h.Tag.
-func decodeOpenAny(d *tlv.Decoder, v reflect.Value, h tlv.Header) error {
-	ut, ok := universalTypes[h.Tag]
-	if !ok {
-		ut = universalType{reflect.TypeFor[RawValue](), &asn1.Schema{Builtin: asn1.BuiltinOpen}}
-	}
-	cb, err := bindings.BindType(ut.typ, ut.schema)
-	if err != nil {
-		return &asn1.InvalidDecodeError{Value: v, Err: err}
-	}
-	x := reflect.New(ut.typ).Elem()
-	if err = decodeConcrete(d, cb, x, h); err != nil {
-		return err
-	}
-	v.Set(x)
-	return nil
 }
 
 // decodeSequence decodes a BER SEQUENCE into the struct value dv.

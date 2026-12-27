@@ -582,9 +582,6 @@ func (b Binding[C]) writeScalar(v reflect.Value, val Value) error {
 		if err != nil {
 			return err
 		}
-		if inner.IsZero() {
-			return &asn1.InvalidDecodeError{Value: target.Value}
-		}
 		if err := inner.writeScalar(target.Value, val); err != nil {
 			return err
 		}
