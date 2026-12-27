@@ -578,9 +578,18 @@ func (b Binding[C]) readNativeScalar(v reflect.Value) (Value, error) {
 // most once.
 func (b Binding[C]) writeScalar(v reflect.Value, val Value) error {
 	if b.IsDeferred() {
-		return b.DecodeDeferred(v, func(inner Binding[C], target reflect.Value) error {
-			return inner.writeScalar(target, val)
-		}, nil)
+		inner, target, err := b.AllocDeferred(v)
+		if err != nil {
+			return err
+		}
+		if inner.IsZero() {
+			return &asn1.InvalidDecodeError{Value: target.Value}
+		}
+		if err := inner.writeScalar(target.Value, val); err != nil {
+			return err
+		}
+		target.Commit()
+		return nil
 	}
 	dv, err := Alloc(v)
 	if err != nil {

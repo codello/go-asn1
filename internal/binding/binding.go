@@ -34,23 +34,24 @@
 // To decode into a pointer, obtain the top-level [Binding] and target from
 // [Cache.BindDecode] (or [Cache.BindDecodeAll] for a stream of elements). For
 // each [Binding], if [Binding.IsDeferred] is true, resolve the target with
-// [Binding.DecodeDeferred] (providing an openAny fallback if the encoding rule
-// can choose a Go type for an any target with [asn1.BuiltinOpen]) and recurse.
-// Otherwise, decode the value by checking, in order:
+// [Binding.AllocDeferred], decode into target.Value (using an
+// encoding-rule-chosen Go type for [asn1.BuiltinOpen] or the returned inner
+// [Binding] otherwise), and call [Target.Commit]. Otherwise, decode the value
+// by checking, in order:
 //
 //   - Custom [Binding.Codec], if it handles decoding.
 //   - [Binding.ValueSetter], via [Binding.InvokeValueSetter].
 //   - Standard hooks for Binding.Schema.Builtin.
 //
 // Allocate nil pointers with [Alloc] before calling Codec, ValueSetter, or any
-// standard hook other than SetChoice (which allocates its own target).
+// standard hook other than AllocChoice (which allocates its own target).
 //
 // The standard decoding hooks are:
 //
 //   - SEQUENCE and SET: Components, Extensions, and Components2 via
 //     Component.Schema, [Component.AllocField], and Component.SetDefault.
-//   - CHOICE: match an alternative in Components or Extensions and call
-//     SetChoice.
+//   - CHOICE: match an alternative in Components or Extensions, call
+//     AllocChoice, decode into target.Value, and call [Target.Commit].
 //   - SEQUENCE OF and SET OF: Elem via Reset, Append, and Finalize.
 //   - Scalars: decode to Binding.Kind and assign via Set.
 package binding
@@ -68,6 +69,22 @@ import (
 	"codello.dev/asn1/internal/fields"
 	"codello.dev/asn1/internal/options"
 )
+
+// Target holds an addressable decoding target prepared by
+// [typeBinding.AllocChoice] or [Binding.AllocDeferred]. Callers decode into
+// Value and call [Target.Commit] on success.
+type Target struct {
+	Value reflect.Value
+	dst   reflect.Value
+	val   reflect.Value
+}
+
+// Commit stores the decoded value into its destination interface, if any.
+func (t Target) Commit() {
+	if t.dst.IsValid() {
+		t.dst.Set(t.val)
+	}
+}
 
 // typeBinding holds the cached mapping between a dereferenced Go type and an
 // [*asn1.Schema].
@@ -109,8 +126,8 @@ type typeBinding[C any] struct {
 	Components2 []Component[C]
 
 	// CHOICE hooks for BuiltinChoice bindings
-	GetChoice func(v reflect.Value) (*Component[C], reflect.Value, error)
-	SetChoice func(v reflect.Value, comp *Component[C], set func(target reflect.Value) error) error
+	GetChoice   func(v reflect.Value) (*Component[C], reflect.Value, error)
+	AllocChoice func(v reflect.Value, comp *Component[C]) (Target, error)
 
 	// SEQUENCE OF, SET OF.
 	Elem     Binding[C]
@@ -119,7 +136,7 @@ type typeBinding[C any] struct {
 	Elems    func(v reflect.Value) iter.Seq[reflect.Value]           // encoding lists of unknown length (nil for slices and arrays)
 	Reset    func(v reflect.Value)                                   // decoding: prepare slice before appending (nil for arrays and iter.Seq)
 	Append   func(v reflect.Value, index int) (reflect.Value, error) // decoding: return addressable element slot (nil if not decodable)
-	Finalize func(v reflect.Value, count int) error                  // decoding: verify final count (nil for slices)
+	Finalize func(v reflect.Value, count int) error                  // decoding: finalize decoded list and verify final count
 }
 
 // Binding describes the mapping between a Go type and an [*asn1.Schema]. C is
@@ -132,7 +149,7 @@ type typeBinding[C any] struct {
 //   - A deferred binding maps an interface Go type (other than a CHOICE) whose
 //     concrete value is only known at runtime. Encoding rules resolve it at
 //     runtime from the dynamic value using [Binding.BindDeferred] (when
-//     encoding) or [Binding.DecodeDeferred] (when decoding), with optional
+//     encoding) or [Binding.AllocDeferred] (when decoding), with optional
 //     encoding-specific fallbacks. When Schema.Builtin is [asn1.BuiltinOpen],
 //     the concrete type supplies its own schema and tags, otherwise it is bound
 //     against Schema.
@@ -142,6 +159,11 @@ type Binding[C any] struct {
 	ExplicitTags []asn1.Tag // effective outer EXPLICIT tags, outermost first
 	ValueTag     asn1.Tag   // innermost value tag, or 0 for CHOICE and open types
 	constraints  *compiledConstraints
+}
+
+// IsZero reports whether b is the zero [Binding].
+func (b Binding[C]) IsZero() bool {
+	return b.typeBinding == nil
 }
 
 // IsDeferred reports whether b is a deferred binding (an interface type other
@@ -472,6 +494,7 @@ func (c *Cache[C]) BindDecodeAll(v reflect.Value, opts options.TypeOptions) (Bin
 	if k == reflect.Slice {
 		tb.Reset = sliceReset
 		tb.Append = sliceAppend
+		tb.Finalize = sliceFinalize
 	} else {
 		tb.Append = arrayAppend
 		tb.Finalize = arrayFinalize
@@ -493,46 +516,36 @@ func (b Binding[C]) BindDeferred(t reflect.Type) (Binding[C], error) {
 	return Binding[C]{typeBinding: tb, ValueTag: b.ValueTag, constraints: b.constraints}, nil
 }
 
-// DecodeDeferred resolves a deferred empty-interface target v by choosing a
-// default Go type for b.Schema. The value is decoded by invoking
-// decode(inner, target) on a new value of that type and assigning it to v on
-// success, preserving b's constraints. Non-empty interfaces (interfaces other
-// than any) return an error.
+// AllocDeferred prepares a deferred empty-interface target v for decoding.
+// Non-empty interfaces (interfaces other than any) return an error.
 //
-// When b.Schema is [asn1.BuiltinOpen], DecodeDeferred calls openAny(dv)
-// instead. openAny is responsible for setting dv to an appropriate value.
-func (b Binding[C]) DecodeDeferred(
-	v reflect.Value,
-	decode func(b Binding[C], target reflect.Value) error,
-	openAny func(dv reflect.Value) error,
-) error {
+// When b.Schema.Builtin is [asn1.BuiltinOpen], AllocDeferred returns a zero
+// inner [Binding] and a [Target] whose Value is the dereferenced any interface
+// for the encoding rule to assign directly. Otherwise, it selects the default
+// Go type for b.Schema.Builtin, preserves b's constraints on the returned inner
+// [Binding], and returns a [Target] whose [Target.Commit] assigns the decoded
+// value back into v.
+func (b Binding[C]) AllocDeferred(v reflect.Value) (Binding[C], Target, error) {
 	dv, err := Alloc(v)
 	if err != nil {
-		return &asn1.InvalidDecodeError{Value: v, Err: err}
+		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: v, Err: err}
 	}
 	if dv.Type().NumMethod() > 0 {
-		return &asn1.InvalidDecodeError{Value: dv}
+		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv}
 	}
 	if b.Schema.Builtin == asn1.BuiltinOpen {
-		if openAny == nil {
-			return &asn1.InvalidDecodeError{Value: dv}
-		}
-		return openAny(dv)
+		return Binding[C]{}, Target{Value: dv}, nil
 	}
 	goType := defaultGoType(b.Schema.Builtin)
 	if goType == nil {
-		return &asn1.InvalidDecodeError{Value: dv}
+		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv}
 	}
 	tb, err := b.cache.bindType(goType, b.Schema)
 	if err != nil {
-		return &asn1.InvalidDecodeError{Value: dv, Err: err}
+		return Binding[C]{}, Target{}, &asn1.InvalidDecodeError{Value: dv, Err: err}
 	}
 	x := reflect.New(goType).Elem()
-	if err := decode(Binding[C]{typeBinding: tb, constraints: b.constraints}, x); err != nil {
-		return err
-	}
-	dv.Set(x)
-	return nil
+	return Binding[C]{typeBinding: tb, constraints: b.constraints}, Target{Value: x, dst: dv, val: x}, nil
 }
 
 // InvokeValuer invokes b.Valuer on dv, dereferences the returned value, and
@@ -1099,10 +1112,10 @@ func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (typeB
 			}
 			return selected, selectedVal, nil
 		},
-		SetChoice: func(v reflect.Value, comp *Component[C], set func(target reflect.Value) error) error {
+		AllocChoice: func(v reflect.Value, comp *Component[C]) (Target, error) {
 			dv, err := Alloc(v)
 			if err != nil {
-				return &asn1.InvalidDecodeError{Value: v, Err: err}
+				return Target{}, &asn1.InvalidDecodeError{Value: v, Err: err}
 			}
 			for idx := range components {
 				if &components[idx] == comp {
@@ -1114,9 +1127,9 @@ func (c *Cache[C]) newChoiceStructBinding(s *asn1.Schema, t reflect.Type) (typeB
 			}
 			fv, err := comp.AllocField(dv)
 			if err != nil {
-				return &asn1.InvalidDecodeError{Value: dv, Err: err}
+				return Target{}, &asn1.InvalidDecodeError{Value: dv, Err: err}
 			}
-			return set(fv)
+			return Target{Value: fv}, nil
 		},
 	}, deps, nil
 }
@@ -1201,21 +1214,17 @@ func (c *Cache[C]) newChoiceInterfaceBinding(s *asn1.Schema, t reflect.Type) (ty
 			}
 			return nil, reflect.Value{}, fmt.Errorf("type %s is not an alternative of CHOICE %s", dv.Type(), t)
 		},
-		SetChoice: func(v reflect.Value, comp *Component[C], set func(target reflect.Value) error) error {
+		AllocChoice: func(v reflect.Value, comp *Component[C]) (Target, error) {
 			dv, err := Alloc(v)
 			if err != nil {
-				return &asn1.InvalidDecodeError{Value: v, Err: err}
+				return Target{}, &asn1.InvalidDecodeError{Value: v, Err: err}
 			}
 			ptr := reflect.New(comp.Type)
-			if err := set(ptr.Elem()); err != nil {
-				return err
-			}
+			val := ptr.Elem()
 			if ptrAlts[comp] {
-				dv.Set(ptr)
-			} else {
-				dv.Set(ptr.Elem())
+				val = ptr
 			}
-			return nil
+			return Target{Value: ptr.Elem(), dst: dv, val: val}, nil
 		},
 	}, deps, nil
 }
@@ -1227,11 +1236,12 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C
 	case reflect.Slice:
 		elemNode := c.nodeFor(t.Elem(), s.Elem.Schema)
 		b := typeBinding[C]{
-			Elem:   elemNode.bindingFor(s.Elem),
-			Len:    reflect.Value.Len,
-			Index:  reflect.Value.Index,
-			Reset:  sliceReset,
-			Append: sliceAppend,
+			Elem:     elemNode.bindingFor(s.Elem),
+			Len:      reflect.Value.Len,
+			Index:    reflect.Value.Index,
+			Reset:    sliceReset,
+			Append:   sliceAppend,
+			Finalize: sliceFinalize,
 		}
 		return b, []*bindingNode[C]{elemNode}, nil
 
@@ -1265,12 +1275,10 @@ func (c *Cache[C]) newListBinding(s *asn1.Schema, t reflect.Type) (typeBinding[C
 	return typeBinding[C]{}, nil, errCannotBind
 }
 
-// sliceReset resets the slice v to length 0, allocating an empty non-nil slice
-// if v is nil.
+// sliceReset resets a non-nil slice v to length 0 so its backing array can be
+// reused. Nil slices are left nil until [sliceAppend] or [sliceFinalize].
 func sliceReset(v reflect.Value) {
-	if v.IsNil() {
-		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
-	} else {
+	if !v.IsNil() {
 		v.SetLen(0)
 	}
 }
@@ -1280,8 +1288,7 @@ func sliceAppend(v reflect.Value, index int) (reflect.Value, error) {
 	if index >= v.Cap() {
 		n := index - v.Len() + 1
 		if v.Cap() == 0 {
-			// grow by at least 8 to avoid many small allocations
-			n = max(n, 8)
+			n = max(n, 4)
 		}
 		v.Grow(n)
 	}
@@ -1289,6 +1296,14 @@ func sliceAppend(v reflect.Value, index int) (reflect.Value, error) {
 	elem := v.Index(index)
 	elem.SetZero()
 	return elem, nil
+}
+
+// sliceFinalize ensures an empty decoded slice is non-nil.
+func sliceFinalize(v reflect.Value, count int) error {
+	if count == 0 && v.IsNil() {
+		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+	}
+	return nil
 }
 
 // arrayAppend returns the zeroed slot at index in array v, or an error if index

@@ -223,11 +223,7 @@ func decodeUnwrapped(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Val
 	offset := d.InputOffset()
 	var err error
 	if b.IsDeferred() {
-		err = b.DecodeDeferred(v, func(inner binding.Binding[*berCodec], target reflect.Value) error {
-			return decodeValue(d, inner, target)
-		}, func(dv reflect.Value) error {
-			return decodeOpenAny(d, dv, h)
-		})
+		err = decodeDeferred(d, b, v, h)
 	} else {
 		err = decodeConcrete(d, b, v, h)
 	}
@@ -243,6 +239,23 @@ func decodeUnwrapped(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Val
 		}
 	}
 	return err
+}
+
+// decodeDeferred resolves a deferred interface target v and decodes the next
+// data value of d (whose already-peeked header is h) into it.
+func decodeDeferred(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) error {
+	inner, target, err := b.AllocDeferred(v)
+	if err != nil {
+		return err
+	}
+	if inner.IsZero() {
+		return decodeOpenAny(d, target.Value, h)
+	}
+	if err := decodeValueWithHeader(d, inner, target.Value, h); err != nil {
+		return err
+	}
+	target.Commit()
+	return nil
 }
 
 // decodeConcrete decodes the next data value of d into v under non-deferred
@@ -664,16 +677,22 @@ func finalizeSet(b binding.Binding[*berCodec], dv reflect.Value, seen []bool) er
 // header of the CHOICE data value peeked from d. It reports unknown == true
 // when an unknown extension alternative was skipped.
 func decodeChoice(d *tlv.Decoder, b binding.Binding[*berCodec], v reflect.Value, h tlv.Header) (unknown bool, err error) {
-	if b.SetChoice == nil {
+	if b.AllocChoice == nil {
 		return false, &asn1.InvalidDecodeError{Value: v}
 	}
 	for _, list := range [2][]binding.Component[*berCodec]{b.Components, b.Extensions} {
 		for i := range list {
 			comp := &list[i]
 			if comp.MatchesTag(h.Tag) {
-				return false, b.SetChoice(v, comp, func(target reflect.Value) error {
-					return decodeValueWithHeader(d, comp.Binding, target, h)
-				})
+				target, err := b.AllocChoice(v, comp)
+				if err != nil {
+					return false, err
+				}
+				if err = decodeValueWithHeader(d, comp.Binding, target.Value, h); err != nil {
+					return false, err
+				}
+				target.Commit()
+				return false, nil
 			}
 		}
 	}

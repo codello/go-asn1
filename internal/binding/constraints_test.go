@@ -904,18 +904,15 @@ func TestBinding_ConstraintPropagation(t *testing.T) {
 				"Above":   {val: binding.Int64Value(25), wantErr: true},
 			},
 		},
-		"DecodeDeferred": {
+		"AllocDeferred": {
 			obtain: func(t *testing.T) binding.Binding[struct{}] {
 				t.Helper()
 				var target any
-				var got binding.Binding[struct{}]
-				if err := b.Components[0].DecodeDeferred(reflect.ValueOf(&target).Elem(), func(inner binding.Binding[struct{}], _ reflect.Value) error {
-					got = inner
-					return nil
-				}, nil); err != nil {
-					t.Fatalf("DecodeDeferred() error = %v", err)
+				inner, _, err := b.Components[0].AllocDeferred(reflect.ValueOf(&target).Elem())
+				if err != nil {
+					t.Fatalf("AllocDeferred() error = %v", err)
 				}
-				return got
+				return inner
 			},
 			cases: map[string]valueCase{
 				"InRange": {val: binding.Int64Value(15)},

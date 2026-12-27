@@ -281,4 +281,26 @@ func TestAllocs(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("ChoiceStruct", func(t *testing.T) {
+		type allocChoice struct {
+			asn1.Choice
+			A *int  `asn1:"tag:0"`
+			B *bool `asn1:"tag:1"`
+		}
+		v := allocChoice{A: new(42)}
+		data, err := ber.Marshal(&v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := allocChoice{A: new(0)}
+		if err := ber.Unmarshal(data, &dst); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := ber.Unmarshal(data, &dst); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }

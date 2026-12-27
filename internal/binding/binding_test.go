@@ -522,7 +522,7 @@ func TestBindEntryPoints(t *testing.T) {
 		}
 		var sl []int
 		bs, target, err := cache.BindDecodeAll(reflect.ValueOf(&sl), options.TypeOptions{Tag: uint16(ctx1)})
-		if err != nil || bs.Reset == nil || bs.Append == nil || bs.Finalize != nil || bs.Elem.OuterTag() != ctx1 || !target.CanSet() {
+		if err != nil || bs.Reset == nil || bs.Append == nil || bs.Finalize == nil || bs.Elem.OuterTag() != ctx1 || !target.CanSet() {
 			t.Fatalf("BindDecodeAll(&[]int) = (%+v, %v)", bs, err)
 		}
 		var arr [2]int
@@ -564,41 +564,49 @@ func TestDeferred(t *testing.T) {
 		}
 	})
 
-	t.Run("DecodeDeferred", func(t *testing.T) {
+	t.Run("AllocDeferred", func(t *testing.T) {
 		t.Parallel()
-		set42 := func(b binding.Binding[struct{}], target reflect.Value) error {
-			return b.Set(target, binding.Int64Value(42))
+		decode42 := func(b binding.Binding[struct{}], v reflect.Value) error {
+			inner, target, err := b.AllocDeferred(v)
+			if err != nil {
+				return err
+			}
+			if err := inner.Set(target.Value, binding.Int64Value(42)); err != nil {
+				return err
+			}
+			target.Commit()
+			return nil
 		}
 
 		// Populated any with typed schema overwrites with default Go type.
 		var vVal any = int16(0)
-		if err := bAnyInt.DecodeDeferred(reflect.ValueOf(&vVal).Elem(), set42, nil); err != nil || vVal != int(42) {
-			t.Errorf("DecodeDeferred(any(int16), INTEGER) = (%#v, %v), want int(42)", vVal, err)
+		if err := decode42(bAnyInt, reflect.ValueOf(&vVal).Elem()); err != nil || vVal != int(42) {
+			t.Errorf("AllocDeferred(any(int16), INTEGER) = (%#v, %v), want int(42)", vVal, err)
 		}
 
 		// Nil any with typed schema uses default Go type.
 		var vNil any
-		if err := bAnyInt.DecodeDeferred(reflect.ValueOf(&vNil).Elem(), set42, nil); err != nil || vNil != int(42) {
-			t.Errorf("DecodeDeferred(nil any, INTEGER) = (%#v, %v), want int(42)", vNil, err)
+		if err := decode42(bAnyInt, reflect.ValueOf(&vNil).Elem()); err != nil || vNil != int(42) {
+			t.Errorf("AllocDeferred(nil any, INTEGER) = (%#v, %v), want int(42)", vNil, err)
 		}
 
-		// Open schema delegates to openAny (or errors if nil).
+		// Open schema returns zero inner binding and the dereferenced any target.
 		var vOpen any
-		if err := bOpen.DecodeDeferred(reflect.ValueOf(&vOpen).Elem(), set42, nil); err == nil {
-			t.Error("DecodeDeferred(any, open, nil callback) = nil, want error")
+		inner, target, err := bOpen.AllocDeferred(reflect.ValueOf(&vOpen).Elem())
+		if err != nil || !inner.IsZero() {
+			t.Fatalf("AllocDeferred(any, open) = (%+v, %+v, %v)", inner, target, err)
 		}
-		if err := bOpen.DecodeDeferred(reflect.ValueOf(&vOpen).Elem(), set42, func(dv reflect.Value) error {
-			dv.Set(reflect.ValueOf("chosen"))
-			return nil
-		}); err != nil || vOpen != "chosen" {
-			t.Errorf("DecodeDeferred(openAny) = (%#v, %v), want \"chosen\"", vOpen, err)
+		target.Value.Set(reflect.ValueOf("chosen"))
+		target.Commit()
+		if vOpen != "chosen" {
+			t.Errorf("AllocDeferred(open) = %#v, want \"chosen\"", vOpen)
 		}
 
 		// Non-empty non-CHOICE interface is not decodable (even when populated).
 		bReader := mustBind[io.Reader](t, &cache, intSchema)
 		var r io.Reader
-		if err := bReader.DecodeDeferred(reflect.ValueOf(&r).Elem(), set42, nil); err == nil {
-			t.Error("DecodeDeferred(io.Reader) = nil, want error")
+		if _, _, err := bReader.AllocDeferred(reflect.ValueOf(&r).Elem()); err == nil {
+			t.Error("AllocDeferred(io.Reader) = nil, want error")
 		}
 	})
 }
@@ -945,9 +953,14 @@ func TestLists(t *testing.T) {
 		var dst asn1.SetOf[int]
 		rv := reflect.ValueOf(&dst).Elem()
 		b.Reset(rv)
-		if dst == nil || len(dst) != 0 {
-			t.Fatalf("Reset nil slice = %#v", dst)
+		if err := b.Finalize(rv, 0); err != nil {
+			t.Fatalf("Finalize(0) error = %v", err)
 		}
+		if dst == nil || len(dst) != 0 {
+			t.Fatalf("Finalize(0) nil slice = %#v", dst)
+		}
+		dst = nil
+		b.Reset(rv)
 		for i := range 3 {
 			slot, err := b.Append(rv, i)
 			if err != nil {
@@ -1364,7 +1377,7 @@ func TestChoice(t *testing.T) {
 			C *string `asn1:"tag:2"`
 		}
 		b := mustBind[C](t, &cache, nil)
-		if b.IsDeferred() || b.GetChoice == nil || b.SetChoice == nil {
+		if b.IsDeferred() || b.GetChoice == nil || b.AllocChoice == nil {
 			t.Fatalf("unexpected CHOICE binding: deferred=%t", b.IsDeferred())
 		}
 		if len(b.Components) != 2 || len(b.Extensions) != 1 {
@@ -1387,21 +1400,25 @@ func TestChoice(t *testing.T) {
 			t.Error("GetChoice(multiple) = nil, want error")
 		}
 
-		// SetChoice clears previous alternative when switching.
+		// AllocChoice clears previous alternative when switching.
 		c := C{A: new(7)}
 		altB := &b.Components[1]
-		err = b.SetChoice(reflect.ValueOf(&c).Elem(), altB, func(target reflect.Value) error {
-			return altB.Set(target, binding.BytesValue(nil))
-		})
+		target, err := b.AllocChoice(reflect.ValueOf(&c).Elem(), altB)
+		if err == nil {
+			err = altB.Set(target.Value, binding.BytesValue(nil))
+		}
+		if err == nil {
+			target.Commit()
+		}
 		if err != nil || c.A != nil || c.B == nil || len(c.B) != 0 {
-			t.Errorf("SetChoice(B empty) = %+v, err=%v, want A=nil, B=[]byte{}", c, err)
+			t.Errorf("AllocChoice(B empty) = %+v, err=%v, want A=nil, B=[]byte{}", c, err)
 		}
 	})
 
 	t.Run("Interface", func(t *testing.T) {
 		t.Parallel()
 		b := mustBind[choiceIface](t, &cache, nil)
-		if b.IsDeferred() || b.GetChoice == nil || b.SetChoice == nil {
+		if b.IsDeferred() || b.GetChoice == nil || b.AllocChoice == nil {
 			t.Fatalf("unexpected CHOICE interface binding: deferred=%t", b.IsDeferred())
 		}
 
@@ -1441,27 +1458,28 @@ func TestChoice(t *testing.T) {
 			t.Error("GetChoice(unlisted) = nil, want error")
 		}
 
-		// SetChoice produces value for value receiver and pointer for pointer receiver,
+		// AllocChoice produces value for value receiver and pointer for pointer receiver,
 		// and replaces an existing pointer value without unwrapping into it.
 		var target choiceIface = &choicePtrAlt{N: 1}
 		alt0 := &b.Components[0]
-		err = b.SetChoice(reflect.ValueOf(&target).Elem(), alt0, func(dst reflect.Value) error {
-			return alt0.Set(dst, binding.StringValue("ok"))
-		})
-		if err != nil {
-			t.Fatalf("SetChoice(val) error = %v", err)
+		ct, err := b.AllocChoice(reflect.ValueOf(&target).Elem(), alt0)
+		if err == nil {
+			err = alt0.Set(ct.Value, binding.StringValue("ok"))
 		}
+		if err != nil {
+			t.Fatalf("AllocChoice(val) error = %v", err)
+		}
+		ct.Commit()
 		if got, ok := target.(choiceValAlt); !ok || got != "ok" {
 			t.Errorf("target = %#v, want choiceValAlt(\"ok\")", target)
 		}
 
-		err = b.SetChoice(reflect.ValueOf(&target).Elem(), &b.Components[1], func(dst reflect.Value) error {
-			dst.Field(0).SetInt(42)
-			return nil
-		})
+		ct, err = b.AllocChoice(reflect.ValueOf(&target).Elem(), &b.Components[1])
 		if err != nil {
-			t.Fatalf("SetChoice(ptr) error = %v", err)
+			t.Fatalf("AllocChoice(ptr) error = %v", err)
 		}
+		ct.Value.Field(0).SetInt(42)
+		ct.Commit()
 		if got, ok := target.(*choicePtrAlt); !ok || got.N != 42 {
 			t.Errorf("target = %#v, want &choicePtrAlt{N: 42}", target)
 		}
