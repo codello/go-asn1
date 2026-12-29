@@ -15,41 +15,19 @@ func TestGetOption(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
 		opts   []asn1.Option
-		setter func(bool) asn1.Option
 		want   bool
 		wantOK bool
 	}{
-		"SetTrue": {
-			opts:   []asn1.Option{tlv.RequireMinimalLength(true)},
-			setter: tlv.RequireMinimalLength,
-			want:   true,
-			wantOK: true,
-		},
-		"SetFalse": {
-			opts:   []asn1.Option{tlv.RequireMinimalLength(false)},
-			setter: tlv.RequireMinimalLength,
-			want:   false,
-			wantOK: true,
-		},
-		"Override": {
-			opts:   []asn1.Option{tlv.RequireMinimalLength(true), tlv.RequireMinimalLength(false)},
-			setter: tlv.RequireMinimalLength,
-			want:   false,
-			wantOK: true,
-		},
-		"Unset": {
-			opts:   []asn1.Option{tlv.RequireMinimalLength(true)},
-			setter: tlv.RequireDefiniteLength,
-			want:   false,
-			wantOK: false,
-		},
+		"Unset":    {nil, false, false},
+		"True":     {[]asn1.Option{asn1.SkipValidation(true)}, true, true},
+		"False":    {[]asn1.Option{asn1.SkipValidation(false)}, false, true},
+		"Override": {[]asn1.Option{asn1.SkipValidation(true), asn1.SkipValidation(false)}, false, true},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			opts := tlv.NewDecoder(nil, tt.opts...).Options()
-			if v, ok := asn1.GetOption(opts, tt.setter); v != tt.want || ok != tt.wantOK {
-				t.Errorf("GetOption() = %t, %t, want %t, %t", v, ok, tt.want, tt.wantOK)
+			if v, ok := asn1.GetOption(asn1.JoinOptions(tt.opts...), asn1.SkipValidation); v != tt.want || ok != tt.wantOK {
+				t.Errorf("GetOption() = (%t, %t), want (%t, %t)", v, ok, tt.want, tt.wantOK)
 			}
 		})
 	}

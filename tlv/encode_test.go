@@ -7,7 +7,6 @@ package tlv_test
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -19,92 +18,110 @@ import (
 
 func TestEncoder_WriteHeader(t *testing.T) {
 	t.Parallel()
-	anyError := errors.New("any error")
-
 	tests := map[string]struct {
-		input      []any
-		buffer     bool
-		want       []byte
-		wantErr    error
-		wantSyntax bool
+		elems []element
+		want  []byte
 	}{
-		"SingleValue":               {input: []any{tlv.Header{Tag: asn1.TagInteger, Length: 1}, []byte{0x15}}, buffer: true, want: []byte{0x02, 0x01, 0x15}},
-		"ConstructedValue":          {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}, tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}, tlv.EndOfContents}, buffer: true, want: []byte{0x30, 0x03, 0x04, 0x01, 0x15}},
-		"IndefiniteLength":          {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}, tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}, tlv.EndOfContents}, buffer: true, want: []byte{0x30, 0x80, 0x04, 0x01, 0x15, 0x00, 0x00}},
-		"Truncated":                 {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 1}, tlv.Header{Tag: asn1.TagInteger, Length: 1}}, want: []byte{0x30, 0x01}, wantErr: anyError},
-		"ElementInEmptyConstructed": {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 0}, tlv.Header{Tag: asn1.TagInteger, Length: 1}, []byte{0x15}, tlv.EndOfContents}, want: []byte{0x30, 0x00}, wantErr: anyError},
-		"LargeTag":                  {input: []any{tlv.Header{Tag: 215, Length: 0}}, want: []byte{0x1f, 0x81, 0x57, 0x00}},
-		"LargeLength":               {input: []any{tlv.Header{Tag: asn1.TagSet, Constructed: true, Length: 1000}}, want: []byte{0x31, 0x82, 0x03, 0xE8}},
-		"UnexpectedEOC":             {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 15}, tlv.EndOfContents}, want: []byte{0x30, 0x0F}, wantSyntax: true},
-		"NegativeLength":            {input: []any{tlv.Header{Tag: asn1.TagOctetString, Length: -5}}, wantErr: anyError},
-
-		"TransientBeforeHeader":       {input: []any{transientError(0), tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}, transientError(0), tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}, tlv.EndOfContents}, buffer: true, want: []byte{0x30, 0x03, 0x04, 0x01, 0x15}},
-		"TransientInHeader":           {input: []any{transientError(1), tlv.Header{Tag: asn1.TagInteger, Length: 1}, []byte{0x15}}, want: []byte{0x02, 0x01, 0x15}},
-		"TransientBuffered":           {input: []any{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}, tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}, transientError(0), tlv.EndOfContents}, buffer: true, want: []byte{0x30, 0x03, 0x04, 0x01, 0x15}},
-		"EmptyValueBuffered":          {input: []any{tlv.Header{Tag: asn1.TagNull}}, buffer: true, want: []byte{0x05, 0x00}},
-		"TransientEmptyValueBuffered": {input: []any{transientError(0), tlv.Header{Tag: asn1.TagNull}}, buffer: true, want: []byte{0x05, 0x00}},
+		"Primitive":        {[]element{{tlv.Header{Tag: asn1.TagInteger, Length: 1}, []byte{0x15}}}, []byte{0x02, 0x01, 0x15}},
+		"EmptyPrimitive":   {[]element{{h: tlv.Header{Tag: asn1.TagNull}}}, []byte{0x05, 0x00}},
+		"Definite":         {[]element{{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}}, {tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}}, {h: tlv.EndOfContents}}, []byte{0x30, 0x03, 0x04, 0x01, 0x15}},
+		"Indefinite":       {[]element{{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}}, {tlv.Header{Tag: asn1.TagOctetString, Length: 1}, []byte{0x15}}, {h: tlv.EndOfContents}}, []byte{0x30, 0x80, 0x04, 0x01, 0x15, 0x00, 0x00}},
+		"LongFormTag":      {[]element{{h: tlv.Header{Tag: 215}}}, []byte{0x1F, 0x81, 0x57, 0x00}},
+		"LongFormLength":   {[]element{{tlv.Header{Tag: asn1.TagOctetString, Length: 1000}, make([]byte, 1000)}}, append([]byte{0x04, 0x82, 0x03, 0xE8}, make([]byte, 1000)...)},
+		"SeveralTopLevels": {[]element{{h: tlv.Header{Tag: asn1.TagNull}}, {tlv.Header{Tag: asn1.TagInteger, Length: 1}, []byte{0x15}}}, []byte{0x05, 0x00, 0x02, 0x01, 0x15}},
 	}
-	for name, tc := range tests {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, buffered := range []bool{false, true} {
+				var got bytes.Buffer
+				var w io.Writer = &got
+				if buffered {
+					w = onlyWriter{w}
+				}
+				e := tlv.NewEncoder(w)
+				if err := writeElements(e, tt.elems); err != nil {
+					t.Fatalf("buffered=%t: error = %v", buffered, err)
+				}
+				if !bytes.Equal(got.Bytes(), tt.want) || e.OutputOffset() != int64(len(tt.want)) {
+					t.Errorf("buffered=%t: output = % X (offset %d), want % X", buffered, got.Bytes(), e.OutputOffset(), tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestEncoder_WriteHeader_Invalid(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		elems []element // only the last element is invalid
+		want  []byte
+	}{
+		"NegativeLength":            {[]element{{h: tlv.Header{Tag: asn1.TagOctetString, Length: -5}}}, nil},
+		"IndefinitePrimitive":       {[]element{{h: tlv.Header{Tag: asn1.TagOctetString, Length: tlv.LengthIndefinite}}}, nil},
+		"HeaderExceedsParent":       {[]element{{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 1}}, {h: tlv.Header{Tag: asn1.TagInteger, Length: 1}}}, []byte{0x30, 0x01}},
+		"ElementInEmptyConstructed": {[]element{{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true}}, {h: tlv.Header{Tag: asn1.TagInteger, Length: 1}}}, []byte{0x30, 0x00}},
+		"UnexpectedEndOfContents":   {[]element{{h: tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 15}}, {h: tlv.EndOfContents}}, []byte{0x30, 0x0F}},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var got bytes.Buffer
-			wr := &errorWriter{wr: &got}
-			var w io.Writer = wr
-			if tc.buffer {
+			e := tlv.NewEncoder(&got)
+			last := len(tt.elems) - 1
+			if err := writeElements(e, tt.elems[:last]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.WriteHeader(tt.elems[last].h); !errors.As(err, new(*tlv.SyntaxError)) {
+				t.Errorf("WriteHeader() error = %v, want SyntaxError", err)
+			}
+			if !bytes.Equal(got.Bytes(), tt.want) || e.OutputOffset() != int64(len(tt.want)) {
+				t.Errorf("output = % X (offset %d), want % X", got.Bytes(), e.OutputOffset(), tt.want)
+			}
+		})
+	}
+}
+
+// A failed write can be retried at each byte of the output.
+func TestEncoder_TransientError(t *testing.T) {
+	t.Parallel()
+	want := []byte{0x30, 0x80, 0x04, 0x02, 0xAA, 0xBB, 0x30, 0x02, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00}
+	elems, err := readElements(tlv.NewDecoder(bytes.NewReader(want)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range want {
+		for _, buffered := range []bool{false, true} {
+			var got bytes.Buffer
+			var w io.Writer = &errorWriter{buf: &got, n: i, err: errTransient}
+			if buffered {
 				w = onlyWriter{w}
 			}
 			e := tlv.NewEncoder(w)
-
-			var err error
-			var val *tlv.ValueWriter
-			var pending []byte
-			for i := 0; i < len(tc.input) && err == nil; i++ {
-				switch item := tc.input[i].(type) {
-				case tlv.Header:
-					val, err = e.WriteHeader(item)
-				case []byte:
-					if val == nil {
-						t.Fatal("WriteHeader() returned nil *ValueWriter")
+			failures := 0
+			for _, elem := range elems {
+				val, err := e.WriteHeader(elem.h)
+				if errors.Is(err, errTransient) {
+					failures++
+					val, err = e.WriteHeader(elem.h)
+				}
+				if err != nil {
+					t.Fatalf("offset %d, buffered=%t: WriteHeader(%s) error = %v", i, buffered, elem.h, err)
+				}
+				for rest := elem.contents; len(rest) > 0; {
+					n, err := val.Write(rest)
+					if errors.Is(err, errTransient) {
+						failures++
+					} else if err != nil {
+						t.Fatalf("offset %d, buffered=%t: Write() error = %v", i, buffered, err)
 					}
-					if pending == nil {
-						pending = item
-					}
-					var n int
-					n, err = val.Write(pending)
-					pending = pending[n:]
-					if err == nil {
-						pending = nil
-					}
-				case transientError:
-					wr.err = item
-					wr.n = int(item)
-				default:
-					panic(fmt.Sprintf("invalid input type %T", item))
-				}
-				if _, ok := errors.AsType[transientError](err); ok {
-					err = nil
-					i--
+					rest = rest[n:]
 				}
 			}
-			switch {
-			case tc.wantSyntax:
-				if _, ok := errors.AsType[*tlv.SyntaxError](err); !ok {
-					t.Errorf("error = %v, want SyntaxError", err)
-				}
-			case tc.wantErr == anyError:
-				if err == nil {
-					t.Error("error = nil, want error")
-				}
-			case !errors.Is(err, tc.wantErr):
-				t.Errorf("error = %v, want %v", err, tc.wantErr)
+			if failures != 1 || !bytes.Equal(got.Bytes(), want) {
+				t.Errorf("offset %d, buffered=%t: output = % X after %d failures, want % X after 1", i, buffered, got.Bytes(), failures, want)
 			}
-			if !bytes.Equal(got.Bytes(), tc.want) {
-				t.Errorf("output = %# x, want %# x", got.Bytes(), tc.want)
-			}
-			if e.OutputOffset() != int64(len(tc.want)) {
-				t.Errorf("OutputOffset() = %d, want %d", e.OutputOffset(), len(tc.want))
-			}
-		})
+		}
 	}
 }
 
@@ -304,9 +321,9 @@ func TestEncoder_ExpectHeader(t *testing.T) {
 	t.Run("TransientError", func(t *testing.T) {
 		t.Parallel()
 		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{wr: &got, err: transientError(0)})
+		e := tlv.NewEncoder(&errorWriter{buf: &got, err: errTransient})
 		expect(e, want)
-		if _, err := e.WriteHeader(want); !errors.As(err, new(transientError)) {
+		if _, err := e.WriteHeader(want); !errors.Is(err, errTransient) {
 			t.Fatalf("WriteHeader() error = %v, want transient error", err)
 		}
 		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil {
@@ -327,13 +344,13 @@ func TestEncoder_WriteRecovery(t *testing.T) {
 	t.Run("FlushAfterWriteByteError", func(t *testing.T) {
 		t.Parallel()
 		var got bytes.Buffer
-		wr := &errorWriter{wr: &got, err: transientError(0)}
+		wr := &errorWriter{buf: &got, err: errTransient}
 		e := tlv.NewEncoder(onlyWriter{wr})
 		val, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1})
 		if err != nil {
 			t.Fatalf("WriteHeader() error = %v", err)
 		}
-		if err = val.WriteByte(0x15); !errors.As(err, new(transientError)) {
+		if err = val.WriteByte(0x15); !errors.Is(err, errTransient) {
 			t.Fatalf("WriteByte() error = %v, want transient error", err)
 		}
 		if err = e.Flush(); err != nil {
@@ -347,9 +364,9 @@ func TestEncoder_WriteRecovery(t *testing.T) {
 	t.Run("RetryOtherHeaderRejected", func(t *testing.T) {
 		t.Parallel()
 		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{wr: &got, n: 1, err: transientError(0)})
+		e := tlv.NewEncoder(&errorWriter{buf: &got, n: 1, err: errTransient})
 		want := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}
-		if _, err := e.WriteHeader(want); !errors.As(err, new(transientError)) {
+		if _, err := e.WriteHeader(want); !errors.Is(err, errTransient) {
 			t.Fatalf("WriteHeader() error = %v, want transient error", err)
 		}
 		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil || errors.As(err, new(*tlv.SyntaxError)) {
@@ -368,7 +385,7 @@ func TestEncoder_WriteRecovery(t *testing.T) {
 
 	t.Run("ResetAfterWriteError", func(t *testing.T) {
 		t.Parallel()
-		e := tlv.NewEncoder(&errorWriter{wr: new(bytes.Buffer), n: 1, err: transientError(0)})
+		e := tlv.NewEncoder(&errorWriter{buf: new(bytes.Buffer), n: 1, err: errTransient})
 		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}); err == nil {
 			t.Fatal("WriteHeader() succeeded, want error")
 		}
@@ -398,15 +415,15 @@ func TestEncoder_WriteRecovery(t *testing.T) {
 		t.Run("FlushError/"+name, func(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
-			wr := &errorWriter{wr: &buf}
+			wr := &errorWriter{buf: &buf}
 			e := tlv.NewEncoder(onlyWriter{wr})
 			for _, h := range tt.before {
 				if _, err := e.WriteHeader(h); err != nil {
 					t.Fatalf("WriteHeader(%s) error = %v", h, err)
 				}
 			}
-			wr.err = transientError(0)
-			if _, err := e.WriteHeader(tt.failing); !errors.As(err, new(transientError)) {
+			wr.err = errTransient
+			if _, err := e.WriteHeader(tt.failing); !errors.Is(err, errTransient) {
 				t.Fatalf("WriteHeader(%s) = %v, want transient error", tt.failing, err)
 			}
 			if e.StackDepth() != tt.depth {
@@ -538,9 +555,9 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	t.Run("TransientError", func(t *testing.T) {
 		t.Parallel()
 		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{wr: &got, n: 2, err: transientError(0)})
+		e := tlv.NewEncoder(&errorWriter{buf: &got, n: 2, err: errTransient})
 		raw := []byte{0x30, 0x03, 0x02, 0x01, 0x05}
-		if err := e.WriteRawValue(raw); !errors.As(err, new(transientError)) {
+		if err := e.WriteRawValue(raw); !errors.Is(err, errTransient) {
 			t.Fatalf("WriteRawValue() error = %v, want transient error", err)
 		}
 		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil {

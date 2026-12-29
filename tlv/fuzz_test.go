@@ -7,7 +7,7 @@ package tlv_test
 import (
 	"bytes"
 	"io"
-	"slices"
+	"reflect"
 	"testing"
 
 	"codello.dev/asn1/tlv"
@@ -30,71 +30,32 @@ var fuzzSeeds = [][]byte{
 	{0x02, 0xFF},
 }
 
-// fuzzEvent is a header and the contents of a primitive data value.
-type fuzzEvent struct {
-	h        tlv.Header
-	contents []byte
-}
-
-// decodeEvents reads all data values of data with ReadHeader. Constructed data
-// values normalize their length to LengthIndefinite so long-form lengths do not
-// fail round-trip comparison.
-func decodeEvents(data []byte) ([]fuzzEvent, error) {
-	d := tlv.NewDecoder(bytes.NewReader(data))
-	var events []fuzzEvent
-	for {
-		h, r, err := d.ReadHeader()
-		if err == io.EOF && d.StackDepth() == 0 {
-			return events, nil
-		} else if err != nil {
-			return events, err
-		}
-		if h.Constructed {
-			h.Length = tlv.LengthIndefinite
-		}
-		ev := fuzzEvent{h: h}
-		if r != nil {
-			if ev.contents, err = r.AppendTo(nil); err != nil {
-				return events, err
-			}
-		}
-		events = append(events, ev)
-	}
-}
-
 func FuzzDecoder(f *testing.F) {
 	for _, seed := range fuzzSeeds {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		events, err := decodeEvents(data)
+		elems, err := readElements(tlv.NewDecoder(bytes.NewReader(data)))
 		if err != nil {
 			return
 		}
+		// Header lengths in the input can be longer than necessary. Then the
+		// definite length of a parent does not match the encoder output.
+		for i := range elems {
+			if elems[i].h.Constructed {
+				elems[i].h.Length = tlv.LengthIndefinite
+			}
+		}
 		var buf bytes.Buffer
-		e := tlv.NewEncoder(&buf)
-		for _, ev := range events {
-			w, err := e.WriteHeader(ev.h)
-			if err != nil {
-				t.Fatalf("WriteHeader(%+v) error = %v", ev.h, err)
-			}
-			if w != nil {
-				if _, err = w.Write(ev.contents); err != nil {
-					t.Fatalf("Write() error = %v", err)
-				}
-			}
+		if err = writeElements(tlv.NewEncoder(&buf), elems); err != nil {
+			t.Fatalf("encoding %v (decoded from % X) error = %v", elems, data, err)
 		}
-		if err = e.Flush(); err != nil {
-			t.Fatalf("Flush() error = %v", err)
-		}
-		got, err := decodeEvents(buf.Bytes())
+		got, err := readElements(tlv.NewDecoder(bytes.NewReader(buf.Bytes())))
 		if err != nil {
 			t.Fatalf("decoding % X (encoded from % X) error = %v", buf.Bytes(), data, err)
 		}
-		if !slices.EqualFunc(got, events, func(a, b fuzzEvent) bool {
-			return a.h == b.h && bytes.Equal(a.contents, b.contents)
-		}) {
-			t.Fatalf("decoding % X (encoded from % X) = %v, want %v", buf.Bytes(), data, got, events)
+		if !reflect.DeepEqual(got, elems) {
+			t.Fatalf("decoding % X (encoded from % X) = %v, want %v", buf.Bytes(), data, got, elems)
 		}
 	})
 }
@@ -154,7 +115,7 @@ func FuzzCopy(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		var buf bytes.Buffer
 		err := tlv.Copy(tlv.NewEncoder(&buf), tlv.NewDecoder(bytes.NewReader(data)))
-		if _, decodeErr := decodeEvents(data); decodeErr != nil {
+		if _, decodeErr := readElements(tlv.NewDecoder(bytes.NewReader(data))); decodeErr != nil {
 			if err == nil {
 				t.Fatalf("Copy(% X) error = nil, want error like %v", data, decodeErr)
 			}

@@ -314,7 +314,7 @@ func TestSet_Errors(t *testing.T) {
 
 	tests := map[string]struct {
 		data    []byte
-		wantErr any
+		wantErr any // target for errors.As
 	}{
 		"Primitive":     {[]byte{0x11, 0x00}, new(*ber.SyntaxError)},
 		"Duplicate":     {[]byte{0x31, 0x06, 0x80, 0x01, 0x01, 0x80, 0x01, 0x02}, new(*ber.SyntaxError)},

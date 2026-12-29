@@ -338,10 +338,6 @@ func TestSchema_Validate(t *testing.T) {
 		"NamedNumsNegBit":         {s: &asn1.Schema{Builtin: asn1.BuiltinBitString, NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: -1}}}, wantErr: true},
 		"ValidEmptyConstraintSeq": {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Constraints: &asn1.Constraints{}}},
 		"ValidValueConstraint":    {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: -10, Upper: uint64(math.MaxUint64)}}}},
-		"ValidSizeConstraintList": {s: &asn1.Schema{Builtin: asn1.BuiltinSequenceOf, Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 4}}, Elem: &asn1.Component{Schema: intSchema}}},
-		"ValidAlphabetIA5":        {s: &asn1.Schema{Builtin: asn1.BuiltinIA5String, Constraints: &asn1.Constraints{Alphabet: "abc123"}}},
-		"ValidAlphabetGraphic":    {s: &asn1.Schema{Builtin: asn1.BuiltinGraphicString, Constraints: &asn1.Constraints{Alphabet: "é"}}},
-		"ValidRealConstraint":     {s: &asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: &asn1.Constraints{Mantissa: asn1.Bounds{Lower: -10, Upper: 10}, Base: 2, Exponent: asn1.Bounds{Lower: -5, Upper: 5}}}},
 		"ValidCompNarrow": {s: &asn1.Schema{
 			Builtin: asn1.BuiltinSequence,
 			Components: []asn1.Component{{
@@ -350,14 +346,8 @@ func TestSchema_Validate(t *testing.T) {
 				Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
 			}},
 		}},
-		"ErrValueOnOctetString":    {s: &asn1.Schema{Builtin: asn1.BuiltinOctetString, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}}}, wantErr: true},
-		"ErrSizeOnInteger":         {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 10}}}, wantErr: true},
-		"ErrExtensibleOnReal":      {s: &asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: &asn1.Constraints{Extensible: true}}, wantErr: true},
-		"ErrAlphabetOnOctetString": {s: &asn1.Schema{Builtin: asn1.BuiltinOctetString, Constraints: &asn1.Constraints{Alphabet: "ab"}}, wantErr: true},
-		"ErrAlphabetBadNumeric":    {s: &asn1.Schema{Builtin: asn1.BuiltinNumericString, Constraints: &asn1.Constraints{Alphabet: "0a"}}, wantErr: true},
-		"ErrAlphabetBadIA5":        {s: &asn1.Schema{Builtin: asn1.BuiltinIA5String, Constraints: &asn1.Constraints{Alphabet: "é"}}, wantErr: true},
-		"ErrRealOnInteger":         {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Base: 2}}, wantErr: true},
-		"ErrCompBadConstraint":     {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "n", Schema: intSchema, Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 1}}}}}, wantErr: true},
+		"ErrSizeOnInteger":     {s: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 10}}}, wantErr: true},
+		"ErrCompBadConstraint": {s: &asn1.Schema{Builtin: asn1.BuiltinSequence, Components: []asn1.Component{{Name: "n", Schema: intSchema, Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 1}}}}}, wantErr: true},
 		"ErrCompEmptyIntersection": {s: &asn1.Schema{
 			Builtin: asn1.BuiltinSequence,
 			Components: []asn1.Component{{

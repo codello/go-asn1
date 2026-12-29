@@ -6,8 +6,10 @@ package tlv_test
 
 import (
 	"bytes"
-	"fmt"
+	"errors"
 	"io"
+
+	"codello.dev/asn1/tlv"
 )
 
 // onlyReader exposes only io.Reader so Decoder uses its own buffering.
@@ -28,79 +30,87 @@ type readerSeeker struct {
 	io.Seeker
 }
 
-// scriptReader yields bytes (byte or int) and errors from data in order.
-type scriptReader struct {
-	data []any
+// errTransient is a retryable I/O error.
+var errTransient = errors.New("transient error")
+
+// errOnce is an empty reader that fails with errTransient on the first call.
+type errOnce struct{ failed bool }
+
+func (r *errOnce) Read([]byte) (int, error) {
+	if r.failed {
+		return 0, io.EOF
+	}
+	r.failed = true
+	return 0, errTransient
 }
 
-func (r *scriptReader) Read(p []byte) (n int, err error) {
-	for n < len(p) && len(r.data) > 0 && err == nil {
-		switch v := r.data[0].(type) {
-		case byte:
-			p[n] = v
-			n++
-		case int:
-			p[n] = byte(v)
-			n++
-		case rune:
-			p[n] = byte(v)
-			n++
-		case error:
-			err = v
-		default:
-			panic(fmt.Sprintf("invalid script item: %T", v))
-		}
-		r.data = r.data[1:]
-	}
-	if len(r.data) == 0 && err == nil {
-		err = io.EOF
-	}
-	return n, err
+// failAt returns a reader of data that fails once with errTransient, before the
+// byte at offset i.
+func failAt(data []byte, i int) io.Reader {
+	return io.MultiReader(bytes.NewReader(data[:i]), &errOnce{}, bytes.NewReader(data[i:]))
 }
 
-// transientError represents a retryable I/O error; its int value is the number
-// of bytes errorWriter accepts before returning the error.
-type transientError int
-
-func (transientError) Error() string { return "transient error" }
-
-// errorWriter wraps wr and injects err once after n bytes have been written.
+// errorWriter writes to buf and fails once with err after n bytes.
 type errorWriter struct {
-	wr interface {
-		io.Writer
-		io.ByteWriter
-	}
+	buf *bytes.Buffer
 	n   int
 	err error
 }
 
 func (w *errorWriter) WriteByte(c byte) error {
-	if w.n == 0 && w.err != nil {
-		err := w.err
-		w.err = nil
-		return err
-	}
-	err := w.wr.WriteByte(c)
-	if err == nil && w.n > 0 {
-		w.n--
-	}
+	_, err := w.Write([]byte{c})
 	return err
 }
 
 func (w *errorWriter) Write(p []byte) (int, error) {
-	if w.n == 0 && w.err != nil {
-		err := w.err
-		w.err = nil
-		return 0, err
+	if w.err == nil || len(p) <= w.n {
+		w.n -= len(p)
+		return w.buf.Write(p)
 	}
-	if w.n > 0 && len(p) > w.n {
-		p = p[:w.n]
-	}
-	n, err := w.wr.Write(p)
-	w.n -= n
-	if w.n == 0 && err == nil && w.err != nil {
-		err = w.err
-		w.err = nil
-	}
+	n, _ := w.buf.Write(p[:w.n])
+	err := w.err
+	w.err = nil
 	return n, err
+}
+
+// element is a TLV header with the contents of a primitive data value.
+type element struct {
+	h        tlv.Header
+	contents []byte
+}
+
+// readElements reads from d up to the end of the input.
+func readElements(d *tlv.Decoder) ([]element, error) {
+	var elems []element
+	for {
+		h, r, err := d.ReadHeader()
+		if err == io.EOF && d.StackDepth() == 0 {
+			return elems, nil
+		} else if err != nil {
+			return elems, err
+		}
+		elem := element{h: h}
+		if r != nil {
+			if elem.contents, err = r.AppendTo(nil); err != nil {
+				return elems, err
+			}
+		}
+		elems = append(elems, elem)
+	}
+}
+
+// writeElements writes elems to e.
+func writeElements(e *tlv.Encoder, elems []element) error {
+	for _, elem := range elems {
+		w, err := e.WriteHeader(elem.h)
+		if err != nil {
+			return err
+		}
+		if w != nil {
+			if _, err = w.Write(elem.contents); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

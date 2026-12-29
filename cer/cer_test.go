@@ -6,10 +6,10 @@ package cer_test
 
 import (
 	"bytes"
-	"slices"
+	"io"
+	"reflect"
 	"testing"
 
-	"codello.dev/asn1/ber"
 	"codello.dev/asn1/cer"
 	"codello.dev/asn1/tlv"
 )
@@ -36,11 +36,12 @@ func TestMarshal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			got, err := cer.Marshal(tt.v)
-			if err != nil {
-				t.Fatalf("Marshal() error = %v", err)
+			if err != nil || !bytes.Equal(got, tt.want) {
+				t.Fatalf("Marshal() = (%x, %v), want %x", got, err, tt.want)
 			}
-			if !bytes.Equal(got, tt.want) {
-				t.Errorf("Marshal() = %x, want %x", got, tt.want)
+			dst := reflect.New(reflect.TypeOf(tt.v))
+			if err := cer.Unmarshal(got, dst.Interface()); err != nil || !reflect.DeepEqual(dst.Elem().Interface(), tt.v) {
+				t.Errorf("Unmarshal() = (%v, %v), want %v", dst.Elem(), err, tt.v)
 			}
 		})
 	}
@@ -70,57 +71,45 @@ func TestUnmarshal(t *testing.T) {
 	}
 }
 
-func TestRoundTripAndStream(t *testing.T) {
+func TestUnmarshal_OverrideOptions(t *testing.T) {
 	t.Parallel()
-	type value struct {
-		Data  []byte
-		Items []string
+	definite := []byte{0x30, 0x03, 0x01, 0x01, 0xFF}
+	if err := cer.Unmarshal(definite, new(struct{ A bool }), tlv.RequireIndefiniteLength(false)); err != nil {
+		t.Errorf("Unmarshal(RequireIndefiniteLength(false)) error = %v", err)
 	}
-	in := value{bytes.Repeat([]byte{0x42}, 3000), []string{"a", "b"}}
-	b, err := cer.Marshal(in)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	var out value
-	if err := cer.Unmarshal(b, &out); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if !bytes.Equal(out.Data, in.Data) || !slices.Equal(out.Items, in.Items) {
-		t.Errorf("Unmarshal() = %v, want %v", out, in)
-	}
-	// BER decoding accepts CER.
-	if err := ber.Unmarshal(b, new(value)); err != nil {
-		t.Errorf("ber.Unmarshal() error = %v", err)
-	}
+}
 
-	// Streaming wrappers and caller option overrides.
-	var buf bytes.Buffer
-	if err := cer.MarshalWrite(&buf, struct{ A int }{5}); err != nil {
-		t.Fatalf("MarshalWrite() error = %v", err)
+// Each function uses the CER options.
+func TestFunctions(t *testing.T) {
+	t.Parallel()
+	value := struct{ A bool }{true}
+	want := []byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00}
+	for name, marshal := range map[string]func(*bytes.Buffer) error{
+		"MarshalWrite":  func(b *bytes.Buffer) error { return cer.MarshalWrite(b, value) },
+		"MarshalEncode": func(b *bytes.Buffer) error { return cer.MarshalEncode(tlv.NewEncoder(b), value) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got bytes.Buffer
+			if err := marshal(&got); err != nil || !bytes.Equal(got.Bytes(), want) {
+				t.Errorf("wrote (% X, %v), want % X", got.Bytes(), err, want)
+			}
+		})
 	}
-	var s struct{ A int }
-	if err := cer.UnmarshalRead(&buf, &s); err != nil || s.A != 5 {
-		t.Fatalf("UnmarshalRead() = (%+v, %v), want {A:5}", s, err)
-	}
-	buf.Reset()
-	e := tlv.NewEncoder(&buf)
-	if err := cer.MarshalEncode(e, 1); err != nil {
-		t.Fatalf("MarshalEncode(1) error = %v", err)
-	}
-	if err := cer.MarshalEncode(e, 2); err != nil {
-		t.Fatalf("MarshalEncode(2) error = %v", err)
-	}
-	d := tlv.NewDecoder(bytes.NewReader(buf.Bytes()))
-	var first int
-	if err := cer.UnmarshalDecode(d, &first); err != nil || first != 1 {
-		t.Fatalf("UnmarshalDecode() = (%d, %v), want 1", first, err)
-	}
-	var rest []int
-	if err := cer.UnmarshalDecodeAll(d, &rest); err != nil || !slices.Equal(rest, []int{2}) {
-		t.Fatalf("UnmarshalDecodeAll() = (%v, %v), want [2]", rest, err)
-	}
-	// Caller option overrides CER preset.
-	if err := cer.Unmarshal([]byte{0x30, 0x03, 0x01, 0x01, 0xFF}, new(struct{ A bool }), tlv.RequireIndefiniteLength(false)); err != nil {
-		t.Errorf("Unmarshal(override) error = %v", err)
+	for name, unmarshal := range map[string]func(io.Reader) error{
+		"UnmarshalRead":      func(r io.Reader) error { return cer.UnmarshalRead(r, new(bool)) },
+		"UnmarshalDecode":    func(r io.Reader) error { return cer.UnmarshalDecode(tlv.NewDecoder(r), new(bool)) },
+		"UnmarshalDecodeAll": func(r io.Reader) error { return cer.UnmarshalDecodeAll(tlv.NewDecoder(r), new([]bool)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := unmarshal(bytes.NewReader([]byte{0x01, 0x01, 0xFF})); err != nil {
+				t.Errorf("error = %v", err)
+			}
+			// BER accepts all non-zero octets as TRUE.
+			if err := unmarshal(bytes.NewReader([]byte{0x01, 0x01, 0x01})); err == nil {
+				t.Error("decoding of a BER value succeeded, want error")
+			}
+		})
 	}
 }

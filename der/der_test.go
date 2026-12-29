@@ -15,6 +15,7 @@ import (
 	"crypto/x509/pkix"
 	stdasn1 "encoding/asn1"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"slices"
@@ -226,59 +227,48 @@ func checkTime(t *testing.T, raw ber.RawValue, want time.Time) {
 	}
 }
 
-func TestUnmarshal_BERAndOverride(t *testing.T) {
+func TestUnmarshal_OverrideOptions(t *testing.T) {
 	t.Parallel()
-	certs, err := testCertificates()
-	if err != nil {
-		t.Fatal(err)
+	indefinite := []byte{0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00}
+	if err := der.Unmarshal(indefinite, new([]int)); err == nil {
+		t.Error("Unmarshal() of indefinite length succeeded, want error")
 	}
-	for name, b := range certs {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var cert certificate
-			if err := ber.Unmarshal(b, &cert); err != nil {
-				t.Fatal(err)
-			}
-			indefinite, err := ber.Marshal(&cert, tlv.RequireIndefiniteLength(true))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := der.Unmarshal(indefinite, new(certificate)); err == nil {
-				t.Error("Unmarshal() of indefinite lengths succeeded, want error")
-			}
-			// Caller options override ber.DER.
-			if err := der.Unmarshal(indefinite, new(certificate), tlv.RequireDefiniteLength(false)); err != nil {
-				t.Errorf("Unmarshal(RequireDefiniteLength(false)) error = %v", err)
-			}
-		})
+	if err := der.Unmarshal(indefinite, new([]int), tlv.RequireDefiniteLength(false)); err != nil {
+		t.Errorf("Unmarshal(RequireDefiniteLength(false)) error = %v", err)
 	}
 }
 
-func TestStreamWrappers(t *testing.T) {
+// Each function uses the DER options.
+func TestFunctions(t *testing.T) {
 	t.Parallel()
-	var buf bytes.Buffer
-	if err := der.MarshalWrite(&buf, asn1.SetOf[int]{3, 1, 2}); err != nil {
-		t.Fatalf("MarshalWrite() error = %v", err)
+	value := asn1.SetOf[int]{2, 1}
+	want := []byte{0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}
+	for name, marshal := range map[string]func(*bytes.Buffer) error{
+		"MarshalWrite":  func(b *bytes.Buffer) error { return der.MarshalWrite(b, value) },
+		"MarshalEncode": func(b *bytes.Buffer) error { return der.MarshalEncode(tlv.NewEncoder(b), value) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got bytes.Buffer
+			if err := marshal(&got); err != nil || !bytes.Equal(got.Bytes(), want) {
+				t.Errorf("wrote (% X, %v), want % X", got.Bytes(), err, want)
+			}
+		})
 	}
-	var set asn1.SetOf[int]
-	if err := der.UnmarshalRead(&buf, &set); err != nil || !slices.Equal(set, []int{1, 2, 3}) {
-		t.Fatalf("UnmarshalRead() = (%v, %v), want [1 2 3]", set, err)
-	}
-	buf.Reset()
-	e := tlv.NewEncoder(&buf)
-	if err := der.MarshalEncode(e, true); err != nil {
-		t.Fatalf("MarshalEncode(true) error = %v", err)
-	}
-	if err := der.MarshalEncode(e, false); err != nil {
-		t.Fatalf("MarshalEncode(false) error = %v", err)
-	}
-	d := tlv.NewDecoder(bytes.NewReader(buf.Bytes()))
-	var first bool
-	if err := der.UnmarshalDecode(d, &first); err != nil || !first {
-		t.Fatalf("UnmarshalDecode() = (%t, %v), want true", first, err)
-	}
-	var rest []bool
-	if err := der.UnmarshalDecodeAll(d, &rest); err != nil || !slices.Equal(rest, []bool{false}) {
-		t.Fatalf("UnmarshalDecodeAll() = (%v, %v), want [false]", rest, err)
+	for name, unmarshal := range map[string]func(io.Reader) error{
+		"UnmarshalRead":      func(r io.Reader) error { return der.UnmarshalRead(r, new(bool)) },
+		"UnmarshalDecode":    func(r io.Reader) error { return der.UnmarshalDecode(tlv.NewDecoder(r), new(bool)) },
+		"UnmarshalDecodeAll": func(r io.Reader) error { return der.UnmarshalDecodeAll(tlv.NewDecoder(r), new([]bool)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := unmarshal(bytes.NewReader([]byte{0x01, 0x01, 0xFF})); err != nil {
+				t.Errorf("error = %v", err)
+			}
+			// BER accepts all non-zero octets as TRUE.
+			if err := unmarshal(bytes.NewReader([]byte{0x01, 0x01, 0x01})); err == nil {
+				t.Error("decoding of a BER value succeeded, want error")
+			}
+		})
 	}
 }

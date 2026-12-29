@@ -123,13 +123,13 @@ func TestStruct(t *testing.T) {
 		tests := map[string]struct {
 			data    []byte
 			want    any
-			wantErr error
+			wantErr any // target for errors.As
 		}{
-			"NonConstructed": {[]byte{0x10, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A, B int }{}, &ber.SyntaxError{}},
-			"Mismatch":       {[]byte{0x30, 0x03, 0x02, 0x01, 0x01}, struct{ A, B string }{}, &ber.StructuralError{}},
+			"NonConstructed": {[]byte{0x10, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A, B int }{}, new(*ber.SyntaxError)},
+			"Mismatch":       {[]byte{0x30, 0x03, 0x02, 0x01, 0x01}, struct{ A, B string }{}, new(*ber.StructuralError)},
 			"TagOverrideMismatch": {[]byte{0x30, 0x06, 0x13, 0x04, '1', '2', '3', '4'}, struct {
 				A string `asn1:"universal,tag:18"`
-			}{}, &ber.StructuralError{}},
+			}{}, new(*ber.StructuralError)},
 			"OptionalAbsent": {[]byte{0x30, 0x03, 0x02, 0x01, 0x01}, struct {
 				A string `asn1:"optional"`
 				B int
@@ -140,8 +140,8 @@ func TestStruct(t *testing.T) {
 				optionalExplicit{B: &two, C: 3}, nil},
 			"OptionalExplicitAllAbsent": {[]byte{0x30, 0x03, 0x02, 0x01, 0x03}, optionalExplicit{C: 3}, nil},
 			"OptionalExplicitInnerMismatch": {[]byte{0x30, 0x08, 0xA0, 0x03, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x03},
-				optionalExplicit{}, &ber.StructuralError{}},
-			"ForbidExtra": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A int }{}, &ber.StructuralError{}},
+				optionalExplicit{}, new(*ber.StructuralError)},
+			"ForbidExtra": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A int }{}, new(*ber.StructuralError)},
 			"AllowExtra": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03}, struct {
 				A int
 				asn1.Extensible
@@ -154,8 +154,8 @@ func TestStruct(t *testing.T) {
 			"UnknownExtension":            {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, extensionPair{A: 1, B: true, C: "x"}, nil},
 			"UnknownExtensionOnly":        {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, extensionPair{A: 1, C: "x"}, nil},
 			"UnknownExtensionConstructed": {[]byte{0x30, 0x0D, 0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x0C, 0x01, 'x'}, extensionPair{A: 1, C: "x"}, nil},
-			"MissingRootAfterExtensions":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF}, extensionPair{}, &ber.StructuralError{}},
-			"TooManyAfterExtensions":      {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x', 0x02, 0x01, 0x02}, extensionPair{}, &ber.StructuralError{}},
+			"MissingRootAfterExtensions":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF}, extensionPair{}, new(*ber.StructuralError)},
+			"TooManyAfterExtensions":      {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x', 0x02, 0x01, 0x02}, extensionPair{}, new(*ber.StructuralError)},
 			"UnknownExtensionBeforeOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02}, struct {
 				A int
 				_ asn1.Extensible
@@ -171,12 +171,12 @@ func TestStruct(t *testing.T) {
 			}{B: 2}, nil},
 			"GroupFull":            {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true, C: 7}, D: "x"}, nil},
 			"GroupWithoutOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
-			"GroupIncomplete":      {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, groupStruct{}, &ber.StructuralError{}},
+			"GroupIncomplete":      {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, groupStruct{}, new(*ber.StructuralError)},
 			"GroupAtEnd": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07}, struct {
 				A int
 				asn1.Extensible
 				G *extensionGroup `asn1:"group"`
-			}{}, &ber.StructuralError{}},
+			}{}, new(*ber.StructuralError)},
 			"UnknownExtensionAfterGroup": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
 		}
 		for name, tt := range tests {
@@ -185,7 +185,7 @@ func TestStruct(t *testing.T) {
 				target := reflectNew(tt.want)
 				err := ber.Unmarshal(tt.data, target)
 				if tt.wantErr != nil {
-					if !errors.As(err, reflect.New(reflect.TypeOf(tt.wantErr)).Interface()) {
+					if !errors.As(err, tt.wantErr) {
 						t.Fatalf("Unmarshal() error = %v, want %T", err, tt.wantErr)
 					}
 					return
@@ -239,23 +239,23 @@ func TestSliceArrayAndSeq(t *testing.T) {
 			data    []byte
 			target  any
 			want    any
-			wantErr error
+			wantErr any // target for errors.As
 		}{
 			"IntegerSlice":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([]int), &[]int{0x15, 0x02}, nil},
 			"IntegerArray":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([2]int), &[2]int{0x15, 0x02}, nil},
-			"TooManyValues":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([1]int), nil, &ber.StructuralError{}},
-			"TooFewValues":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([3]int), nil, &ber.StructuralError{}},
-			"NonConstructed": {[]byte{0x10, 0x03, 0x02, 0x01, 0x15}, new([]int), nil, &ber.SyntaxError{}},
+			"TooManyValues":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([1]int), nil, new(*ber.StructuralError)},
+			"TooFewValues":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([3]int), nil, new(*ber.StructuralError)},
+			"NonConstructed": {[]byte{0x10, 0x03, 0x02, 0x01, 0x15}, new([]int), nil, new(*ber.SyntaxError)},
 			"Empty":          {[]byte{0x30, 0x00}, new([]int), &[]int{}, nil},
 			"Mixed":          {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x01, 0x01, 0x00}, new([]any), &[]any{0x15, false}, nil},
-			"TypeMismatch":   {[]byte{0x30, 0x03, 0x01, 0x01, 0x00}, new([1]int), nil, &ber.StructuralError{}},
+			"TypeMismatch":   {[]byte{0x30, 0x03, 0x01, 0x01, 0x00}, new([1]int), nil, new(*ber.StructuralError)},
 		}
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				err := ber.Unmarshal(tt.data, tt.target)
 				if tt.wantErr != nil {
-					if !errors.As(err, reflect.New(reflect.TypeOf(tt.wantErr)).Interface()) {
+					if !errors.As(err, tt.wantErr) {
 						t.Fatalf("Unmarshal() error = %v, want %T", err, tt.wantErr)
 					}
 					return

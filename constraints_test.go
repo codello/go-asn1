@@ -5,79 +5,22 @@
 package asn1_test
 
 import (
+	"fmt"
 	"math"
 	"math/big"
-	"reflect"
 	"slices"
 	"testing"
 
 	"codello.dev/asn1"
-	"codello.dev/asn1/tlv"
 )
 
-func boundBigInt(t *testing.T, v any) *big.Int {
-	t.Helper()
-	if v == nil {
-		return nil
-	}
-	if x, ok := v.(*big.Int); ok {
-		return x
-	}
-	rv := reflect.ValueOf(v)
-	switch {
-	case rv.CanInt():
-		return big.NewInt(rv.Int())
-	case rv.CanUint():
-		return new(big.Int).SetUint64(rv.Uint())
-	default:
-		t.Fatalf("unexpected bound type %T", v)
-		return nil
-	}
-}
-
-func equalBigInt(a, b *big.Int) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return a.Cmp(b) == 0
-}
-
-func equalBounds(t *testing.T, a, b asn1.Bounds) bool {
-	t.Helper()
-	return equalBigInt(boundBigInt(t, a.Lower), boundBigInt(t, b.Lower)) &&
-		equalBigInt(boundBigInt(t, a.Upper), boundBigInt(t, b.Upper))
-}
-
-func alphabetSet(s string) []rune {
-	rs := []rune(s)
-	slices.Sort(rs)
-	return slices.Compact(rs)
-}
-
-func equalConstraints(t *testing.T, a, b asn1.Constraints) bool {
-	t.Helper()
-	return equalBounds(t, a.Value, b.Value) &&
-		equalBounds(t, a.EffectiveValue(), b.EffectiveValue()) &&
-		equalBounds(t, a.Size, b.Size) &&
-		equalBounds(t, a.EffectiveSize(), b.EffectiveSize()) &&
-		a.Extensible == b.Extensible &&
-		slices.Equal(alphabetSet(a.Alphabet), alphabetSet(b.Alphabet)) &&
-		equalBounds(t, a.Mantissa, b.Mantissa) &&
-		a.Base == b.Base &&
-		equalBounds(t, a.Exponent, b.Exponent)
-}
-
-func mustMerge(t *testing.T, first asn1.Constraints, more ...asn1.Constraints) asn1.Constraints {
-	t.Helper()
-	cur := first
-	for _, next := range more {
-		var err error
-		cur, err = cur.Merge(next)
-		if err != nil {
-			t.Fatalf("Merge() error = %v", err)
-		}
-	}
-	return cur
+// describe formats c so that equal constraints have equal descriptions. The
+// integer types of the bounds and the order of the alphabet have no effect.
+func describe(c asn1.Constraints) string {
+	alphabet := []rune(c.Alphabet)
+	slices.Sort(alphabet)
+	return fmt.Sprintf("value:%v size:%v extensible:%t alphabet:%q mantissa:%v base:%d exponent:%v",
+		c.Value, c.Size, c.Extensible, string(alphabet), c.Mantissa, c.Base, c.Exponent)
 }
 
 func TestBounds_IsZero(t *testing.T) {
@@ -266,31 +209,31 @@ func TestConstraints_Merge(t *testing.T) {
 	posHuge := new(big.Int).Add(new(big.Int).SetUint64(math.MaxUint64), big.NewInt(10))
 	posHuge5 := new(big.Int).Add(new(big.Int).SetUint64(math.MaxUint64), big.NewInt(5))
 
-	extWithLimit := mustMerge(t,
-		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
+	extWithLimit, err := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}.Merge(
 		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
 	)
-	extSizeWithLimit := mustMerge(t,
-		asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 100}},
-		asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 10}, Extensible: true},
-	)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := map[string]struct {
-		a, b       asn1.Constraints
-		want       asn1.Constraints
-		wantEffVal *asn1.Bounds
-		wantEffSz  *asn1.Bounds
-		wantErr    bool
+		a, b    asn1.Constraints
+		want    asn1.Constraints
+		wantErr bool
+
+		// The effective bounds of an extensible result.
+		wantEffValue, wantEffSize asn1.Bounds
 	}{
 		"EmptyLeftIdentity": {
-			a:    asn1.Constraints{},
-			b:    extWithLimit,
-			want: extWithLimit,
+			a:            asn1.Constraints{},
+			b:            extWithLimit,
+			want:         asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
+			wantEffValue: asn1.Bounds{Lower: 0, Upper: 255},
 		},
 		"EmptyRightStripsExtensibility": {
-			a:    extSizeWithLimit,
+			a:    extWithLimit,
 			b:    asn1.Constraints{},
-			want: asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 10}},
+			want: asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}},
 		},
 		"NonExtOntoNonExt": {
 			a:    asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}},
@@ -298,28 +241,28 @@ func TestConstraints_Merge(t *testing.T) {
 			want: asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 100}},
 		},
 		"ExtOntoNonExt": {
-			a:          asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
-			b:          asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
-			want:       extWithLimit,
-			wantEffVal: &asn1.Bounds{Lower: 0, Upper: 255},
+			a:            asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}},
+			b:            asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
+			want:         extWithLimit,
+			wantEffValue: asn1.Bounds{Lower: 0, Upper: 255},
 		},
 		"ExtWiderThanParent": {
-			a: asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}},
-			b: asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
-			want: mustMerge(t,
-				asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}},
-				asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}, Extensible: true},
-			),
-			wantEffVal: &asn1.Bounds{Lower: 0, Upper: 5},
+			a:            asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}},
+			b:            asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
+			want:         asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}, Extensible: true},
+			wantEffValue: asn1.Bounds{Lower: 0, Upper: 5},
 		},
 		"ExtOntoExt": {
-			a: extWithLimit,
-			b: asn1.Constraints{Value: asn1.Bounds{Lower: 5, Upper: 20}, Extensible: true},
-			want: mustMerge(t,
-				asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}},
-				asn1.Constraints{Value: asn1.Bounds{Lower: 5, Upper: 10}, Extensible: true},
-			),
-			wantEffVal: &asn1.Bounds{Lower: 0, Upper: 10},
+			a:            extWithLimit,
+			b:            asn1.Constraints{Value: asn1.Bounds{Lower: 5, Upper: 20}, Extensible: true},
+			want:         asn1.Constraints{Value: asn1.Bounds{Lower: 5, Upper: 10}, Extensible: true},
+			wantEffValue: asn1.Bounds{Lower: 0, Upper: 10},
+		},
+		"ExtSizeOntoNonExt": {
+			a:           asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 100}},
+			b:           asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 10}, Extensible: true},
+			want:        asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 10}, Extensible: true},
+			wantEffSize: asn1.Bounds{Lower: 1, Upper: 100},
 		},
 		"AlphabetStripsSizeExtensibility": {
 			a: asn1.Constraints{
@@ -331,7 +274,6 @@ func TestConstraints_Merge(t *testing.T) {
 				Size:     asn1.Bounds{Lower: 1, Upper: 64},
 				Alphabet: "abc",
 			},
-			wantEffSz: &asn1.Bounds{Lower: 1, Upper: 64},
 		},
 		"AlphabetIntersection": {
 			a:    asn1.Constraints{Alphabet: "cabac"},
@@ -351,7 +293,6 @@ func TestConstraints_Merge(t *testing.T) {
 				Size:       asn1.Bounds{Lower: 1, Upper: 4},
 				Extensible: true,
 			},
-			wantEffSz: &asn1.Bounds{},
 		},
 		"MixedWidthIntegers": {
 			a:    asn1.Constraints{Value: asn1.Bounds{Lower: int64(math.MinInt64), Upper: uint64(math.MaxUint64)}},
@@ -430,14 +371,20 @@ func TestConstraints_Merge(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("Merge() error = %v, wantErr %t", err, tt.wantErr)
 			}
-			if !tt.wantErr && !equalConstraints(t, got, tt.want) {
-				t.Errorf("Merge() = %#v, want %#v", got, tt.want)
+			if tt.wantErr {
+				return
 			}
-			if !tt.wantErr && tt.wantEffVal != nil && !equalBounds(t, got.EffectiveValue(), *tt.wantEffVal) {
-				t.Errorf("EffectiveValue() = %#v, want %#v", got.EffectiveValue(), *tt.wantEffVal)
+			if g, w := describe(got), describe(tt.want); g != w {
+				t.Errorf("Merge() = %s, want %s", g, w)
 			}
-			if !tt.wantErr && tt.wantEffSz != nil && !equalBounds(t, got.EffectiveSize(), *tt.wantEffSz) {
-				t.Errorf("EffectiveSize() = %#v, want %#v", got.EffectiveSize(), *tt.wantEffSz)
+			if !tt.want.Extensible {
+				return
+			}
+			if g, w := fmt.Sprint(got.EffectiveValue()), fmt.Sprint(tt.wantEffValue); g != w {
+				t.Errorf("EffectiveValue() = %s, want %s", g, w)
+			}
+			if g, w := fmt.Sprint(got.EffectiveSize()), fmt.Sprint(tt.wantEffSize); g != w {
+				t.Errorf("EffectiveSize() = %s, want %s", g, w)
 			}
 		})
 	}
@@ -445,10 +392,12 @@ func TestConstraints_Merge(t *testing.T) {
 
 func TestConstraints_MergeAssociativity(t *testing.T) {
 	t.Parallel()
-	extWithLimit := mustMerge(t,
-		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}},
+	extWithLimit, err := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}}.Merge(
 		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
 	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tests := map[string][3]asn1.Constraints{
 		"ValueExtExt": {
 			{Value: asn1.Bounds{Lower: 0, Upper: 255}},
@@ -500,8 +449,11 @@ func TestConstraints_MergeAssociativity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("a.Merge(b.Merge(c)) error = %v", err)
 			}
-			if !equalConstraints(t, lhs, rhs) {
-				t.Errorf("not associative:\n  (a·b)·c = %#v\n  a·(b·c) = %#v", lhs, rhs)
+			if l, r := describe(lhs), describe(rhs); l != r {
+				t.Errorf("not associative:\n  (a·b)·c = %s\n  a·(b·c) = %s", l, r)
+			}
+			if l, r := fmt.Sprint(lhs.EffectiveValue(), lhs.EffectiveSize()), fmt.Sprint(rhs.EffectiveValue(), rhs.EffectiveSize()); l != r {
+				t.Errorf("effective bounds not associative:\n  (a·b)·c = %s\n  a·(b·c) = %s", l, r)
 			}
 		})
 	}
@@ -510,37 +462,14 @@ func TestConstraints_MergeAssociativity(t *testing.T) {
 func TestConstraints_MergeClonesBigInt(t *testing.T) {
 	t.Parallel()
 	upper := new(big.Int).Add(new(big.Int).SetUint64(math.MaxUint64), big.NewInt(10))
-	orig := new(big.Int).Set(upper)
+	orig := upper.String()
 	merged, err := (asn1.Constraints{}).Merge(asn1.Constraints{Value: asn1.Bounds{Upper: upper}})
 	if err != nil {
 		t.Fatalf("Merge() error = %v", err)
 	}
 	upper.SetInt64(0)
-	if got := boundBigInt(t, merged.Value.Upper); !equalBigInt(got, orig) {
-		t.Errorf("merged big.Int mutated to %v, want %v", got, orig)
-	}
-}
-
-func TestSkipValidation(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		opts   []asn1.Option
-		want   bool
-		wantOK bool
-	}{
-		"Unset":    {opts: nil, want: false, wantOK: false},
-		"True":     {opts: []asn1.Option{asn1.SkipValidation(true)}, want: true, wantOK: true},
-		"False":    {opts: []asn1.Option{asn1.SkipValidation(false)}, want: false, wantOK: true},
-		"Override": {opts: []asn1.Option{asn1.SkipValidation(true), asn1.SkipValidation(false)}, want: false, wantOK: true},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			o := tlv.NewDecoder(nil, tt.opts...).Options()
-			if v, ok := asn1.GetOption(o, asn1.SkipValidation); v != tt.want || ok != tt.wantOK {
-				t.Errorf("GetOption(SkipValidation) = (%t, %t), want (%t, %t)", v, ok, tt.want, tt.wantOK)
-			}
-		})
+	if got := fmt.Sprint(merged.Value.Upper); got != orig {
+		t.Errorf("merged big.Int mutated to %s, want %s", got, orig)
 	}
 }
 
@@ -578,8 +507,8 @@ func TestWithConstraints(t *testing.T) {
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				if tt.got == nil || !equalConstraints(t, *tt.got, tt.want) {
-					t.Errorf("Constraints = %#v, want %#v", tt.got, tt.want)
+				if tt.got == nil || describe(*tt.got) != describe(tt.want) {
+					t.Errorf("Constraints = %+v, want %+v", tt.got, tt.want)
 				}
 			})
 		}
