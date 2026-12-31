@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package cer implements the ASN.1 Canonical Encoding Rules (CER). The
 // Canonical Encoding Rules are defined in [Rec. ITU-T X.690].
 //

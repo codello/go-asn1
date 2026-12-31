@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package options contains the options that the asn1 packages share. It is not
 // part of the public API. The asn1 package declares public aliases of [Option]
 // and [Options]. The other packages declare the functions for setting options.

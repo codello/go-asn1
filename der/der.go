@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package der implements the ASN.1 Distinguished Encoding Rules (DER). The
 // Distinguished Encoding Rules are defined in [Rec. ITU-T X.690].
 //

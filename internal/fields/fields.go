@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package fields parses the asn1 struct tags and the fields of struct types. It
 // does not import the asn1 package, so that the asn1 package can use it. The
 // type parameter T is asn1.Tag.

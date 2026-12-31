@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package ber implements the ASN.1 Basic Encoding Rules (BER) as specified in
 // [Rec. ITU-T X.690].
 // See also “[A Layman's Guide to a Subset of ASN.1, BER, and DER]”.

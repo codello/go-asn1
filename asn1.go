@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package asn1 provides a way to describe ASN.1 data structures as defined in
 // [Rec. ITU-T X.680] in Go. Encoding and decoding of data values using specific
 // encoding rules is implemented in subpackages of this module.

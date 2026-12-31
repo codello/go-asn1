@@ -116,3 +116,5 @@ See the [package documentation](https://pkg.go.dev/codello.dev/asn1) for full de
 If you encounter a bug or are missing a feature, please do open an issue.
 
 Pull requests are also very welcome, for example to add support for additional encoding rules or ASN.1 features.
+
+By submitting a pull request, you agree that your contributions are licensed under the [MIT License](LICENSE).

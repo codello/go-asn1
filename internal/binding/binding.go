@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package binding maps Go types to ASN.1 [asn1.Schema] definitions for
 // encoding rules. It contains the shared logic for all encoding rules.
 //

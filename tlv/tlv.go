@@ -1,7 +1,3 @@
-// Copyright 2026 Kim Wittenburg. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
 // Package tlv implements streaming encoding and decoding of the
 // tag-length-value (TLV) format used by the Basic Encoding Rules (BER) and
 // related encoding rules as specified in [Rec. ITU-T X.690].
