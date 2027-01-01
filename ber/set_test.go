@@ -65,8 +65,9 @@ func (setWithDefault) ASN1Schema() *asn1.Schema {
 
 func TestSet_Order(t *testing.T) {
 	t.Parallel()
-	// Declaration order is intentionally reverse of canonical X.680 8.6 order:
-	// PRIVATE 0 > CONTEXT 1 > CONTEXT 0 > APPLICATION 2 > UNIVERSAL 2.
+	// Declaration order is intentionally reverse of canonical tag order (Rec.
+	// ITU-T X.680, section 8.6): PRIVATE 0 > CONTEXT 1 > CONTEXT 0 >
+	// APPLICATION 2 > UNIVERSAL 2.
 	type classSet struct {
 		asn1.Set
 		Priv int `asn1:"private,tag:0"`

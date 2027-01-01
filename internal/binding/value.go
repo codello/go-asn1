@@ -374,7 +374,7 @@ func (v Value) Equal(other Value) bool {
 
 // EqualFor reports whether v and other represent the same abstract ASN.1 value
 // under schema s. If s is a BIT STRING with named bits, trailing zero bits are
-// ignored (Rec. ITU-T X.680, section 22.6).
+// ignored (Rec. ITU-T X.680, section 22.7).
 func (v Value) EqualFor(other Value, s *asn1.Schema) bool {
 	switch v.kind {
 	case KindInt64, KindUint64, KindBigInt:

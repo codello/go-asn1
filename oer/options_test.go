@@ -153,11 +153,8 @@ func TestRequireMinimalIntegers_Quantity(t *testing.T) {
 
 func TestRequireSortedSetOf(t *testing.T) {
 	t.Parallel()
-	// Compare right-zero-padded encodings per X.696 §31.8:
-	// - {0x02, 0x01, 0x00} vs {0x01, 0x02}: 0x01 < 0x02 so len-1 {0x02} sorts before len-2 {0x01, 0x00}.
-	// With fixed-size OCTET STRINGs of different lengths inside a CHOICE, or
-	// variable-size OCTET STRINGs where a shorter element shares a prefix with a
-	// longer element, zero-padding determines order.
+	// The order is that of the encodings (Rec. ITU-T X.696, section 31.8). Thus
+	// the length determinant puts {0x02} before {0x01, 0x00}.
 	set := asn1.SetOf[[]byte]{
 		{0x02},
 		{0x01, 0x05},

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"testing"
+	"time"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/oer"
@@ -313,5 +314,56 @@ func TestAllocs(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	})
+
+	t.Run("X690Contents", func(t *testing.T) {
+		type allocContents struct {
+			OID    asn1.ObjectIdentifier
+			Rel    asn1.RelativeOID
+			Real   float64
+			String string
+			BMP    asn1.BMPString
+			Time   asn1.GeneralizedTime
+		}
+		v := allocContents{
+			OID:    asn1.ObjectIdentifier{1, 2, 840, 113549},
+			Rel:    asn1.RelativeOID{8571, 3},
+			Real:   1.5,
+			String: "hello",
+			BMP:    "hello",
+			Time:   asn1.GeneralizedTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.UTC)),
+		}
+		if err := oer.MarshalWrite(io.Discard, &v, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.MarshalWrite(io.Discard, &v, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("Real", func(t *testing.T) {
+		binary32 := asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: &asn1.Constraints{
+			Base:     2,
+			Mantissa: asn1.Bounds{Lower: -99999, Upper: 99999},
+			Exponent: asn1.Bounds{Lower: -20, Upper: 20},
+		}})
+		v := 1.5
+		for _, opts := range [][]asn1.Option{{oer.Canonical}, {oer.Canonical, binary32}} {
+			data, err := oer.Marshal(&v, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var dst float64
+			assertZeroAllocs(t, func() {
+				if err := oer.MarshalWrite(io.Discard, &v, opts...); err != nil {
+					t.Fatal(err)
+				}
+				if err := oer.Unmarshal(data, &dst, opts...); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
 	})
 }

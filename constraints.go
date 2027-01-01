@@ -82,8 +82,8 @@ func (c Constraints) EffectiveSize() Bounds {
 }
 
 // Merge returns the result of applying other after c in serial order (Rec.
-// ITU-T X.680, sections 50.10 to 50.11 and 52.5; X.691, B.2.3.2; X.696, 8.2.3).
-// Serial application removes any extensibility from c.
+// ITU-T X.680, sections 50.10 to 50.11 and 52.5; X.691, section B.2.3.2; X.696,
+// section 8.2.3). Serial application removes any extensibility from c.
 //
 // Merge does not modify c or other. It returns an error if either value is
 // invalid or if any intersection is empty.

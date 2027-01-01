@@ -303,7 +303,8 @@ func (cc *compiledConstraints) validateMaxSize(n int) error {
 // cc's size bounds.
 func (cc *compiledConstraints) validateBitStringSize(val Value) error {
 	if cc.namedBits {
-		// Trailing zero bits are insignificant for named bits (X.680 §22.7).
+		// Trailing zero bits are insignificant for named bits (Rec. ITU-T
+		// X.680, section 22.7).
 		if u, _, ok := val.BitStringUint(); ok {
 			return cc.validateMaxSize(bits.Len64(u))
 		}

@@ -17,8 +17,8 @@ package oer
 import "codello.dev/asn1"
 
 // RawValue holds the unframed OER encoding of an open type value (Rec. ITU-T
-// X.696, clause 30), without its outer length determinant. During encoding, the
-// length determinant is added automatically. During decoding, the length
+// X.696, section 30), without its outer length determinant. During encoding,
+// the length determinant is added automatically. During decoding, the length
 // determinant is removed and the contained octets are stored unchanged.
 type RawValue []byte
 
@@ -37,3 +37,23 @@ const (
 	// call.
 	maxZeroWidthElements = 65536
 )
+
+// Internal performance parameters.
+const (
+	// maxPooledBufSize limits memory retained by pooled encode/decode buffers.
+	maxPooledBufSize = 64 << 10
+
+	// maxReadChunk bounds the initial allocation per read iteration on streaming
+	// readers so untrusted lengths cannot trigger OOM before hitting EOF.
+	maxReadChunk = 4096
+)
+
+// bitmap is a presence bitmap. Bit 0 is the most significant bit of the first
+// octet.
+type bitmap []byte
+
+// get reports whether bit i is set. Bits past the end of b are not set.
+func (b bitmap) get(i int) bool { return i/8 < len(b) && b[i/8]&(0x80>>(i%8)) != 0 }
+
+// set sets bit i, which must be within b.
+func (b bitmap) set(i int) { b[i/8] |= 0x80 >> (i % 8) }

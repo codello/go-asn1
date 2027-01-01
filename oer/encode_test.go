@@ -181,8 +181,9 @@ func TestMarshalSequence(t *testing.T) {
 
 	t.Run("AllOptionalExtensionGroupAbsent", func(t *testing.T) {
 		t.Parallel()
-		// X.696 §16.5.3: if all components in an ExtensionAdditionGroup are
-		// OPTIONAL/DEFAULT and absent, the group bit is 0 and no open type is written.
+		// Rec. ITU-T X.696, section 16.5.3: if all components in an
+		// ExtensionAdditionGroup are OPTIONAL/DEFAULT and absent, the group bit
+		// is 0 and no open type is written.
 		type allOptGroup struct {
 			X *bool `asn1:"optional"`
 			Y *bool `asn1:"optional"`
@@ -212,7 +213,7 @@ func TestMarshalSet(t *testing.T) {
 			asn1.Choice
 			Root *bool `asn1:"tag:5"`
 			asn1.Extensible
-			Ext *[]byte `asn1:"tag:1"` // extension tag [1] must NOT affect SET root sorting (X.696 §18.2)
+			Ext *[]byte `asn1:"tag:1"` // extension tag [1] must NOT affect SET root sorting (Rec. ITU-T X.696, section 18.2)
 		}
 		type S struct {
 			asn1.Set
@@ -270,8 +271,8 @@ func TestMarshalList(t *testing.T) {
 
 	t.Run("SizeConstraintDoesNotOmitQuantity", func(t *testing.T) {
 		t.Parallel()
-		// X.696 §17: SIZE constraint on SEQUENCE OF is validated, but quantity
-		// is ALWAYS encoded on the wire.
+		// Rec. ITU-T X.696, section 17: SIZE constraint on SEQUENCE OF is
+		// validated, but quantity is ALWAYS encoded on the wire.
 		opt := asn1.WithConstraints(asn1.Constraints{Size: asn1.Bounds{Lower: 2, Upper: 2}})
 		roundTripCheck(t, []bool{true, false}, []byte{0x01, 0x02, 0xFF, 0x00}, opt)
 		if _, err := oer.Marshal([]bool{true}, opt); err == nil {
@@ -390,7 +391,8 @@ func TestMarshalChoice(t *testing.T) {
 
 	t.Run("NestedUntaggedChoiceDoubleTag", func(t *testing.T) {
 		t.Parallel()
-		// X.696 §20.1 Note 3: nested untagged CHOICE repeats outermost tag.
+		// Rec. ITU-T X.696, section 20.1, Note 3: nested untagged CHOICE
+		// repeats outermost tag.
 		type Inner struct {
 			asn1.Choice
 			X *bool `asn1:"tag:5"`

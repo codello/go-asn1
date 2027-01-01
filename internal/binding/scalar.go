@@ -193,7 +193,8 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (typeBinding[C], error) {
 					if math.IsNaN(f) {
 						return errors.New("big.Float cannot represent NaN")
 					}
-					dst.SetFloat64(f)
+					// An existing precision of dst can be too small for f.
+					dst.SetPrec(0).SetFloat64(f)
 				default:
 					return fmt.Errorf("cannot assign %s to %s", x.Kind(), t)
 				}

@@ -2,6 +2,7 @@ package oer_test
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math"
@@ -273,7 +274,8 @@ func TestEnumerated(t *testing.T) {
 
 	t.Run("BasicNonMinimalVsCanonical", func(t *testing.T) {
 		t.Parallel()
-		// 0xFF (127 subsequent octets) is valid in BASIC-OER per X.696 §11.4.
+		// 0xFF (127 subsequent octets) is valid in BASIC-OER per Rec. ITU-T
+		// X.696, section 11.4.
 		long127 := make([]byte, 128)
 		long127[0] = 0xFF
 		long127[127] = 0x07
@@ -439,6 +441,220 @@ func TestBitString(t *testing.T) {
 				var se *oer.SyntaxError
 				if err := oer.Unmarshal(data, &bs); !errors.As(err, &se) {
 					t.Errorf("Unmarshal(% X) error = %v, want *oer.SyntaxError", data, err)
+				}
+			})
+		}
+	})
+}
+
+func TestObjectIdentifier(t *testing.T) {
+	t.Parallel()
+
+	roundTripCheck(t, asn1.ObjectIdentifier{1, 2, 840, 113549}, []byte{0x06, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D})
+	roundTripCheck(t, asn1.ObjectIdentifier{2, 999, 3}, []byte{0x03, 0x88, 0x37, 0x03}, oer.Canonical)
+	roundTripCheck(t, asn1.RelativeOID{8571, 3, 2}, []byte{0x04, 0xC2, 0x7B, 0x03, 0x02}, oer.Canonical)
+
+	if _, err := oer.Marshal(asn1.ObjectIdentifier{2, math.MaxUint}); !errors.As(err, new(*oer.EncodeError)) {
+		t.Errorf("Marshal(large second arc) error = %v, want *oer.EncodeError", err)
+	}
+
+	invalid := map[string][]byte{
+		"Empty":        {0x00},
+		"TruncatedArc": {0x02, 0x2A, 0x86},
+		"PaddedArc":    {0x03, 0x2A, 0x80, 0x01},
+	}
+	for name, data := range invalid {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var oid asn1.ObjectIdentifier
+			if err := oer.Unmarshal(data, &oid); err == nil {
+				t.Errorf("Unmarshal(% X) into ObjectIdentifier succeeded, want error", data)
+			}
+			var rel asn1.RelativeOID
+			if err := oer.Unmarshal(data, &rel); err == nil {
+				t.Errorf("Unmarshal(% X) into RelativeOID succeeded, want error", data)
+			}
+		})
+	}
+}
+
+func TestReal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("RoundTrip", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			val  float64
+			want []byte
+		}{
+			"Zero":         {0, []byte{0x00}},
+			"NegativeZero": {math.Copysign(0, -1), []byte{0x01, 0x43}},
+			"Inf":          {math.Inf(1), []byte{0x01, 0x40}},
+			"NegativeInf":  {math.Inf(-1), []byte{0x01, 0x41}},
+			"One":          {1, []byte{0x03, 0x80, 0x00, 0x01}},
+			"Fraction":     {-1.5, []byte{0x03, 0xC0, 0xFF, 0x03}},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				roundTripCheck(t, tc.val, tc.want)
+				roundTripCheck(t, float32(tc.val), tc.want, oer.Canonical)
+
+				var got big.Float
+				if err := oer.Unmarshal(tc.want, &got); err != nil {
+					t.Fatalf("Unmarshal() into big.Float error = %v", err)
+				}
+				if f, _ := got.Float64(); f != tc.val || math.Signbit(f) != math.Signbit(tc.val) {
+					t.Errorf("Unmarshal() into big.Float = %v, want %v", f, tc.val)
+				}
+				if data, err := oer.Marshal(&got); err != nil || !bytes.Equal(data, tc.want) {
+					t.Errorf("Marshal(big.Float) = (% X, %v), want % X", data, err, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("NaN", func(t *testing.T) {
+		t.Parallel()
+		want := []byte{0x01, 0x42}
+		if got, err := oer.Marshal(math.NaN()); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("Marshal(NaN) = (% X, %v), want % X", got, err, want)
+		}
+		var f float64
+		if err := oer.Unmarshal(want, &f); err != nil || !math.IsNaN(f) {
+			t.Errorf("Unmarshal(NaN) = (%v, %v), want NaN", f, err)
+		}
+		if err := oer.Unmarshal(want, new(big.Float)); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(NaN) into big.Float error = %v, want *oer.StructuralError", err)
+		}
+	})
+
+	t.Run("DecodeErrors", func(t *testing.T) {
+		t.Parallel()
+		var f float32
+		// 2^128
+		if err := oer.Unmarshal([]byte{0x04, 0x81, 0x00, 0x80, 0x01}, &f); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(2^128) into float32 error = %v, want *oer.StructuralError", err)
+		}
+		invalid := map[string][]byte{
+			"EvenMantissa":    {0x03, 0x80, 0x00, 0x02},
+			"TrailingSpecial": {0x02, 0x40, 0x00},
+			"DecimalNR1":      {0x02, 0x01, '1'},
+		}
+		for name, data := range invalid {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var f float64
+				if err := oer.Unmarshal(data, &f); !errors.As(err, new(*oer.SyntaxError)) {
+					t.Errorf("Unmarshal(% X) error = %v, want *oer.SyntaxError", data, err)
+				}
+			})
+		}
+	})
+}
+
+func TestCharString(t *testing.T) {
+	t.Parallel()
+
+	roundTripCheck(t, "", []byte{0x00})
+	roundTripCheck(t, "h\u00e9", []byte{0x03, 'h', 0xC3, 0xA9}, oer.Canonical)
+	roundTripCheck(t, asn1.NumericString("1 2"), []byte{0x03, '1', ' ', '2'})
+	roundTripCheck(t, asn1.PrintableString("Ab"), []byte{0x02, 'A', 'b'})
+	roundTripCheck(t, asn1.IA5String("a@b"), []byte{0x03, 'a', '@', 'b'})
+	roundTripCheck(t, asn1.VisibleString("a~"), []byte{0x02, 'a', '~'})
+	roundTripCheck(t, asn1.BMPString("a\u20ac"), []byte{0x04, 0x00, 'a', 0x20, 0xAC}, oer.Canonical)
+	roundTripCheck(t, asn1.UniversalString("a\U0001F600"), []byte{0x08, 0, 0, 0, 'a', 0x00, 0x01, 0xF6, 0x00}, oer.Canonical)
+	roundTripCheck(t, "\xE4", []byte{0x01, 0xE4}, asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinTeletexString}))
+
+	// The length determinant counts octets, not characters.
+	long := asn1.BMPString(bytes.Repeat([]byte("a"), 64))
+	roundTripCheck(t, long, append([]byte{0x81, 0x80}, bytes.Repeat([]byte{0x00, 'a'}, 64)...), oer.Canonical)
+
+	invalid := map[string]struct {
+		dst  any
+		data []byte
+	}{
+		"UTF8":              {new(asn1.UTF8String), []byte{0x01, 0xFF}},
+		"Numeric":           {new(asn1.NumericString), []byte{0x01, 'a'}},
+		"Visible":           {new(asn1.VisibleString), []byte{0x01, '\n'}},
+		"BMPOddLength":      {new(asn1.BMPString), []byte{0x03, 0x00, 'a', 0x00}},
+		"BMPSurrogate":      {new(asn1.BMPString), []byte{0x02, 0xD8, 0x00}},
+		"UniversalLength":   {new(asn1.UniversalString), []byte{0x02, 0x00, 'a'}},
+		"UniversalTooLarge": {new(asn1.UniversalString), []byte{0x04, 0x00, 0x11, 0x00, 0x00}},
+	}
+	for name, tc := range invalid {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := oer.Unmarshal(tc.data, tc.dst); !errors.As(err, new(*oer.SyntaxError)) {
+				t.Errorf("Unmarshal(% X) error = %v, want *oer.SyntaxError", tc.data, err)
+			}
+		})
+	}
+}
+
+func TestTime(t *testing.T) {
+	t.Parallel()
+	contents := func(s string) []byte { return append([]byte{byte(len(s))}, s...) }
+	utc := time.Date(2019, 8, 29, 15, 12, 3, 0, time.UTC)
+	local := time.Date(2019, 8, 29, 15, 12, 3, 0, asn1.LocalTime)
+	cest := utc.In(time.FixedZone("", 2*60*60))
+
+	roundTripCheck(t, asn1.Time(utc), contents("2019-08-29T15:12:03Z"), oer.Canonical)
+	roundTripCheck(t, asn1.Time(local), contents("2019-08-29T15:12:03"), oer.Canonical)
+	roundTripCheck(t, asn1.UTCTime(utc), contents("190829151203Z"), oer.Canonical)
+	roundTripCheck(t, asn1.GeneralizedTime(utc.Add(time.Second/2)), contents("20190829151203.5Z"), oer.Canonical)
+	roundTripCheck(t, asn1.GeneralizedTime(local), contents("20190829151203"))
+
+	t.Run("CanonicalTimes", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			val              any
+			basic, canonical string
+		}{
+			"UTCTime":         {asn1.UTCTime(cest), "190829171203+0200", "190829151203Z"},
+			"GeneralizedTime": {asn1.GeneralizedTime(cest), "20190829171203+0200", "20190829151203Z"},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if got, err := oer.Marshal(tc.val); err != nil || !bytes.Equal(got, contents(tc.basic)) {
+					t.Errorf("Marshal() = (%q, %v), want %q", got, err, tc.basic)
+				}
+				if got, err := oer.Marshal(tc.val, oer.Canonical); err != nil || !bytes.Equal(got, contents(tc.canonical)) {
+					t.Errorf("Marshal(Canonical) = (%q, %v), want %q", got, err, tc.canonical)
+				}
+				dst := reflect.New(reflect.TypeOf(tc.val))
+				if err := oer.Unmarshal(contents(tc.basic), dst.Interface()); err != nil {
+					t.Errorf("Unmarshal() error = %v", err)
+				}
+				if err := oer.Unmarshal(contents(tc.basic), dst.Interface(), oer.Canonical); !errors.As(err, new(*oer.SyntaxError)) {
+					t.Errorf("Unmarshal(Canonical) error = %v, want *oer.SyntaxError", err)
+				}
+			})
+		}
+
+		if _, err := oer.Marshal(asn1.GeneralizedTime(local), oer.Canonical); !errors.As(err, new(*oer.EncodeError)) {
+			t.Errorf("Marshal(local time, Canonical) error = %v, want *oer.EncodeError", err)
+		}
+	})
+
+	t.Run("Invalid", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			dst any
+			s   string
+		}{
+			"Time":             {new(asn1.Time), "2019-13-01"},
+			"TimeNotDER":       {new(asn1.Time), "2019-08-29T15:12:03,5Z"},
+			"UTCTime":          {new(asn1.UTCTime), "190829"},
+			"GeneralizedTime":  {new(asn1.GeneralizedTime), "2019"},
+			"GeneralizedEmpty": {new(asn1.GeneralizedTime), ""},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				if err := oer.Unmarshal(contents(tc.s), tc.dst); !errors.As(err, new(*oer.SyntaxError)) {
+					t.Errorf("Unmarshal(%q) error = %v, want *oer.SyntaxError", tc.s, err)
 				}
 			})
 		}
@@ -710,4 +926,50 @@ func TestDuration(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestPersonnelRecord verifies the example of Rec. ITU-T X.696, Annex A.
+func TestPersonnelRecord(t *testing.T) {
+	t.Parallel()
+	type name struct {
+		GivenName  asn1.VisibleString
+		Initial    asn1.VisibleString
+		FamilyName asn1.VisibleString
+	}
+	type childInformation struct {
+		asn1.Set
+		Name        name               `asn1:"application,tag:1"`
+		DateOfBirth asn1.VisibleString `asn1:"tag:0"`
+	}
+	type personnelRecord struct {
+		asn1.Set
+		Name         name               `asn1:"application,tag:1"`
+		Title        asn1.VisibleString `asn1:"tag:0"`
+		Number       int                `asn1:"application,tag:2"`
+		DateOfHire   asn1.VisibleString `asn1:"tag:1"`
+		NameOfSpouse name               `asn1:"tag:2"`
+		// The example uses DEFAULT {}, which has the same encoding.
+		Children []childInformation `asn1:"tag:3,optional"`
+	}
+
+	record := personnelRecord{
+		Name:         name{"John", "P", "Smith"},
+		Title:        "Director",
+		Number:       51,
+		DateOfHire:   "19710917",
+		NameOfSpouse: name{"Mary", "T", "Smith"},
+		Children: []childInformation{
+			{Name: name{"Ralph", "T", "Smith"}, DateOfBirth: "19571111"},
+			{Name: name{"Susan", "B", "Jones"}, DateOfBirth: "19590717"},
+		},
+	}
+	want, err := hex.DecodeString("" +
+		"80044A6F686E015005536D6974680133084469726563746F72083139373130393" +
+		"137044D617279015405536D69746801020552616C7068015405536D69746808" +
+		"313935373131313105537573616E0142054A6F6E6573083139353930373137")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTripCheck(t, record, want)
+	roundTripCheck(t, record, want, oer.Canonical)
 }

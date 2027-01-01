@@ -10,10 +10,12 @@ import (
 	"math/bits"
 	"reflect"
 	"time"
+	"unicode/utf8"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
+	"codello.dev/asn1/internal/x690"
 )
 
 // encodeScalar encodes a scalar value dv under binding b into e.buf.
@@ -34,24 +36,42 @@ func (e *encodeState) encodeScalar(b binding.Binding[*oerCodec], dv reflect.Valu
 	case asn1.BuiltinInteger:
 		e.encodeInt(b, val)
 	case asn1.BuiltinEnumerated:
-		if err := e.encodeEnumerated(val); err != nil {
-			return &EncodeError{dv, err}
-		}
+		err = e.encodeEnumerated(val)
 	case asn1.BuiltinBitString:
 		e.encodeBitString(b, val)
 	case asn1.BuiltinNull:
-		// NULL encodes to zero octets (Rec. ITU-T X.696, clause 15).
+		// NULL encodes to zero octets (Rec. ITU-T X.696, section 15).
 	case asn1.BuiltinOctetString:
 		e.encodeOctetString(b, val)
+	case asn1.BuiltinOID:
+		err = e.encodeOID(val.OID())
+	case asn1.BuiltinReal:
+		err = e.encodeReal(b, val)
+	case asn1.BuiltinRelativeOID:
+		err = e.encodeRelativeOID(val.RelativeOID())
+	case asn1.BuiltinUTF8String,
+		asn1.BuiltinNumericString,
+		asn1.BuiltinPrintableString,
+		asn1.BuiltinTeletexString,
+		asn1.BuiltinVideotexString,
+		asn1.BuiltinIA5String,
+		asn1.BuiltinGraphicString,
+		asn1.BuiltinVisibleString,
+		asn1.BuiltinGeneralString,
+		asn1.BuiltinUniversalString,
+		asn1.BuiltinBMPString:
+		e.encodeCharString(b, val.Str())
+	case asn1.BuiltinTime, asn1.BuiltinUTCTime, asn1.BuiltinGeneralizedTime:
+		err = e.encodeTime(b.Schema.Builtin, val.Time())
 	case asn1.BuiltinDate, asn1.BuiltinTimeOfDay, asn1.BuiltinDateTime:
 		e.encodeDateTime(b.Schema.Builtin, val.Time())
 	case asn1.BuiltinDuration:
 		e.encodeDuration(val.Duration())
 	default:
-		return &asn1.UnsupportedTypeError{
-			Type: b.Type,
-			Err:  fmt.Errorf("oer: %s not implemented yet", b.Schema.Builtin),
-		}
+		return &asn1.UnsupportedTypeError{Type: b.Type}
+	}
+	if err != nil {
+		return &EncodeError{dv, err}
 	}
 	return nil
 }
@@ -60,6 +80,7 @@ func (e *encodeState) encodeScalar(b binding.Binding[*oerCodec], dv reflect.Valu
 func (d *decodeState) decodeScalar(b binding.Binding[*oerCodec], dv reflect.Value) error {
 	off := d.r.Offset()
 	var val binding.Value
+	var wireBase int
 	var err error
 	switch b.Schema.Builtin {
 	case asn1.BuiltinBoolean:
@@ -74,20 +95,42 @@ func (d *decodeState) decodeScalar(b binding.Binding[*oerCodec], dv reflect.Valu
 		val = binding.NullValue()
 	case asn1.BuiltinOctetString:
 		val, err = d.decodeOctetString(b, dv)
+	case asn1.BuiltinOID:
+		val, err = d.decodeOID(b.Type)
+	case asn1.BuiltinReal:
+		val, wireBase, err = d.decodeReal(b)
+	case asn1.BuiltinRelativeOID:
+		val, err = d.decodeRelativeOID(b.Type)
+	case asn1.BuiltinUTF8String,
+		asn1.BuiltinNumericString,
+		asn1.BuiltinPrintableString,
+		asn1.BuiltinTeletexString,
+		asn1.BuiltinVideotexString,
+		asn1.BuiltinIA5String,
+		asn1.BuiltinGraphicString,
+		asn1.BuiltinVisibleString,
+		asn1.BuiltinGeneralString,
+		asn1.BuiltinUniversalString,
+		asn1.BuiltinBMPString:
+		val, err = d.decodeCharString(b)
+	case asn1.BuiltinTime, asn1.BuiltinUTCTime, asn1.BuiltinGeneralizedTime:
+		val, err = d.decodeTime(b)
 	case asn1.BuiltinDate, asn1.BuiltinTimeOfDay, asn1.BuiltinDateTime:
 		val, err = d.decodeDateTime(b)
 	case asn1.BuiltinDuration:
 		val, err = d.decodeDuration(b.Type)
 	default:
-		return &asn1.InvalidDecodeError{
-			Value: dv,
-			Err:   fmt.Errorf("oer: %s not implemented yet", b.Schema.Builtin),
-		}
+		return &asn1.InvalidDecodeError{Value: dv}
 	}
 	if err != nil {
 		return err
 	}
-	if err := b.ValidateValue(val); err != nil {
+	if b.Schema.Builtin == asn1.BuiltinReal {
+		err = b.ValidateRealValue(val, wireBase)
+	} else {
+		err = b.ValidateValue(val)
+	}
+	if err != nil {
 		return &StructuralError{Type: b.Type, ByteOffset: off, Err: err}
 	}
 	if err := b.Set(dv, val); err != nil {
@@ -96,10 +139,19 @@ func (d *decodeState) decodeScalar(b binding.Binding[*oerCodec], dv reflect.Valu
 	return nil
 }
 
+// contentsError returns the error for contents octets that package x690 cannot
+// decode into the Go type typ. off is the offset of the data value.
+func contentsError(off int64, typ reflect.Type, err error) error {
+	if _, ok := errors.AsType[x690.RangeError](err); ok {
+		return &StructuralError{Type: typ, ByteOffset: off, Err: err}
+	}
+	return &SyntaxError{ByteOffset: off, Err: err}
+}
+
 //region [UNIVERSAL 1] BOOLEAN
 
-// encodeBool encodes a BOOLEAN value into e.buf (Rec. ITU-T X.696, clause 9 and
-// section 31.3).
+// encodeBool encodes a BOOLEAN value into e.buf (Rec. ITU-T X.696, sections 9
+// and 31.3).
 func (e *encodeState) encodeBool(v bool) {
 	if !v {
 		e.writeByte(0x00)
@@ -108,8 +160,8 @@ func (e *encodeState) encodeBool(v bool) {
 	e.writeByte(cmp.Or(options.TrueByte(e.opts), 0xFF))
 }
 
-// decodeBool decodes a BOOLEAN value from d (Rec. ITU-T X.696, clause 9 and
-// section 31.3).
+// decodeBool decodes a BOOLEAN value from d (Rec. ITU-T X.696, sections 9 and
+// 31.3).
 func (d *decodeState) decodeBool() (binding.Value, error) {
 	off := d.r.Offset()
 	bt, err := d.r.ReadByte()
@@ -169,8 +221,8 @@ func intLen(val binding.Value, signed bool) int {
 	return max(1, (n+7)/8)
 }
 
-// encodeInt encodes an INTEGER value into e.buf (Rec. ITU-T X.696, clause 10
-// and section 31.4).
+// encodeInt encodes an INTEGER value into e.buf (Rec. ITU-T X.696, sections 10
+// and 31.4).
 func (e *encodeState) encodeInt(b binding.Binding[*oerCodec], val binding.Value) {
 	size, signed := intFormat(b)
 	if size == 0 {
@@ -220,8 +272,8 @@ func (e *encodeState) writeInt(val binding.Value, n int) {
 	}
 }
 
-// decodeInt decodes an INTEGER value from d (Rec. ITU-T X.696, clause 10 and
-// section 31.4).
+// decodeInt decodes an INTEGER value from d (Rec. ITU-T X.696, sections 10 and
+// 31.4).
 func (d *decodeState) decodeInt(b binding.Binding[*oerCodec]) (binding.Value, error) {
 	size, signed := intFormat(b)
 	if size == 0 {
@@ -244,7 +296,7 @@ func (d *decodeState) decodeInt(b binding.Binding[*oerCodec]) (binding.Value, er
 }
 
 // readVarInt reads a variable-size number with its length determinant (Rec.
-// ITU-T X.696, clause 10 and section 31.4).
+// ITU-T X.696, sections 10 and 31.4).
 func (d *decodeState) readVarInt(signed bool, kind binding.Kind, typ reflect.Type) (binding.Value, error) {
 	off := d.r.Offset()
 	n, err := d.readLengthDeterminant()
@@ -301,7 +353,7 @@ func (d *decodeState) readInt(n int, off int64, signed bool, kind binding.Kind, 
 //region [UNIVERSAL 3] BIT STRING
 
 // encodeBitString encodes a BIT STRING value into e.buf (Rec. ITU-T X.696,
-// clause 13 and section 31.6).
+// sections 13 and 31.6).
 func (e *encodeState) encodeBitString(b binding.Binding[*oerCodec], val binding.Value) {
 	var buf [8]byte
 	s := val.BitStringBuf(&buf)
@@ -327,8 +379,8 @@ func (e *encodeState) encodeBitString(b binding.Binding[*oerCodec], val binding.
 	e.buf = append(e.buf, make([]byte, n-len(data))...)
 }
 
-// decodeBitString decodes a BIT STRING value from d (Rec. ITU-T X.696, clause
-// 13 and section 31.6).
+// decodeBitString decodes a BIT STRING value from d (Rec. ITU-T X.696, sections
+// 13 and 31.6).
 func (d *decodeState) decodeBitString(b binding.Binding[*oerCodec]) (binding.Value, error) {
 	off := d.r.Offset()
 	namedBits := len(b.Schema.NamedNumbers) > 0
@@ -425,7 +477,7 @@ func (e *encodeState) encodeOctetStringAppender(b binding.Binding[*oerCodec], dv
 }
 
 // encodeOctetString encodes an OCTET STRING value into e.buf (Rec. ITU-T X.696,
-// clause 14).
+// section 14).
 func (e *encodeState) encodeOctetString(b binding.Binding[*oerCodec], val binding.Value) {
 	_, fixed := b.FixedSize()
 	if val.Kind() == binding.KindString {
@@ -444,7 +496,7 @@ func (e *encodeState) encodeOctetString(b binding.Binding[*oerCodec], val bindin
 }
 
 // decodeOctetString decodes an OCTET STRING value from d (Rec. ITU-T X.696,
-// clause 14). Returned bytes are isolated from the input buffer and pooled
+// section 14). Returned bytes are isolated from the input buffer and pooled
 // state whenever b.Set may retain them.
 func (d *decodeState) decodeOctetString(b binding.Binding[*oerCodec], dv reflect.Value) (binding.Value, error) {
 	off := d.r.Offset()
@@ -477,10 +529,129 @@ func (d *decodeState) decodeOctetString(b binding.Binding[*oerCodec], dv reflect
 
 //endregion
 
+//region [UNIVERSAL 6] OBJECT IDENTIFIER
+
+// encodeOID encodes an OBJECT IDENTIFIER value into e.buf (Rec. ITU-T X.696,
+// section 21).
+func (e *encodeState) encodeOID(oid asn1.ObjectIdentifier) error {
+	return e.withLengthDeterminant(func(e *encodeState) (err error) {
+		e.buf, err = x690.AppendOID(e.buf, oid)
+		return err
+	})
+}
+
+// decodeOID decodes an OBJECT IDENTIFIER value from d (Rec. ITU-T X.696,
+// section 21).
+func (d *decodeState) decodeOID(typ reflect.Type) (binding.Value, error) {
+	off := d.r.Offset()
+	bs, err := d.readContents()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	oid, err := x690.DecodeOID(bs)
+	if err != nil {
+		return binding.Value{}, contentsError(off, typ, err)
+	}
+	return binding.OIDValue(oid), nil
+}
+
+//endregion
+
+//region [UNIVERSAL 9] REAL
+
+// realFormat returns the number of octets of the IEEE 754 encoding of b, or 0
+// if b uses the contents octets of DER (Rec. ITU-T X.696, section 12).
+func realFormat(b binding.Binding[*oerCodec]) int {
+	minMant, maxMant := b.MantissaBounds()
+	minExp, maxExp := b.ExponentBounds()
+	if b.RealBase() != 2 || minMant == nil || maxMant == nil ||
+		minExp == nil || maxExp == nil || !minExp.IsInt64() || !maxExp.IsInt64() {
+		return 0
+	}
+	mantBits := max(minMant.BitLen(), maxMant.BitLen())
+	switch lower, upper := minExp.Int64(), maxExp.Int64(); {
+	case mantBits <= 24 && lower >= -149 && upper <= 104:
+		return 4
+	case mantBits <= 53 && lower >= -1074 && upper <= 971:
+		return 8
+	}
+	return 0
+}
+
+// encodeReal encodes a REAL value into e.buf (Rec. ITU-T X.696, section 12).
+func (e *encodeState) encodeReal(b binding.Binding[*oerCodec], val binding.Value) error {
+	size := realFormat(b)
+	if size == 0 {
+		return e.withLengthDeterminant(func(e *encodeState) error {
+			if val.Kind() == binding.KindBigFloat {
+				e.buf = x690.AppendBigReal(e.buf, val.BigFloat(), b.RealBase())
+			} else {
+				e.buf = x690.AppendReal(e.buf, val.Float64(), b.RealBase(), b.Type.Bits())
+			}
+			return nil
+		})
+	}
+
+	// The constraints make sure that the format can represent val exactly.
+	var f float64
+	if val.Kind() == binding.KindBigFloat {
+		f, _ = val.BigFloat().Float64()
+	} else {
+		f = val.Float64()
+	}
+	if math.IsNaN(f) {
+		// All NaN values are the same ASN.1 value, so they use the same encoding.
+		f = math.Float64frombits(0x7FF8 << 48)
+	}
+	if size == 4 {
+		e.buf = binary.BigEndian.AppendUint32(e.buf, math.Float32bits(float32(f)))
+	} else {
+		e.buf = binary.BigEndian.AppendUint64(e.buf, math.Float64bits(f))
+	}
+	return nil
+}
+
+// decodeReal decodes a REAL value from d (Rec. ITU-T X.696, section 12). It
+// returns the decoded value and the encoded base (2, 10, or 0 for zero and
+// special values).
+func (d *decodeState) decodeReal(b binding.Binding[*oerCodec]) (binding.Value, int, error) {
+	if size := realFormat(b); size > 0 {
+		bs, err := d.readScratch(size)
+		if err != nil {
+			return binding.Value{}, 0, err
+		}
+		if size == 4 {
+			return binding.Float64Value(float64(math.Float32frombits(binary.BigEndian.Uint32(bs)))), 2, nil
+		}
+		return binding.Float64Value(math.Float64frombits(binary.BigEndian.Uint64(bs))), 2, nil
+	}
+
+	off := d.r.Offset()
+	bs, err := d.readContents()
+	if err != nil {
+		return binding.Value{}, 0, err
+	}
+	// BASIC-OER also requires the contents octets of DER.
+	if b.Kind == binding.KindBigFloat {
+		x, base, err := x690.DecodeBigReal(bs, true)
+		if err != nil {
+			return binding.Value{}, 0, contentsError(off, b.Type, err)
+		}
+		return binding.BigFloatValue(x), base, nil
+	}
+	f, base, err := x690.DecodeReal(bs, b.Type.Bits(), true)
+	if err != nil {
+		return binding.Value{}, 0, contentsError(off, b.Type, err)
+	}
+	return binding.Float64Value(f), base, nil
+}
+
+//endregion
+
 //region [UNIVERSAL 10] ENUMERATED
 
 // encodeEnumerated encodes an ENUMERATED value into e.buf (Rec. ITU-T X.696,
-// clause 11 and section 31.5).
+// sections 11 and 31.5).
 func (e *encodeState) encodeEnumerated(val binding.Value) error {
 	n := intLen(val, true)
 	if n > 127 {
@@ -501,8 +672,8 @@ func (e *encodeState) encodeEnumerated(val binding.Value) error {
 	return nil
 }
 
-// decodeEnumerated decodes an ENUMERATED value from d (Rec. ITU-T X.696, clause
-// 11 and section 31.5).
+// decodeEnumerated decodes an ENUMERATED value from d (Rec. ITU-T X.696,
+// sections 11 and 31.5).
 func (d *decodeState) decodeEnumerated(b binding.Binding[*oerCodec]) (binding.Value, error) {
 	off := d.r.Offset()
 	b0, err := d.r.ReadByte()
@@ -524,6 +695,120 @@ func (d *decodeState) decodeEnumerated(b binding.Binding[*oerCodec]) (binding.Va
 		return binding.Value{}, &SyntaxError{ByteOffset: off, Err: errors.New("enumerated value is not minimally encoded")}
 	}
 	return val, nil
+}
+
+//endregion
+
+//region [UNIVERSAL 12] UTF8String, [UNIVERSAL 18] NumericString, [UNIVERSAL 19] PrintableString, [UNIVERSAL 22] IA5String, [UNIVERSAL 26] VisibleString, [UNIVERSAL 28] UniversalString, [UNIVERSAL 30] BMPString
+
+// charSize returns the number of octets of each character of the
+// known-multiplier character string type builtin, or 0 if builtin is another
+// type (Rec. ITU-T X.696, section 27.1).
+func charSize(builtin asn1.Builtin) int {
+	switch builtin {
+	case asn1.BuiltinNumericString, asn1.BuiltinPrintableString, asn1.BuiltinIA5String, asn1.BuiltinVisibleString:
+		return 1
+	case asn1.BuiltinBMPString:
+		return 2
+	case asn1.BuiltinUniversalString:
+		return 4
+	}
+	return 0
+}
+
+// encodeCharString encodes a character string value into e.buf (Rec. ITU-T
+// X.696, section 27).
+func (e *encodeState) encodeCharString(b binding.Binding[*oerCodec], s string) {
+	size := charSize(b.Schema.Builtin)
+	if _, fixed := b.FixedSize(); !fixed || size == 0 {
+		n := len(s)
+		if size > 1 {
+			n = size * utf8.RuneCountInString(s)
+		}
+		e.writeLengthDeterminant(n)
+	}
+	e.buf = x690.AppendString(e.buf, b.Schema.Builtin, s)
+}
+
+// decodeCharString decodes a character string value from d (Rec. ITU-T X.696,
+// section 27).
+func (d *decodeState) decodeCharString(b binding.Binding[*oerCodec]) (binding.Value, error) {
+	off := d.r.Offset()
+	var bs []byte
+	var err error
+	size := charSize(b.Schema.Builtin)
+	if n, fixed := b.FixedSize(); fixed && size > 0 {
+		bs, err = d.readScratch(n * size)
+	} else {
+		bs, err = d.readContents()
+	}
+	if err != nil {
+		return binding.Value{}, err
+	}
+	s, err := x690.DecodeString(b.Schema.Builtin, string(bs))
+	if err != nil {
+		return binding.Value{}, contentsError(off, b.Type, err)
+	}
+	return binding.StringValue(s), nil
+}
+
+//endregion
+
+//region [UNIVERSAL 13] RELATIVE-OID
+
+// encodeRelativeOID encodes a RELATIVE-OID value into e.buf (Rec. ITU-T X.696,
+// section 22).
+func (e *encodeState) encodeRelativeOID(oid asn1.RelativeOID) error {
+	return e.withLengthDeterminant(func(e *encodeState) error {
+		e.buf = x690.AppendRelativeOID(e.buf, oid)
+		return nil
+	})
+}
+
+// decodeRelativeOID decodes a RELATIVE-OID value from d (Rec. ITU-T X.696,
+// section 22).
+func (d *decodeState) decodeRelativeOID(typ reflect.Type) (binding.Value, error) {
+	off := d.r.Offset()
+	bs, err := d.readContents()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	oid, err := x690.DecodeRelativeOID(bs)
+	if err != nil {
+		return binding.Value{}, contentsError(off, typ, err)
+	}
+	return binding.RelativeOIDValue(oid), nil
+}
+
+//endregion
+
+//region [UNIVERSAL 14] TIME, [UNIVERSAL 23] UTCTime, [UNIVERSAL 24] GeneralizedTime
+
+// encodeTime encodes a TIME, UTCTime, or GeneralizedTime value into e.buf (Rec.
+// ITU-T X.696, sections 8.4.4, 29.1.6, and 31.11).
+func (e *encodeState) encodeTime(builtin asn1.Builtin, t time.Time) error {
+	return e.withLengthDeterminant(func(e *encodeState) (err error) {
+		e.buf, err = x690.AppendTime(e.buf, builtin, t, options.Test(e.opts, options.FlagCanonicalTimes))
+		return err
+	})
+}
+
+// decodeTime decodes a TIME, UTCTime, or GeneralizedTime value from d (Rec.
+// ITU-T X.696, sections 8.4.4, 29.1.6, and 31.11).
+func (d *decodeState) decodeTime(b binding.Binding[*oerCodec]) (binding.Value, error) {
+	off := d.r.Offset()
+	bs, err := d.readContents()
+	if err != nil {
+		return binding.Value{}, err
+	}
+	builtin := b.Schema.Builtin
+	// BASIC-OER also requires the contents octets of DER for TIME.
+	canonical := builtin == asn1.BuiltinTime || options.Test(d.opts, options.FlagCanonicalTimes)
+	t, err := x690.DecodeTime(builtin, string(bs), canonical)
+	if err != nil {
+		return binding.Value{}, contentsError(off, b.Type, err)
+	}
+	return binding.TimeValue(t), nil
 }
 
 //endregion

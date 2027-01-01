@@ -3,6 +3,7 @@ package oer_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"math"
 	"math/big"
 	"testing"
@@ -152,7 +153,8 @@ func TestIntegerConstraints(t *testing.T) {
 
 	t.Run("ExtensibleAndSerialConstraints", func(t *testing.T) {
 		t.Parallel()
-		// Extensible value constraint is ignored for wire layout (X.696 §10.4 Note 2).
+		// Extensible value constraint is ignored for wire layout (Rec. ITU-T
+		// X.696, section 10.4, Note 2).
 		extOpt := intSchema(&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}, Extensible: true})
 		roundTripCheck(t, int64(5), []byte{0x01, 0x05}, extOpt)
 		roundTripCheck(t, int64(128), []byte{0x02, 0x00, 0x80}, extOpt)
@@ -232,7 +234,8 @@ func TestBitStringConstraints(t *testing.T) {
 		})
 		roundTripCheck(t, uint8(0), []byte{}, opt0, oer.Canonical)
 
-		// Fixed SIZE(8) with NamedNumbers under COER: all-zero 0x00 must be accepted (§31.6 is variable-length only).
+		// Fixed SIZE(8) with NamedNumbers under COER: all-zero 0x00 must be
+		// accepted (section 31.6 is variable-length only).
 		opt8 := asn1.WithSchema(&asn1.Schema{
 			Builtin:      asn1.BuiltinBitString,
 			NamedNumbers: named,
@@ -352,4 +355,159 @@ func TestBitStringConstraints(t *testing.T) {
 			t.Errorf("COER Unmarshal(1 zero bit named) error = %v, want *oer.SyntaxError", err)
 		}
 	})
+}
+
+func TestRealConstraints(t *testing.T) {
+	t.Parallel()
+	realSchema := func(base, mantissa, minExp, maxExp int) asn1.Option {
+		c := &asn1.Constraints{Base: base, Exponent: asn1.Bounds{Lower: minExp, Upper: maxExp}}
+		if mantissa > 0 {
+			c.Mantissa = asn1.Bounds{Lower: -mantissa, Upper: mantissa}
+		}
+		return asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: c})
+	}
+	binary32 := []byte{0x3F, 0xC0, 0x00, 0x00}
+	binary64 := []byte{0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	der := []byte{0x03, 0x80, 0xFF, 0x03}
+
+	t.Run("Format", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			opt  asn1.Option
+			want []byte
+		}{
+			"SpecExample32":       {realSchema(2, 99999, -20, 20), binary32},
+			"SpecExample64":       {realSchema(2, 999999999999, -20, 20), binary64},
+			"Binary32Limits":      {realSchema(2, 1<<24-1, -149, 104), binary32},
+			"Binary32Mantissa":    {realSchema(2, 1<<24, -149, 104), binary64},
+			"Binary32MinExponent": {realSchema(2, 1<<24-1, -150, 104), binary64},
+			"Binary32MaxExponent": {realSchema(2, 1<<24-1, -149, 105), binary64},
+			"Binary64Limits":      {realSchema(2, 1<<53-1, -1074, 971), binary64},
+			"Binary64Mantissa":    {realSchema(2, 1<<53, -1074, 971), der},
+			"Binary64MinExponent": {realSchema(2, 1<<53-1, -1075, 971), der},
+			"Binary64MaxExponent": {realSchema(2, 1<<53-1, -1074, 972), der},
+			"AnyBase":             {realSchema(0, 99999, -20, 20), der},
+			"AnyMantissa":         {realSchema(2, 0, -20, 20), der},
+			"Base10":              {realSchema(10, 99999, -20, 20), []byte("\x07\x0315.E-1")},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				roundTripCheck(t, 1.5, tc.want, tc.opt)
+				roundTripCheck(t, float32(1.5), tc.want, tc.opt, oer.Canonical)
+
+				if got, err := oer.Marshal(big.NewFloat(1.5), tc.opt); err != nil || !bytes.Equal(got, tc.want) {
+					t.Errorf("Marshal(big.Float) = (% X, %v), want % X", got, err, tc.want)
+				}
+				// The precision of the destination does not limit the result.
+				got := new(big.Float).SetPrec(1)
+				if err := oer.Unmarshal(tc.want, got, tc.opt); err != nil || got.Cmp(big.NewFloat(1.5)) != 0 {
+					t.Errorf("Unmarshal() into big.Float = (%v, %v), want 1.5", got, err)
+				}
+			})
+		}
+	})
+
+	t.Run("SpecialValues", func(t *testing.T) {
+		t.Parallel()
+		single, double := realSchema(2, 1<<24-1, -149, 104), realSchema(2, 1<<53-1, -1074, 971)
+		roundTripCheck(t, 0.0, []byte{0x00, 0x00, 0x00, 0x00}, single)
+		roundTripCheck(t, math.Copysign(0, -1), []byte{0x80, 0x00, 0x00, 0x00}, single)
+		roundTripCheck(t, math.Inf(1), []byte{0x7F, 0x80, 0x00, 0x00}, single)
+		roundTripCheck(t, math.Inf(-1), []byte{0xFF, 0xF0, 0, 0, 0, 0, 0, 0}, double)
+		roundTripCheck(t, float32(math.SmallestNonzeroFloat32), []byte{0x00, 0x00, 0x00, 0x01}, single)
+		roundTripCheck(t, math.MaxFloat64, []byte{0x7F, 0xEF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, double)
+
+		nan := []byte{0x7F, 0xF8, 0, 0, 0, 0, 0, 0}
+		if got, err := oer.Marshal(math.NaN(), double); err != nil || !bytes.Equal(got, nan) {
+			t.Errorf("Marshal(NaN) = (% X, %v), want % X", got, err, nan)
+		}
+		var f float64
+		if err := oer.Unmarshal(nan, &f, double); err != nil || !math.IsNaN(f) {
+			t.Errorf("Unmarshal(NaN) = (%v, %v), want NaN", f, err)
+		}
+		if err := oer.Unmarshal(nan, new(big.Float), double); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(NaN) into big.Float error = %v, want *oer.StructuralError", err)
+		}
+	})
+
+	t.Run("Errors", func(t *testing.T) {
+		t.Parallel()
+		single, double := realSchema(2, 1<<24-1, -149, 104), realSchema(2, 1<<53-1, -1074, 971)
+		if _, err := oer.Marshal(0.1, single); !errors.As(err, new(*oer.EncodeError)) {
+			t.Errorf("Marshal(inexact value) error = %v, want *oer.EncodeError", err)
+		}
+		var f32 float32
+		data := []byte{0x7F, 0xEF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+		if err := oer.Unmarshal(data, &f32, double); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(MaxFloat64) into float32 error = %v, want *oer.StructuralError", err)
+		}
+		var f64 float64
+		if err := oer.Unmarshal(binary32, &f64, realSchema(2, 2, -20, 20)); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(mantissa out of bounds) error = %v, want *oer.StructuralError", err)
+		}
+		if err := oer.Unmarshal(der, &f64, realSchema(10, 99999, -20, 20)); !errors.As(err, new(*oer.StructuralError)) {
+			t.Errorf("Unmarshal(wrong base) error = %v, want *oer.StructuralError", err)
+		}
+		if err := oer.Unmarshal(binary32[:3], &f64, single); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("Unmarshal(truncated) error = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+func TestCharStringConstraints(t *testing.T) {
+	t.Parallel()
+	schema := func(builtin asn1.Builtin, lower, upper int) asn1.Option {
+		return asn1.WithSchema(&asn1.Schema{
+			Builtin:     builtin,
+			Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: lower, Upper: upper}},
+		})
+	}
+
+	// Only known-multiplier types have a fixed-size encoding.
+	tests := map[string]struct {
+		builtin asn1.Builtin
+		want    []byte
+	}{
+		"IA5String":       {asn1.BuiltinIA5String, []byte{'1', '2'}},
+		"VisibleString":   {asn1.BuiltinVisibleString, []byte{'1', '2'}},
+		"PrintableString": {asn1.BuiltinPrintableString, []byte{'1', '2'}},
+		"NumericString":   {asn1.BuiltinNumericString, []byte{'1', '2'}},
+		"BMPString":       {asn1.BuiltinBMPString, []byte{0, '1', 0, '2'}},
+		"UniversalString": {asn1.BuiltinUniversalString, []byte{0, 0, 0, '1', 0, 0, 0, '2'}},
+		"UTF8String":      {asn1.BuiltinUTF8String, []byte{2, '1', '2'}},
+		"TeletexString":   {asn1.BuiltinTeletexString, []byte{2, '1', '2'}},
+		"VideotexString":  {asn1.BuiltinVideotexString, []byte{2, '1', '2'}},
+		"GraphicString":   {asn1.BuiltinGraphicString, []byte{2, '1', '2'}},
+		"GeneralString":   {asn1.BuiltinGeneralString, []byte{2, '1', '2'}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			roundTripCheck(t, "12", tc.want, schema(tc.builtin, 2, 2))
+			if _, err := oer.Marshal("1", schema(tc.builtin, 2, 2)); !errors.As(err, new(*oer.EncodeError)) {
+				t.Errorf("Marshal(short string) error = %v, want *oer.EncodeError", err)
+			}
+		})
+	}
+
+	roundTripCheck(t, "", []byte{}, schema(asn1.BuiltinIA5String, 0, 0))
+	roundTripCheck(t, "12", []byte{2, '1', '2'}, schema(asn1.BuiltinIA5String, 1, 2))
+
+	var s string
+	if err := oer.Unmarshal([]byte{3, '1', '2', '3'}, &s, schema(asn1.BuiltinIA5String, 1, 2)); !errors.As(err, new(*oer.StructuralError)) {
+		t.Errorf("Unmarshal(long string) error = %v, want *oer.StructuralError", err)
+	}
+	if err := oer.Unmarshal([]byte{'1'}, &s, schema(asn1.BuiltinIA5String, 2, 2)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Errorf("Unmarshal(truncated) error = %v, want io.ErrUnexpectedEOF", err)
+	}
+
+	alphabet := asn1.WithSchema(&asn1.Schema{
+		Builtin:     asn1.BuiltinIA5String,
+		Constraints: &asn1.Constraints{Alphabet: "ab"},
+	})
+	roundTripCheck(t, "ab", []byte{2, 'a', 'b'}, alphabet)
+	if err := oer.Unmarshal([]byte{1, 'c'}, &s, alphabet); !errors.As(err, new(*oer.StructuralError)) {
+		t.Errorf("Unmarshal(character not in alphabet) error = %v, want *oer.StructuralError", err)
+	}
 }

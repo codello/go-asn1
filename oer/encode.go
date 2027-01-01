@@ -1,8 +1,10 @@
 package oer
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"math/bits"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
+	"codello.dev/asn1/internal/vlq"
 )
 
 //region error types
@@ -157,7 +160,7 @@ func (e *encodeState) encodeValuer(b binding.Binding[*oerCodec], dv reflect.Valu
 }
 
 // encodeStruct encodes a SEQUENCE or SET struct value dv (Rec. ITU-T X.696,
-// clauses 16 and 18).
+// sections 16 and 18).
 func (e *encodeState) encodeStruct(b binding.Binding[*oerCodec], dv reflect.Value) error {
 	// SETcomponents are already sorted in canonical tag order by the binding.
 	if !b.Schema.Extensible || len(b.Extensions) == 0 {
@@ -288,7 +291,7 @@ func (e *encodeState) encodeComponents(dv reflect.Value, comps1, comps2 []bindin
 	return nil
 }
 
-// encodeChoice encodes a CHOICE value dv (Rec. ITU-T X.696, clause 20).
+// encodeChoice encodes a CHOICE value dv (Rec. ITU-T X.696, section 20).
 func (e *encodeState) encodeChoice(b binding.Binding[*oerCodec], dv reflect.Value) error {
 	if b.GetChoice == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
@@ -363,7 +366,7 @@ func resolveChoiceTag(b binding.Binding[*oerCodec], v reflect.Value) (asn1.Tag, 
 }
 
 // encodeList encodes a SEQUENCE OF or SET OF value dv (Rec. ITU-T X.696,
-// clauses 17, 19, and 31.7 to 31.8).
+// sections 17, 19, and 31.7 to 31.8).
 func (e *encodeState) encodeList(b binding.Binding[*oerCodec], dv reflect.Value) error {
 	if b.Index == nil && b.Elems == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
@@ -452,13 +455,116 @@ func (e *encodeState) encodeSortedSetOf(b binding.Binding[*oerCodec], dv reflect
 	}
 
 	slices.SortStableFunc(spans, func(a, b elemSpan) int {
-		return compareZeroPadded(sub.buf[a.start:a.end], sub.buf[b.start:b.end])
+		// An encoding is never a prefix of another encoding of the same type,
+		// so the zero padding has no effect on the order.
+		return bytes.Compare(sub.buf[a.start:a.end], sub.buf[b.start:b.end])
 	})
 	e.writeQuantity(len(spans))
 	for _, sp := range spans {
 		e.writeBytes(sub.buf[sp.start:sp.end])
 	}
 	return nil
+}
+
+// writeByte appends b to e.buf.
+func (e *encodeState) writeByte(b byte) {
+	e.buf = append(e.buf, b)
+}
+
+// writeBytes appends p to e.buf.
+func (e *encodeState) writeBytes(p []byte) {
+	e.buf = append(e.buf, p...)
+}
+
+// writeString appends s to e.buf.
+func (e *encodeState) writeString(s string) {
+	e.buf = append(e.buf, s...)
+}
+
+// writeLengthDeterminant writes the minimal OER length determinant for n (Rec.
+// ITU-T X.696, section 8.6). n must be non-negative.
+func (e *encodeState) writeLengthDeterminant(n int) {
+	e.buf = appendLengthDeterminant(e.buf, n)
+}
+
+// writeQuantity writes the minimal OER quantity field for n (Rec. ITU-T X.696,
+// section 17.2). n must be non-negative.
+func (e *encodeState) writeQuantity(n int) {
+	e.buf = appendQuantity(e.buf, n)
+}
+
+// writeTag writes the OER encoding of tag (Rec. ITU-T X.696, section 8.7).
+func (e *encodeState) writeTag(tag asn1.Tag) {
+	classBits := byte(tag.Class() >> 8)
+	num := tag.Number()
+	if num < 63 {
+		e.buf = append(e.buf, classBits|byte(num))
+		return
+	}
+	e.buf = append(e.buf, classBits|0x3F)
+	e.buf = vlq.Append(e.buf, num)
+}
+
+// withLengthDeterminant runs fn and prefixes the octets appended to e.buf with
+// their OER length determinant (Rec. ITU-T X.696, section 8.6).
+func (e *encodeState) withLengthDeterminant(fn func(*encodeState) error) error {
+	start := len(e.buf)
+	e.buf = append(e.buf, 0)
+	if err := fn(e); err != nil {
+		return err
+	}
+	n := len(e.buf) - start - 1
+	if n < 128 {
+		e.buf[start] = byte(n)
+		return nil
+	}
+	var prefix [9]byte
+	e.buf = slices.Replace(e.buf, start, start+1, appendLengthDeterminant(prefix[:0], n)...)
+	return nil
+}
+
+// withQuantity runs fn and prefixes the octets appended to e.buf with the OER
+// quantity field for the count returned by fn (Rec. ITU-T X.696, section 17.2).
+func (e *encodeState) withQuantity(fn func(*encodeState) (int, error)) error {
+	start := len(e.buf)
+	e.buf = append(e.buf, 0, 0)
+	count, err := fn(e)
+	if err != nil {
+		return err
+	}
+	var prefix [9]byte
+	e.buf = slices.Replace(e.buf, start, start+2, appendQuantity(prefix[:0], count)...)
+	return nil
+}
+
+//endregion
+
+//region wire primitives
+
+// appendLengthDeterminant appends the minimal OER length determinant for n to dst (Rec.
+// ITU-T X.696, section 8.6). n must be non-negative.
+func appendLengthDeterminant(dst []byte, n int) []byte {
+	if n < 128 {
+		return append(dst, byte(n))
+	}
+	numBytes := (bits.Len64(uint64(n)) + 7) / 8
+	dst = append(dst, 0x80|byte(numBytes))
+	for shift := (numBytes - 1) * 8; shift >= 0; shift -= 8 {
+		dst = append(dst, byte(n>>shift))
+	}
+	return dst
+}
+
+// appendQuantity appends the minimal OER quantity field (length determinant +
+// variable-size unsigned integer) for n to dst (Rec. ITU-T X.696, section
+// 17.2). n must be non-negative.
+func appendQuantity(dst []byte, n int) []byte {
+	numBytes := max(1, (bits.Len64(uint64(n))+7)/8)
+	dst = append(dst, byte(numBytes))
+	for shift := (numBytes - 1) * 8; shift >= 0; shift -= 8 {
+		dst = append(dst, byte(n>>shift))
+	}
+	return dst
 }
 
 //endregion

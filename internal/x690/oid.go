@@ -11,7 +11,8 @@ import (
 // AppendOID appends the contents octets of an OBJECT IDENTIFIER to dst. oid
 // must be valid. AppendOID returns an error if the second arc is too large.
 func AppendOID(dst []byte, oid asn1.ObjectIdentifier) ([]byte, error) {
-	// The first two arcs are encoded as one number (X.690, 8.19.4).
+	// The first two arcs are encoded as one number (Rec. ITU-T X.690, section
+	// 8.19.4).
 	if oid[1] > math.MaxUint-80 {
 		return dst, errors.New("second arc too large")
 	}

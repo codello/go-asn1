@@ -17,7 +17,7 @@ var canonicalOptions = options.New(
 )
 
 // Canonical is an option that sets the options for the Canonical Octet Encoding
-// Rules (CANONICAL-OER / COER) of Rec. ITU-T X.696, clause 31.
+// Rules (CANONICAL-OER / COER) of Rec. ITU-T X.696, section 31.
 var Canonical asn1.Option = &canonicalOptions
 
 // WithTrueByte returns an option that sets the octet for the BOOLEAN value
