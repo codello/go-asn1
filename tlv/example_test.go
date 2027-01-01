@@ -64,10 +64,10 @@ func ExampleDecoder() {
 		fmt.Printf("%s = % X\n", h, val)
 	}
 	// Output:
-	// [UNIVERSAL 16]/c:7
-	// [UNIVERSAL 2]/p:1 = 2A
-	// [UNIVERSAL 12]/p:2 = 68 69
-	// EndOfContents
+	// [UNIVERSAL 16] cons l=7
+	// [UNIVERSAL 2] prim l=1 = 2A
+	// [UNIVERSAL 12] prim l=2 = 68 69
+	// EOC
 }
 
 func ExampleCopy() {

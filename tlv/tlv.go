@@ -141,16 +141,18 @@ type Header struct {
 // String returns a string representation of h.
 func (h Header) String() string {
 	if h == (Header{}) {
-		return "EndOfContents"
+		return "EOC"
 	}
 	s := h.Tag.String()
 	if h.Constructed {
-		s += "/c"
+		s += " cons"
 	} else {
-		s += "/p"
+		s += " prim"
 	}
-	s += ":" + strconv.Itoa(h.Length)
-	return s
+	if h.Length == LengthIndefinite {
+		return s + " l=inf"
+	}
+	return s + " l=" + strconv.Itoa(h.Length)
 }
 
 // HeaderSize returns the minimum number of bytes required to encode h.
