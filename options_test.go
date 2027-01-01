@@ -54,24 +54,53 @@ func TestJoinOptions(t *testing.T) {
 	}
 }
 
+func TestWithConstraints(t *testing.T) {
+	t.Parallel()
+	c1 := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}
+	c2 := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true}
+	c3 := asn1.Constraints{Value: asn1.Bounds{Lower: 2, Upper: 50}}
+	want := asn1.Constraints{Value: asn1.Bounds{Lower: 2, Upper: 10}}
+	disjoint := asn1.Constraints{Value: asn1.Bounds{Lower: 300, Upper: 400}}
+	intS := &asn1.Schema{Builtin: asn1.BuiltinInteger}
+	octets := &asn1.Schema{Builtin: asn1.BuiltinOctetString}
+
+	tests := map[string]struct {
+		got  *asn1.Constraints
+		want asn1.Constraints
+	}{
+		"Arguments":           {intS.With(asn1.WithConstraints(c1, c2, c3)).Constraints, want},
+		"Options":             {intS.With(asn1.WithConstraints(c1), asn1.WithConstraints(c2), asn1.WithConstraints(c3)).Constraints, want},
+		"Component":           {asn1.Component{Schema: intS}.With(asn1.WithConstraints(c1, c2), asn1.WithConstraints(c3)).Constraints, want},
+		"UnresolvedComponent": {asn1.Component{Schema: asn1.ComponentSchema[int]()}.With(asn1.WithConstraints(c1)).Constraints, c1},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if tt.got == nil || describe(*tt.got) != describe(tt.want) {
+				t.Errorf("Constraints = %+v, want %+v", tt.got, tt.want)
+			}
+		})
+	}
+	if intS.Constraints != nil {
+		t.Errorf("With() modified its receiver: %+v", intS.Constraints)
+	}
+
+	testPanics(t, map[string]func(){
+		"Invalid":          func() { asn1.WithConstraints(asn1.Constraints{Base: 3}) },
+		"Empty":            func() { asn1.WithConstraints(c1, disjoint) },
+		"SchemaBuiltin":    func() { octets.With(asn1.WithConstraints(c1)) },
+		"SchemaEmpty":      func() { intS.With(asn1.WithConstraints(c1), asn1.WithConstraints(disjoint)) },
+		"ComponentBuiltin": func() { asn1.Component{Schema: octets}.With(asn1.WithConstraints(c1)) },
+		"ComponentEmpty":   func() { asn1.Component{Schema: intS}.With(asn1.WithConstraints(c1), asn1.WithConstraints(disjoint)) },
+	})
+}
+
 func TestOptions_Panic(t *testing.T) {
 	t.Parallel()
-	var zeroOpts asn1.Options
-	tests := map[string]func(){
+	testPanics(t, map[string]func(){
 		"ImplicitReserved": func() { asn1.Implicit(asn1.TagReserved) },
 		"ExplicitReserved": func() { asn1.Explicit(asn1.TagReserved) },
 		"WithSchemaNil":    func() { asn1.WithSchema(nil) },
-		"GetOptionInvalid": func() { asn1.GetOption(zeroOpts, func(bool) asn1.Option { return nil }) },
-	}
-	for name, fn := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			defer func() {
-				if recover() == nil {
-					t.Error("expected panic")
-				}
-			}()
-			fn()
-		})
-	}
+		"GetOptionInvalid": func() { asn1.GetOption(asn1.Options{}, func(bool) asn1.Option { return nil }) },
+	})
 }

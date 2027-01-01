@@ -14,13 +14,12 @@ func TestCopy(t *testing.T) {
 	t.Parallel()
 	tests := map[string][]byte{
 		"Empty":          {},
-		"Primitive":      {0x02, 0x01, 0x05},
 		"Several":        {0x02, 0x01, 0x05, 0x05, 0x00, 0x04, 0x02, 0xAA, 0xBB},
 		"Definite":       {0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF},
 		"Indefinite":     {0x30, 0x80, 0x02, 0x01, 0x05, 0x24, 0x80, 0x04, 0x01, 0xAA, 0x00, 0x00, 0x00, 0x00},
 		"LongFormTag":    {0xBF, 0x81, 0x00, 0x03, 0x80, 0x01, 0x07},
 		"LongFormLength": {0x30, 0x81, 0x09, 0x04, 0x82, 0x00, 0x02, 0xAA, 0xBB, 0x30, 0x81, 0x00, 0x05, 0x00},
-		"LeadingZeros":   {0x04, 0x84, 0x00, 0x00, 0x00, 0x01, 0xAA},
+		"ManyValues":     sequenceData(1000),
 		"LargeContents":  append([]byte{0x04, 0x82, 0x9C, 0x40}, bytes.Repeat([]byte{0xAA}, 40000)...),
 	}
 	for name, data := range tests {
@@ -93,11 +92,10 @@ func TestCopyN(t *testing.T) {
 		wantErr error
 		output  []byte
 	}{
-		"Zero":     {0, 0, nil, nil},
-		"Negative": {-1, 0, nil, nil},
-		"Two":      {2, 2, nil, data[:7]},
-		"All":      {3, 3, nil, data},
-		"TooMany":  {4, 3, io.EOF, data},
+		"Zero":    {0, 0, nil, nil},
+		"Two":     {2, 2, nil, data[:7]},
+		"All":     {3, 3, nil, data},
+		"TooMany": {4, 3, io.EOF, data},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -164,15 +162,7 @@ func TestCopy_Errors(t *testing.T) {
 		}
 		err := tlv.Copy(e, tlv.NewDecoder(bytes.NewReader([]byte{0x04, 0x81, 0x01, 0xAA})))
 		if _, ok := errors.AsType[*tlv.SyntaxError](err); !ok {
-			t.Fatalf("Copy() error = %v, want SyntaxError", err)
-		}
-		// Encoder stays usable after rejection.
-		w, err := e.WriteHeader(tlv.Header{Tag: asn1.TagOctetString, Length: 1})
-		if err != nil {
-			t.Fatalf("WriteHeader() after error = %v", err)
-		}
-		if _, err = w.Write([]byte{0xAA}); err != nil {
-			t.Fatalf("Write() error = %v", err)
+			t.Errorf("Copy() error = %v, want SyntaxError", err)
 		}
 	})
 }

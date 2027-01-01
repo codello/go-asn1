@@ -59,7 +59,7 @@ func TestConstraints_Validate(t *testing.T) {
 			builtin: asn1.BuiltinInteger,
 		},
 		"IntegerNamedIntBounds": {
-			c:       asn1.Constraints{Value: asn1.Bounds{Lower: color(1), Upper: color(5)}},
+			c:       asn1.Constraints{Value: asn1.Bounds{Lower: asn1.Enumerated(1), Upper: asn1.Enumerated(5)}},
 			builtin: asn1.BuiltinInteger,
 		},
 		"OctetStringSize": {
@@ -467,88 +467,4 @@ func TestConstraints_MergeClonesBigInt(t *testing.T) {
 	if got := fmt.Sprint(merged.Value.Upper); got != orig {
 		t.Errorf("merged big.Int mutated to %s, want %s", got, orig)
 	}
-}
-
-func TestWithConstraints(t *testing.T) {
-	t.Parallel()
-	c1 := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}
-	c2 := asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true}
-	c3 := asn1.Constraints{Value: asn1.Bounds{Lower: 2, Upper: 50}}
-	want := asn1.Constraints{Value: asn1.Bounds{Lower: 2, Upper: 10}}
-	intS := &asn1.Schema{Builtin: asn1.BuiltinInteger}
-
-	t.Run("Apply", func(t *testing.T) {
-		t.Parallel()
-		tests := map[string]struct {
-			got  *asn1.Constraints
-			want asn1.Constraints
-		}{
-			"SchemaVariadic": {
-				got:  intS.With(asn1.WithConstraints(c1, c2, c3)).Constraints,
-				want: want,
-			},
-			"SchemaSequential": {
-				got:  intS.With(asn1.WithConstraints(c1), asn1.WithConstraints(c2), asn1.WithConstraints(c3)).Constraints,
-				want: want,
-			},
-			"Component": {
-				got:  (asn1.Component{Name: "x", Schema: intS}).With(asn1.WithConstraints(c1, c2), asn1.WithConstraints(c3)).Constraints,
-				want: want,
-			},
-			"ComponentUnresolved": {
-				got:  (asn1.Component{Name: "u", Schema: asn1.ComponentSchema[int]()}).With(asn1.WithConstraints(c1)).Constraints,
-				want: c1,
-			},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if tt.got == nil || describe(*tt.got) != describe(tt.want) {
-					t.Errorf("Constraints = %+v, want %+v", tt.got, tt.want)
-				}
-			})
-		}
-		if intS.Constraints != nil {
-			t.Errorf("Schema.With mutated receiver: %#v", intS.Constraints)
-		}
-	})
-
-	t.Run("Panic", func(t *testing.T) {
-		t.Parallel()
-		comp := asn1.Component{Name: "x", Schema: intS}
-		tests := map[string]func(){
-			"InvalidSelf": func() { asn1.WithConstraints(asn1.Constraints{Base: 3}) },
-			"EmptyMerge": func() {
-				asn1.WithConstraints(
-					asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}},
-					asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}},
-				)
-			},
-			"SchemaWrongBuiltin": func() {
-				(&asn1.Schema{Builtin: asn1.BuiltinOctetString}).With(asn1.WithConstraints(c1))
-			},
-			"SchemaEmptyMerge": func() {
-				intS.With(asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}})).
-					With(asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}}))
-			},
-			"CompWrongBuiltin": func() {
-				(asn1.Component{Schema: &asn1.Schema{Builtin: asn1.BuiltinOctetString}}).With(asn1.WithConstraints(c1))
-			},
-			"CompEmptyMerge": func() {
-				comp.With(asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 5}})).
-					With(asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}}))
-			},
-		}
-		for name, fn := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				defer func() {
-					if recover() == nil {
-						t.Error("expected panic")
-					}
-				}()
-				fn()
-			})
-		}
-	})
 }

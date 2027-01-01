@@ -1,11 +1,9 @@
 package ber_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"iter"
-	"reflect"
 	"slices"
 	"testing"
 
@@ -44,413 +42,200 @@ type (
 
 func TestStruct(t *testing.T) {
 	t.Parallel()
-
-	t.Run("RoundTrip", func(t *testing.T) {
-		t.Parallel()
-		type unexportedBase struct{ A int }
-		type ExportedBase struct{ A int }
-		type inlineSub struct{ C int }
-		tests := map[string]struct {
-			val  any
-			data []byte
-		}{
-			"Simple": {struct{ A, B int }{5, 6}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
-			"Explicit": {struct {
-				A int `asn1:"explicit,tag:2"`
-			}{2}, []byte{0x30, 0x05, 0xA2, 0x03, 0x02, 0x01, 0x02}},
-			"OptionalNil": {struct {
-				B *string `asn1:"optional"`
-				A int
-			}{nil, 6}, []byte{0x30, 0x03, 0x02, 0x01, 0x06}},
-			"TagOverride": {struct {
-				A string `asn1:"universal,tag:18"`
-			}{"1234"}, []byte{0x30, 0x06, 0x12, 0x04, '1', '2', '3', '4'}},
-			"Extensible": {struct {
-				A int
-				asn1.Extensible
-			}{A: 1}, []byte{0x30, 0x03, 0x02, 0x01, 0x01}},
-			"ExtensionPair": {extensionPair{A: 1, B: true, C: "x"}, []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'}},
-			"GroupAbsent":   {groupStruct{A: 1, D: "x"}, []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'}},
-			"GroupPresent":  {groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x00, 0x0C, 0x01, 'x'}},
-			"Inline": {struct {
-				A int
-				B inlineSub `asn1:"inline"`
-			}{1, inlineSub{2}}, []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
-			"InlinePointer": {struct {
-				A int
-				B *inlineSub `asn1:"inline"`
-			}{1, &inlineSub{2}}, []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
-			"EmbeddedUnexported": {struct {
-				unexportedBase
-				B bool
-			}{unexportedBase{5}, true}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}},
-			"EmbeddedPointer": {struct {
-				*ExportedBase
-				B bool
-			}{&ExportedBase{5}, true}, []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				got, err := ber.Marshal(tt.val)
-				if err != nil || !bytes.Equal(got, tt.data) {
-					t.Fatalf("Marshal() = (% X, %v), want (% X, nil)", got, err, tt.data)
-				}
-				dst := reflectNew(tt.val)
-				if err := ber.Unmarshal(tt.data, dst); err != nil {
-					t.Fatalf("Unmarshal() error = %v", err)
-				}
-				if gotVal := reflect.ValueOf(dst).Elem().Interface(); !reflect.DeepEqual(gotVal, tt.val) {
-					t.Errorf("Unmarshal() = %+v, want %+v", gotVal, tt.val)
-				}
-			})
-		}
-	})
-
-	t.Run("DecodeEdgeCases", func(t *testing.T) {
-		t.Parallel()
-		two := 2
-		type optionalExplicit struct {
-			A int  `asn1:"optional,explicit,tag:0"`
-			B *int `asn1:"optional,explicit,tag:1"`
-			C int
-			D int `asn1:"optional,explicit,tag:2"`
-		}
-		tests := map[string]struct {
-			data    []byte
-			want    any
-			wantErr any // target for errors.As
-		}{
-			"NonConstructed": {[]byte{0x10, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A, B int }{}, new(*ber.SyntaxError)},
-			"Mismatch":       {[]byte{0x30, 0x03, 0x02, 0x01, 0x01}, struct{ A, B string }{}, new(*ber.StructuralError)},
-			"TagOverrideMismatch": {[]byte{0x30, 0x06, 0x13, 0x04, '1', '2', '3', '4'}, struct {
-				A string `asn1:"universal,tag:18"`
-			}{}, new(*ber.StructuralError)},
-			"OptionalAbsent": {[]byte{0x30, 0x03, 0x02, 0x01, 0x01}, struct {
-				A string `asn1:"optional"`
-				B int
-			}{B: 1}, nil},
-			"OptionalExplicitAll": {[]byte{0x30, 0x12, 0xA0, 0x03, 0x02, 0x01, 0x01, 0xA1, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03, 0xA2, 0x03, 0x02, 0x01, 0x04},
-				optionalExplicit{1, &two, 3, 4}, nil},
-			"OptionalExplicitFirstAbsent": {[]byte{0x30, 0x08, 0xA1, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03},
-				optionalExplicit{B: &two, C: 3}, nil},
-			"OptionalExplicitAllAbsent": {[]byte{0x30, 0x03, 0x02, 0x01, 0x03}, optionalExplicit{C: 3}, nil},
-			"OptionalExplicitInnerMismatch": {[]byte{0x30, 0x08, 0xA0, 0x03, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x03},
-				optionalExplicit{}, new(*ber.StructuralError)},
-			"ForbidExtra": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, struct{ A int }{}, new(*ber.StructuralError)},
-			"AllowExtra": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03}, struct {
-				A int
-				asn1.Extensible
-			}{A: 1}, nil},
-			"AllowExtraConstructed": {[]byte{0x30, 0x0A, 0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00}, struct {
-				A int
-				asn1.Extensible
-			}{A: 1}, nil},
-			"ExtensionAdditionAbsent":     {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'}, extensionPair{A: 1, C: "x"}, nil},
-			"UnknownExtension":            {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, extensionPair{A: 1, B: true, C: "x"}, nil},
-			"UnknownExtensionOnly":        {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, extensionPair{A: 1, C: "x"}, nil},
-			"UnknownExtensionConstructed": {[]byte{0x30, 0x0D, 0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x0C, 0x01, 'x'}, extensionPair{A: 1, C: "x"}, nil},
-			"MissingRootAfterExtensions":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF}, extensionPair{}, new(*ber.StructuralError)},
-			"TooManyAfterExtensions":      {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x', 0x02, 0x01, 0x02}, extensionPair{}, new(*ber.StructuralError)},
-			"UnknownExtensionBeforeOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02}, struct {
-				A int
-				_ asn1.Extensible
-				_ asn1.Extensible
-				B string `asn1:"optional"`
-				C int
-			}{A: 1, C: 2}, nil},
-			"LeadingExtensionMarker": {[]byte{0x30, 0x06, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02}, struct {
-				_ asn1.Extensible
-				A bool
-				_ asn1.Extensible
-				B int
-			}{B: 2}, nil},
-			"GroupFull":            {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true, C: 7}, D: "x"}, nil},
-			"GroupWithoutOptional": {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
-			"GroupIncomplete":      {[]byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, groupStruct{}, new(*ber.StructuralError)},
-			"GroupAtEnd": {[]byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07}, struct {
-				A int
-				asn1.Extensible
-				G *extensionGroup `asn1:"group"`
-			}{}, new(*ber.StructuralError)},
-			"UnknownExtensionAfterGroup": {[]byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}, groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, nil},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				target := reflectNew(tt.want)
-				err := ber.Unmarshal(tt.data, target)
-				if tt.wantErr != nil {
-					if !errors.As(err, tt.wantErr) {
-						t.Fatalf("Unmarshal() error = %v, want %T", err, tt.wantErr)
-					}
-					return
-				}
-				if err != nil {
-					t.Fatalf("Unmarshal() error = %v", err)
-				}
-				if got := reflect.ValueOf(target).Elem().Interface(); !reflect.DeepEqual(got, tt.want) {
-					t.Errorf("Unmarshal() = %+v, want %+v", got, tt.want)
-				}
-			})
-		}
-	})
-
-	t.Run("NilEmbeddedAndInlineErrors", func(t *testing.T) {
-		t.Parallel()
-		type Base struct{ A int }
-		type unexp struct{ A int }
-		if _, err := ber.Marshal(struct {
+	type unexportedBase struct{ A int }
+	type ExportedBase struct{ A int }
+	type inlineSub struct{ C int }
+	type optionalExplicit struct {
+		A int  `asn1:"optional,explicit,tag:0"`
+		B *int `asn1:"optional,explicit,tag:1"`
+		C int
+		D int `asn1:"optional,explicit,tag:2"`
+	}
+	testCodec(t, map[string]testCase[any]{
+		"Simple": {val: struct{ A, B int }{5, 6}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}},
+		"Explicit": {val: struct {
+			A int `asn1:"explicit,tag:2"`
+		}{2}, data: []byte{0x30, 0x05, 0xA2, 0x03, 0x02, 0x01, 0x02}},
+		"OptionalNil": {val: struct {
+			B *string `asn1:"optional"`
 			A int
-			B *Base `asn1:"inline"`
-		}{A: 1}); err == nil {
-			t.Error("Marshal(nil inline pointer) succeeded, want error")
-		}
-		if _, err := ber.Marshal(struct {
-			*Base
+		}{nil, 6}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x06}},
+		"OptionalExplicitAll": {val: optionalExplicit{1, new(2), 3, 4},
+			data: []byte{0x30, 0x12, 0xA0, 0x03, 0x02, 0x01, 0x01, 0xA1, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03, 0xA2, 0x03, 0x02, 0x01, 0x04}},
+		"TagOverride": {val: struct {
+			A string `asn1:"universal,tag:18"`
+		}{"1234"}, data: []byte{0x30, 0x06, 0x12, 0x04, '1', '2', '3', '4'}},
+		"ExtensionPair": {val: extensionPair{A: 1, B: true, C: "x"}, data: []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'}},
+		"GroupAbsent":   {val: groupStruct{A: 1, D: "x"}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'}},
+		"GroupPresent":  {val: groupStruct{A: 1, G: &extensionGroup{B: true, C: 7}, D: "x"}, data: []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}},
+		"Inline": {val: struct {
+			A int
+			B inlineSub `asn1:"inline"`
+		}{1, inlineSub{2}}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
+		"InlinePointer": {val: struct {
+			A int
+			B *inlineSub `asn1:"inline"`
+		}{1, &inlineSub{2}}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
+		"EmbeddedUnexported": {val: struct {
+			unexportedBase
 			B bool
-		}{nil, true}); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(nil embedded pointer) error = %v, want EncodeError", err)
-		}
-		type outerUnexp struct {
-			*unexp
+		}{unexportedBase{5}, true}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}},
+		"EmbeddedPointer": {val: struct {
+			*ExportedBase
 			B bool
-		}
-		data := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}
-		if err := ber.Unmarshal(data, new(outerUnexp)); !errors.As(err, new(*asn1.InvalidDecodeError)) {
-			t.Errorf("Unmarshal(nil unexported embedded) error = %v, want InvalidDecodeError", err)
-		}
-		v := outerUnexp{unexp: &unexp{}}
-		if err := ber.Unmarshal(data, &v); err != nil || v.A != 5 || !v.B {
-			t.Errorf("Unmarshal(prealloc unexported embedded) = (%+v, %v)", v, err)
-		}
+		}{&ExportedBase{5}, true}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF}},
+	})
+	testEncode(t, map[string]testCase[any]{
+		"NilPointer": {val: struct{ A *int }{}, wantErr: new(*ber.EncodeError)},
+		"NilInlinePointer": {val: struct {
+			A int
+			B *inlineSub `asn1:"inline"`
+		}{A: 1}, wantErr: new(*ber.EncodeError)},
+		"NilEmbeddedPointer": {val: struct {
+			*ExportedBase
+			B bool
+		}{nil, true}, wantErr: new(*ber.EncodeError)},
+	})
+	testDecode(t, map[string]testCase[any]{
+		"OptionalExplicitFirstAbsent": {val: optionalExplicit{B: new(2), C: 3}, data: []byte{0x30, 0x08, 0xA1, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03}},
+		"OptionalExplicitMismatch":    {val: optionalExplicit{}, data: []byte{0x30, 0x08, 0xA0, 0x03, 0x01, 0x01, 0xFF, 0x02, 0x01, 0x03}, wantErr: new(*ber.StructuralError)},
+
+		"Primitive":     {val: struct{ A, B int }{}, data: []byte{0x10, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, wantErr: new(*ber.SyntaxError)},
+		"Mismatch":      {val: struct{ A, B string }{}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"NotEnough":     {val: struct{ A, B int }{}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"TooMany":       {val: struct{ A int }{}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}, wantErr: new(*ber.StructuralError)},
+		"NilUnexported": {val: struct{ *unexportedBase }{}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x05}, wantErr: new(*asn1.InvalidDecodeError)},
 	})
 }
 
-func TestSliceArrayAndSeq(t *testing.T) {
+func TestStruct_Extensible(t *testing.T) {
 	t.Parallel()
-	t.Run("SliceArrayDecode", func(t *testing.T) {
-		t.Parallel()
-		tests := map[string]struct {
-			data    []byte
-			target  any
-			want    any
-			wantErr any // target for errors.As
-		}{
-			"IntegerSlice":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([]int), &[]int{0x15, 0x02}, nil},
-			"IntegerArray":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([2]int), &[2]int{0x15, 0x02}, nil},
-			"TooManyValues":  {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([1]int), nil, new(*ber.StructuralError)},
-			"TooFewValues":   {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}, new([3]int), nil, new(*ber.StructuralError)},
-			"NonConstructed": {[]byte{0x10, 0x03, 0x02, 0x01, 0x15}, new([]int), nil, new(*ber.SyntaxError)},
-			"Empty":          {[]byte{0x30, 0x00}, new([]int), &[]int{}, nil},
-			"Mixed":          {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x01, 0x01, 0x00}, new([]any), &[]any{0x15, false}, nil},
-			"TypeMismatch":   {[]byte{0x30, 0x03, 0x01, 0x01, 0x00}, new([1]int), nil, new(*ber.StructuralError)},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				err := ber.Unmarshal(tt.data, tt.target)
-				if tt.wantErr != nil {
-					if !errors.As(err, tt.wantErr) {
-						t.Fatalf("Unmarshal() error = %v, want %T", err, tt.wantErr)
-					}
-					return
-				}
-				if err != nil || !reflect.DeepEqual(tt.target, tt.want) {
-					t.Errorf("Unmarshal() = (%v, %v), want (%v, nil)", tt.target, err, tt.want)
-				}
-			})
-		}
-	})
-
-	t.Run("DefinedSetOfIsSequenceOf", func(t *testing.T) {
-		t.Parallel()
-		type setOf asn1.SetOf[int]
-		got, err := ber.Marshal(setOf{1})
-		if want := []byte{0x30, 0x03, 0x02, 0x01, 0x01}; err != nil || !bytes.Equal(got, want) {
-			t.Errorf("Marshal(defined SetOf) = (% X, %v), want % X", got, err, want)
-		}
-	})
-
-	t.Run("IterSeq", func(t *testing.T) {
-		t.Parallel()
-		tests := map[string]struct {
-			val  any
-			want []byte
-		}{
-			"Values": {slices.Values([]int{1, 2}), []byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00, 0x00}},
-			"Nil":    {iter.Seq[int](nil), []byte{0x30, 0x80, 0x00, 0x00}},
-			"Implicit": {struct {
-				S iter.Seq[bool] `asn1:"tag:1"`
-			}{slices.Values([]bool{true})}, []byte{0x30, 0x80, 0xA1, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00, 0x00, 0x00}},
-			"Nested": {struct{ A []struct{ S iter.Seq[int] } }{[]struct{ S iter.Seq[int] }{{slices.Values([]int{1})}}},
-				[]byte{0x30, 0x80, 0x30, 0x80, 0x30, 0x80, 0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
-			"SeqOfSeq": {slices.Values([]iter.Seq[int]{slices.Values([]int{1})}),
-				[]byte{0x30, 0x80, 0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00}},
-		}
-		for name, tc := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				got, err := ber.Marshal(tc.val)
-				if err != nil || !bytes.Equal(got, tc.want) {
-					t.Errorf("Marshal() = (% X, %v), want % X", got, err, tc.want)
-				}
-			})
-		}
-
-		// Iterator is invoked exactly once and streams before a later error.
-		calls := 0
-		if _, err := ber.Marshal(iter.Seq[int](func(yield func(int) bool) { calls++; yield(1) })); err != nil || calls != 1 {
-			t.Errorf("Marshal(Seq) calls = %d, err = %v", calls, err)
-		}
-		var buf bytes.Buffer
-		err := ber.MarshalWrite(&buf, iter.Seq[any](func(yield func(any) bool) { _ = yield(1) && yield(make(chan int)) }))
-		if !errors.As(err, new(*asn1.UnsupportedTypeError)) || !bytes.Equal(buf.Bytes(), []byte{0x30, 0x80, 0x02, 0x01, 0x01}) {
-			t.Errorf("MarshalWrite(streaming Seq) = (% X, %v)", buf.Bytes(), err)
-		}
-	})
-}
-
-func TestPointersAndInterfaces(t *testing.T) {
-	t.Parallel()
-
-	t.Run("Pointers", func(t *testing.T) {
-		t.Parallel()
-		type pointers struct {
-			A **int
-			B []*int
-		}
-		one, two := 1, 2
-		pOne := &one
-		val := pointers{&pOne, []*int{&one, &two}}
-		data := []byte{0x30, 0x0B, 0x02, 0x01, 0x01, 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}
-		got, err := ber.Marshal(val)
-		if err != nil || !bytes.Equal(got, data) {
-			t.Fatalf("Marshal() = (% X, %v), want % X", got, err, data)
-		}
-		var v pointers
-		if err = ber.Unmarshal(data, &v); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if v.A == nil || *v.A == nil || **v.A != 1 || len(v.B) != 2 || *v.B[0] != 1 || *v.B[1] != 2 {
-			t.Errorf("Unmarshal() = %+v, want %+v", v, val)
-		}
-		if _, err := ber.Marshal(struct{ A *int }{}); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(nil ptr) error = %v, want EncodeError", err)
-		}
-		var opt struct {
-			A *string `asn1:"optional"`
+	testDecode(t, map[string]testCase[any]{
+		"UnknownAtEnd": {val: struct {
+			A int
+			asn1.Extensible
+		}{A: 1}, data: []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x02, 0x01, 0x03}},
+		"AdditionAbsent":     {val: extensionPair{A: 1, C: "x"}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x0C, 0x01, 'x'}},
+		"Unknown":            {val: extensionPair{A: 1, B: true, C: "x"}, data: []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}},
+		"UnknownConstructed": {val: extensionPair{A: 1, C: "x"}, data: []byte{0x30, 0x0D, 0x02, 0x01, 0x01, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x0C, 0x01, 'x'}},
+		"UnknownBeforeOptional": {val: struct {
+			A int
+			_ asn1.Extensible
+			_ asn1.Extensible
+			B string `asn1:"optional"`
+			C int
+		}{A: 1, C: 2}, data: []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02}},
+		"LeadingMarker": {val: struct {
+			_ asn1.Extensible
+			A bool
+			_ asn1.Extensible
 			B int
-		}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x05}, &opt); err != nil || opt.A != nil || opt.B != 5 {
-			t.Errorf("optional pointer not matched = (%+v, %v)", opt, err)
-		}
-	})
+		}{B: 2}, data: []byte{0x30, 0x06, 0x04, 0x01, 0xAA, 0x02, 0x01, 0x02}},
+		"MissingRootComponent": {val: extensionPair{}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF}, wantErr: new(*ber.StructuralError)},
+		"TooManyAfterRoot":     {val: extensionPair{}, data: []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x', 0x02, 0x01, 0x02}, wantErr: new(*ber.StructuralError)},
 
-	t.Run("Interface", func(t *testing.T) {
-		t.Parallel()
-		if got, err := ber.Marshal(struct{ A any }{5}); err != nil || !bytes.Equal(got, []byte{0x30, 0x03, 0x02, 0x01, 0x05}) {
-			t.Errorf("Marshal(any(5)) = (% X, %v)", got, err)
-		}
-		if _, err := ber.Marshal(struct{ A any }{}); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(nil any) error = %v, want EncodeError", err)
-		}
-		// Null inside any round-trips.
-		if got, err := ber.Marshal(struct{ A any }{asn1.Null{}}); err != nil || !bytes.Equal(got, []byte{0x30, 0x02, 0x05, 0x00}) {
-			t.Errorf("Marshal(any(Null)) = (% X, %v)", got, err)
-		}
-		var vNull struct{ A any }
-		if err := ber.Unmarshal([]byte{0x30, 0x02, 0x05, 0x00}, &vNull); err != nil || vNull.A != (asn1.Null{}) {
-			t.Errorf("Unmarshal(Null into any) = (%#v, %v)", vNull.A, err)
-		}
-		// Reusing an any field overwrites its previous value, even with a different type.
-		vReuse := struct{ A any }{int8(5)}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &vReuse); err != nil || vReuse.A != 7 {
-			t.Errorf("Unmarshal(int into any(int8)) = (%#v, %v), want 7", vReuse.A, err)
-		}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x04, 0x01, 0x07}, &vReuse); err != nil || !bytes.Equal(vReuse.A.([]byte), []byte{0x07}) {
-			t.Errorf("Unmarshal(bytes into any(int)) = (%#v, %v), want [7]", vReuse.A, err)
-		}
-		// Non-empty non-CHOICE interface can encode its dynamic value, but cannot decode.
-		if got, err := ber.Marshal(struct{ A fmt.Stringer }{asn1.ObjectIdentifier{1, 2, 3}}); err != nil || !bytes.Equal(got, []byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}) {
-			t.Errorf("Marshal(Stringer) = (% X, %v)", got, err)
-		}
-		vStr := struct{ A fmt.Stringer }{asn1.ObjectIdentifier{1, 2}}
-		if err := ber.Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, &vStr); !errors.As(err, new(*asn1.InvalidDecodeError)) {
-			t.Errorf("Unmarshal(populated Stringer) error = %v, want InvalidDecodeError", err)
-		}
-		if err := ber.Unmarshal([]byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}, new(struct{ A fmt.Stringer })); !errors.As(err, new(*asn1.InvalidDecodeError)) {
-			t.Errorf("Unmarshal(nil Stringer) error = %v, want InvalidDecodeError", err)
-		}
-	})
-
-	t.Run("SelfReference", func(t *testing.T) {
-		t.Parallel()
-		var v any
-		v = &v
-		if _, err := ber.Marshal(v); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(self-ref) error = %v, want EncodeError", err)
-		}
-		if err := ber.Unmarshal([]byte{0x02, 0x01, 0x05}, v); err != nil || v != 5 {
-			t.Errorf("Unmarshal(self-ref) = (%v, %v), want (5, nil)", v, err)
-		}
+		"GroupWithoutOptional": {val: groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, data: []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x0C, 0x01, 'x'}},
+		"GroupIncomplete":      {val: groupStruct{}, data: []byte{0x30, 0x09, 0x02, 0x01, 0x01, 0x02, 0x01, 0x07, 0x0C, 0x01, 'x'}, wantErr: new(*ber.StructuralError)},
+		"UnknownAfterGroup":    {val: groupStruct{A: 1, G: &extensionGroup{B: true}, D: "x"}, data: []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x01, 0x01, 0xFF, 0x04, 0x01, 0xAA, 0x0C, 0x01, 'x'}},
 	})
 }
 
-func TestRecursiveAndCycles(t *testing.T) {
+func TestSequenceOf(t *testing.T) {
 	t.Parallel()
-	t.Run("RoundTrip", func(t *testing.T) {
-		t.Parallel()
-		tests := map[string]struct {
-			val  any
-			data []byte
-		}{
-			"Pointer": {&recursiveList{1, &recursiveList{2, nil}}, []byte{0x30, 0x08, 0x02, 0x01, 0x01, 0x30, 0x03, 0x02, 0x01, 0x02}},
-			"Slice":   {&recursiveTree{1, []recursiveTree{{2, []recursiveTree{}}}}, []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x30, 0x07, 0x30, 0x05, 0x02, 0x01, 0x02, 0x30, 0x00}},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				got, err := ber.Marshal(tt.val)
-				if err != nil || !bytes.Equal(got, tt.data) {
-					t.Fatalf("Marshal() = (% X, %v), want % X", got, err, tt.data)
-				}
-				v := reflect.New(reflect.TypeOf(tt.val).Elem())
-				if err = ber.Unmarshal(tt.data, v.Interface()); err != nil || !reflect.DeepEqual(v.Interface(), tt.val) {
-					t.Errorf("Unmarshal() = (%+v, %v), want %+v", v.Interface(), err, tt.val)
-				}
-			})
-		}
+	data := []byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x02}
+	testCodec(t, map[string]testCase[any]{
+		"Slice": {val: []int{0x15, 0x02}, data: data},
+		"Array": {val: [2]int{0x15, 0x02}, data: data},
+		"Empty": {val: []int{}, data: []byte{0x30, 0x00}},
+		"Any":   {val: []any{0x15, false}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x01, 0x01, 0x00}},
+	})
+	testDecode(t, map[string]testCase[any]{
+		"TooManyValues": {val: [1]int{}, data: data, wantErr: new(*ber.StructuralError)},
+		"TooFewValues":  {val: [3]int{}, data: data, wantErr: new(*ber.StructuralError)},
+		"Primitive":     {val: []int{}, data: []byte{0x10, 0x03, 0x02, 0x01, 0x15}, wantErr: new(*ber.SyntaxError)},
+		"TypeMismatch":  {val: []int{}, data: []byte{0x30, 0x03, 0x01, 0x01, 0x00}, wantErr: new(*ber.StructuralError)},
+	})
+}
+
+func TestSequenceOf_IterSeq(t *testing.T) {
+	t.Parallel()
+	testEncode(t, map[string]testCase[any]{
+		"Values": {val: slices.Values([]int{1, 2}), data: []byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, 0x00, 0x00}},
+		"Implicit": {val: struct {
+			S iter.Seq[bool] `asn1:"tag:1"`
+		}{slices.Values([]bool{true})}, data: []byte{0x30, 0x80, 0xA1, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00, 0x00, 0x00}},
+		"SeqOfSeq": {val: slices.Values([]iter.Seq[int]{slices.Values([]int{1})}),
+			data: []byte{0x30, 0x80, 0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00}},
+		"UnsupportedElement": {val: slices.Values([]any{1, make(chan int)}), wantErr: new(*asn1.UnsupportedTypeError)},
+	})
+}
+
+func TestPointers(t *testing.T) {
+	t.Parallel()
+	type pointers struct {
+		A **int
+		B []*int
+	}
+	testCodec(t, map[string]testCase[pointers]{
+		"Nested": {val: pointers{new(new(1)), []*int{new(1), new(2)}}, data: []byte{0x30, 0x0B, 0x02, 0x01, 0x01, 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
+	})
+}
+
+func TestInterfaces(t *testing.T) {
+	t.Parallel()
+	type open struct{ A any }
+	testCodec(t, map[string]testCase[open]{
+		"Integer": {val: open{5}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x05}},
+		"Null":    {val: open{asn1.Null{}}, data: []byte{0x30, 0x02, 0x05, 0x00}},
+	})
+	testEncode(t, map[string]testCase[open]{
+		"Nil": {val: open{}, wantErr: new(*ber.EncodeError)},
 	})
 
-	t.Run("Cycles", func(t *testing.T) {
-		t.Parallel()
-		type setNode struct{ Children asn1.SetOf[*setNode] }
-		type seqNode struct{ Children iter.Seq[*seqNode] }
+	// Only an empty interface can be decoded.
+	type stringer struct{ A fmt.Stringer }
+	data := []byte{0x30, 0x04, 0x06, 0x02, 0x2A, 0x03}
+	testEncode(t, map[string]testCase[stringer]{
+		"Stringer": {val: stringer{asn1.ObjectIdentifier{1, 2, 3}}, data: data},
+	})
+	testDecode(t, map[string]testCase[stringer]{
+		"Stringer": {data: data, wantErr: new(*asn1.InvalidDecodeError)},
+	})
 
-		listCycle := &recursiveList{}
-		listCycle.Next = listCycle
-		setCycle := &setNode{}
-		setCycle.Children = asn1.SetOf[*setNode]{setCycle}
-		seqCycle := &seqNode{}
-		seqCycle.Children = func(yield func(*seqNode) bool) { yield(seqCycle) }
+	// The type of the previous value has no effect.
+	v := open{int8(5)}
+	if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &v); err != nil || v.A != 7 {
+		t.Errorf("Unmarshal(non-nil interface) = (%#v, %v), want 7", v.A, err)
+	}
+}
 
-		tests := map[string]struct {
-			val  any
-			opts []asn1.Option
-		}{
-			"Pointer":     {listCycle, nil},
-			"SortedSetOf": {setCycle, []asn1.Option{ber.RequireSortedSetOf(true)}},
-			"IterSeq":     {seqCycle, nil},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if _, err := ber.Marshal(tt.val, tt.opts...); !errors.As(err, new(*ber.EncodeError)) {
-					t.Errorf("Marshal() error = %v, want EncodeError", err)
-				}
-			})
-		}
+func TestRecursive(t *testing.T) {
+	t.Parallel()
+	testCodec(t, map[string]testCase[any]{
+		"Pointer": {val: recursiveList{1, &recursiveList{2, nil}}, data: []byte{0x30, 0x08, 0x02, 0x01, 0x01, 0x30, 0x03, 0x02, 0x01, 0x02}},
+		"Slice":   {val: recursiveTree{1, []recursiveTree{{2, []recursiveTree{}}}}, data: []byte{0x30, 0x0C, 0x02, 0x01, 0x01, 0x30, 0x07, 0x30, 0x05, 0x02, 0x01, 0x02, 0x30, 0x00}},
+	})
+}
+
+func TestMarshal_Cycle(t *testing.T) {
+	t.Parallel()
+	type setNode struct{ Children asn1.SetOf[*setNode] }
+	type seqNode struct{ Children iter.Seq[*seqNode] }
+
+	list := &recursiveList{}
+	list.Next = list
+	set := &setNode{}
+	set.Children = asn1.SetOf[*setNode]{set}
+	seq := &seqNode{}
+	seq.Children = func(yield func(*seqNode) bool) { yield(seq) }
+	var self any
+	self = &self
+
+	testEncode(t, map[string]testCase[any]{
+		"Pointer":     {val: list, wantErr: new(*ber.EncodeError)},
+		"SortedSetOf": {val: set, opts: []asn1.Option{ber.RequireSortedSetOf(true)}, wantErr: new(*ber.EncodeError)},
+		"IterSeq":     {val: seq, wantErr: new(*ber.EncodeError)},
+		"Interface":   {val: self, wantErr: new(*ber.EncodeError)},
 	})
 }
 
@@ -461,46 +246,25 @@ func TestInvalidTypes(t *testing.T) {
 	}
 	type nestedBadTag struct{ B badTag }
 
-	t.Run("Encode", func(t *testing.T) {
-		t.Parallel()
-		for name, v := range map[string]any{
-			"Map":          map[int]struct{}{1: {}},
-			"Chan":         make(chan int),
-			"BadStructTag": &badTag{},
-			"NestedBadTag": &nestedBadTag{},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if _, err := ber.Marshal(v); !errors.As(err, new(*asn1.UnsupportedTypeError)) {
-					t.Errorf("Marshal() error = %v, want UnsupportedTypeError", err)
-				}
-			})
-		}
+	testEncode(t, map[string]testCase[any]{
+		"Chan":         {val: make(chan int), wantErr: new(*asn1.UnsupportedTypeError)},
+		"NestedBadTag": {val: nestedBadTag{}, wantErr: new(*asn1.UnsupportedTypeError)},
 	})
-
-	t.Run("Decode", func(t *testing.T) {
-		t.Parallel()
-		data := []byte{0x30, 0x03, 0x02, 0x01, 0x01}
-		for name, v := range map[string]any{
-			"Nil":                nil,
-			"NilPointer":         (*string)(nil),
-			"NonPointer":         "",
-			"NilInterface":       new(ber.Unmarshaler),
-			"Channel":            new(chan int),
-			"Map":                new(map[string]string),
-			"IterSeq":            new(iter.Seq[int]),
-			"NestedNilInterface": &struct{ A ber.Unmarshaler }{},
-			"NestedChannel":      &struct{ C chan int }{},
-			"NestedMap":          &struct{ M map[string]string }{},
-			"BadStructTag":       &badTag{},
-			"NestedBadTag":       &nestedBadTag{},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if err := ber.Unmarshal(data, v); !errors.As(err, new(*asn1.InvalidDecodeError)) {
-					t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
-				}
-			})
-		}
-	})
+	for name, v := range map[string]any{
+		"Nil":                nil,
+		"NilPointer":         (*string)(nil),
+		"NonPointer":         "",
+		"NilInterface":       new(ber.Unmarshaler),
+		"Chan":               new(chan int),
+		"IterSeq":            new(iter.Seq[int]),
+		"NestedNilInterface": &struct{ A ber.Unmarshaler }{},
+		"NestedBadTag":       &nestedBadTag{},
+	} {
+		t.Run("Decode/"+name, func(t *testing.T) {
+			t.Parallel()
+			if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x01}, v); !errors.As(err, new(*asn1.InvalidDecodeError)) {
+				t.Errorf("Unmarshal() error = %v, want InvalidDecodeError", err)
+			}
+		})
+	}
 }

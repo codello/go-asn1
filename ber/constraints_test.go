@@ -173,222 +173,94 @@ func TestConstraints_RealBase(t *testing.T) {
 	})
 }
 
-type loggedChild struct {
-	V   int
-	log *[]string
-}
+// interval is a SEQUENCE { lower INTEGER, upper INTEGER DEFAULT 10 } whose lower
+// bound must not be larger than its upper bound.
+type interval struct{ Lower, Upper int }
 
-func (c loggedChild) ASN1Validate() error {
-	if c.log != nil {
-		*c.log = append(*c.log, "child")
-	}
-	if c.V < 0 {
-		return errors.New("negative child")
-	}
-	return nil
-}
-
-// forbiddenChild fails if ASN1Validate is ever invoked (used to verify absent
-// OPTIONAL and omitted DEFAULT components are not validated).
-type forbiddenChild int
-
-func (forbiddenChild) ASN1Validate() error {
-	return errors.New("unexpected validation of absent/default component")
-}
-
-type loggedParent struct {
-	A   loggedChild
-	B   *forbiddenChild
-	C   forbiddenChild
-	log *[]string
-}
-
-func (loggedParent) ASN1Schema() *asn1.Schema {
+func (interval) ASN1Schema() *asn1.Schema {
 	return &asn1.Schema{
 		Builtin: asn1.BuiltinSequence,
 		Components: []asn1.Component{
-			{Name: "a", Schema: asn1.ComponentSchema[loggedChild]()},
-			{Name: "b", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 0}}, Optional: true},
-			{Name: "c", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 1}}, Default: 7},
+			{Name: "lower", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
+			{Name: "upper", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: 10},
 		},
 	}
 }
 
-func (p loggedParent) ASN1Validate() error {
-	if p.log != nil {
-		*p.log = append(*p.log, "parent")
-	}
-	if p.C != 7 {
-		return errors.New("default C not populated before parent validation")
+func (i interval) ASN1Validate() error {
+	if i.Lower > i.Upper {
+		return errors.New("empty interval")
 	}
 	return nil
 }
 
-type loggedValuer struct {
-	Raw int
-	log *[]string
-}
+// digit is an INTEGER (0..9) that does not permit the value 7.
+type digit struct{ n int }
 
-func (*loggedValuer) ASN1Schema() *asn1.Schema {
+func (*digit) ASN1Schema() *asn1.Schema {
 	return &asn1.Schema{
 		Builtin:     asn1.BuiltinInteger,
-		Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}},
+		Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 9}},
 	}
 }
 
-func (lv *loggedValuer) ASN1Validate() error {
-	if lv.log != nil {
-		*lv.log = append(*lv.log, "validate")
-	}
-	if lv.Raw == 99 {
-		return errors.New("bad raw")
+func (d *digit) ASN1Validate() error {
+	if d.n == 7 {
+		return errors.New("invalid digit")
 	}
 	return nil
 }
 
-func (lv *loggedValuer) ASN1Value() (any, error) {
-	if lv.log != nil {
-		*lv.log = append(*lv.log, "value")
-	}
-	return lv.Raw, nil
-}
+func (d *digit) ASN1Value() (any, error)                   { return d.n, nil }
+func (d *digit) SetASN1Value(decode func(any) error) error { return decode(&d.n) }
 
-func (lv *loggedValuer) SetASN1Value(decode func(any) error) error {
-	if lv.log != nil {
-		*lv.log = append(*lv.log, "set")
-	}
-	var n int
-	if err := decode(&n); err != nil {
-		return err
-	}
-	lv.Raw = n
-	return nil
-}
-
-type validatedExtChoice struct {
+type validatedChoice struct {
 	asn1.Choice
 	A *int
 	asn1.Extensible
 }
 
-func (c validatedExtChoice) ASN1Validate() error {
-	if c.A == nil {
-		return errors.New("no alternative selected")
-	}
-	if *c.A < 0 {
-		return errors.New("negative A")
+func (c validatedChoice) ASN1Validate() error {
+	if c.A == nil || *c.A < 0 {
+		return errors.New("A must not be negative")
 	}
 	return nil
 }
 
 func TestValidator(t *testing.T) {
 	t.Parallel()
-
-	t.Run("ExtensibleChoiceUnknownSkipsValidate", func(t *testing.T) {
-		t.Parallel()
-		// Unknown BOOLEAN alternative on extensible CHOICE skips ASN1Validate.
-		var unknown validatedExtChoice
-		if err := ber.Unmarshal([]byte{0x01, 0x01, 0xFF}, &unknown); err != nil {
-			t.Fatalf("Unmarshal(unknown extension) error = %v", err)
-		}
-		if unknown.A != nil {
-			t.Fatalf("unknown.A = %v, want nil", unknown.A)
-		}
-		// Known alternative still runs ASN1Validate.
-		var known validatedExtChoice
-		if err := ber.Unmarshal([]byte{0x02, 0x01, 0xFF}, &known); !errors.As(err, new(*ber.StructuralError)) {
-			t.Fatalf("Unmarshal(invalid known alternative) error = %v, want *ber.StructuralError", err)
-		}
+	skip := []asn1.Option{asn1.SkipValidation(true)}
+	testCodec(t, map[string]testCase[[]interval]{
+		"Valid": {val: []interval{{1, 2}}, data: []byte{0x30, 0x08, 0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02}},
+		// The value has its DEFAULT components when it is validated.
+		"Default": {val: []interval{{1, 10}}, data: []byte{0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x01}},
+		"Skip":    {val: []interval{{2, 1}}, data: []byte{0x30, 0x08, 0x30, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01}, opts: skip},
+	})
+	testEncode(t, map[string]testCase[[]interval]{
+		"Invalid": {val: []interval{{2, 1}}, wantErr: new(*ber.EncodeError)},
+	})
+	testDecode(t, map[string]testCase[[]interval]{
+		"Invalid":        {data: []byte{0x30, 0x08, 0x30, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"InvalidDefault": {data: []byte{0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x0B}, wantErr: new(*ber.StructuralError)},
 	})
 
-	t.Run("BottomUpOptionalAndDefault", func(t *testing.T) {
-		t.Parallel()
-		var encLog []string
-		in := loggedParent{
-			A:   loggedChild{V: 1, log: &encLog},
-			C:   7, // matches DEFAULT; omitted under DER
-			log: &encLog,
-		}
-		data := mustMarshal(t, in, ber.DER)
-		if want := []string{"child", "parent"}; !slices.Equal(encLog, want) {
-			t.Fatalf("encode validate order = %v, want %v", encLog, want)
-		}
-
-		var decLog []string
-		out := loggedParent{
-			A:   loggedChild{log: &decLog},
-			log: &decLog,
-		}
-		if err := ber.Unmarshal(data, &out, ber.DER); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if out.C != 7 {
-			t.Fatalf("default C = %d, want 7", out.C)
-		}
-		if want := []string{"child", "parent"}; !slices.Equal(decLog, want) {
-			t.Fatalf("decode validate order = %v, want %v", decLog, want)
-		}
+	testCodec(t, map[string]testCase[digit]{
+		"Valuer":     {val: digit{5}, data: []byte{0x02, 0x01, 0x05}},
+		"ValuerSkip": {val: digit{7}, data: []byte{0x02, 0x01, 0x07}, opts: skip},
+	})
+	testEncode(t, map[string]testCase[digit]{
+		"ValuerInvalid": {val: digit{7}, wantErr: new(*ber.EncodeError)},
+		// SkipValidation has no effect on the constraints.
+		"ValuerConstraint": {val: digit{10}, opts: skip, wantErr: new(*ber.EncodeError)},
+	})
+	testDecode(t, map[string]testCase[digit]{
+		"ValuerInvalid":    {data: []byte{0x02, 0x01, 0x07}, wantErr: new(*ber.StructuralError)},
+		"ValuerConstraint": {data: []byte{0x02, 0x01, 0x0A}, opts: skip, wantErr: new(*ber.StructuralError)},
 	})
 
-	t.Run("SkipValidation", func(t *testing.T) {
-		t.Parallel()
-		var log []string
-		bad := loggedParent{
-			A:   loggedChild{V: -1, log: &log},
-			C:   7,
-			log: &log,
-		}
-		if _, err := ber.Marshal(bad); !errors.As(err, new(*ber.EncodeError)) {
-			t.Fatalf("Marshal(invalid) error = %v, want *ber.EncodeError", err)
-		}
-		log = nil
-		data := mustMarshal(t, bad, asn1.SkipValidation(true))
-		if len(log) != 0 {
-			t.Fatalf("SkipValidation encode called ASN1Validate: %v", log)
-		}
-		out := loggedParent{A: loggedChild{log: &log}, log: &log}
-		if err := ber.Unmarshal(data, &out, asn1.SkipValidation(true)); err != nil {
-			t.Fatalf("SkipValidation Unmarshal() error = %v", err)
-		}
-		if len(log) != 0 {
-			t.Fatalf("SkipValidation decode called ASN1Validate: %v", log)
-		}
-
-		// Data constraints still run when SkipValidation(true) is set.
-		opts := []asn1.Option{
-			asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}}),
-			asn1.SkipValidation(true),
-		}
-		if _, err := ber.Marshal(20, opts...); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(constraint violation) error = %v, want EncodeError", err)
-		}
-		if err := ber.Unmarshal([]byte{0x02, 0x01, 0x14}, new(int), opts...); !errors.As(err, new(*ber.StructuralError)) {
-			t.Errorf("Unmarshal(constraint violation) error = %v, want StructuralError", err)
-		}
-	})
-
-	t.Run("ValuerAndValueSetterOrder", func(t *testing.T) {
-		t.Parallel()
-		var encLog []string
-		lv := loggedValuer{Raw: 5, log: &encLog}
-		data := mustMarshal(t, &lv)
-		if want := []string{"validate", "value"}; !slices.Equal(encLog, want) {
-			t.Fatalf("encode Valuer order = %v, want %v", encLog, want)
-		}
-		if _, err := ber.Marshal(&loggedValuer{Raw: 15}); !errors.As(err, new(*ber.EncodeError)) {
-			t.Errorf("Marshal(Valuer out of bounds) error = %v, want *ber.EncodeError", err)
-		}
-
-		var decLog []string
-		dec := loggedValuer{log: &decLog}
-		if err := ber.Unmarshal(data, &dec); err != nil {
-			t.Fatalf("Unmarshal(Valuer) error = %v", err)
-		}
-		if want := []string{"set", "validate"}; !slices.Equal(decLog, want) {
-			t.Fatalf("decode ValueSetter order = %v, want %v", decLog, want)
-		}
-		if err := ber.Unmarshal([]byte{0x02, 0x01, 0x0F}, &dec); !errors.As(err, new(*ber.StructuralError)) {
-			t.Errorf("Unmarshal(ValueSetter out of bounds) error = %v, want *ber.StructuralError", err)
-		}
+	// An unknown alternative has no value to validate.
+	testDecode(t, map[string]testCase[validatedChoice]{
+		"UnknownAlternative": {val: validatedChoice{}, data: []byte{0x01, 0x01, 0xFF}},
+		"KnownAlternative":   {data: []byte{0x02, 0x01, 0xFF}, wantErr: new(*ber.StructuralError)},
 	})
 }

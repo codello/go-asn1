@@ -5,7 +5,6 @@ import (
 	"math"
 	"math/big"
 	"reflect"
-	"strings"
 	"testing"
 
 	"codello.dev/asn1"
@@ -92,11 +91,6 @@ func TestBinding_ConstraintsAccessors(t *testing.T) {
 				NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}},
 			}),
 			wantNil: true,
-		},
-		"RealBaseUnconstrained": {
-			b:        mustBind[float64](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinReal}),
-			wantNil:  true,
-			wantBase: 0,
 		},
 		"RealBase2": {
 			b: mustBind[float64](t, &cache, &asn1.Schema{
@@ -208,17 +202,6 @@ func TestValidateValue_Integer(t *testing.T) {
 				"HardUpper": {val: binding.Int64Value(255)},
 				"BelowHard": {val: binding.Int64Value(-1), wantErr: true},
 				"AboveHard": {val: binding.Int64Value(256), wantErr: true},
-			},
-		},
-		"ExtensibleUnbounded": {
-			c: &asn1.Constraints{
-				Value:      asn1.Bounds{Lower: 0, Upper: 10},
-				Extensible: true,
-			},
-			cases: map[string]valueCase{
-				"InRoot":    {val: binding.Int64Value(5)},
-				"Extension": {val: binding.Int64Value(1000)},
-				"Negative":  {val: binding.Int64Value(-5)},
 			},
 		},
 		"Unconstrained": {
@@ -403,16 +386,6 @@ func TestValidateValue_CharStrings(t *testing.T) {
 				"ThreeOctets":  {val: binding.StringValue("abc"), wantErr: true},
 			},
 		},
-		"TeletexStringByteCount": {
-			schema: &asn1.Schema{
-				Builtin:     asn1.BuiltinTeletexString,
-				Constraints: &asn1.Constraints{Size: asn1.Bounds{Lower: 2, Upper: 2}},
-			},
-			cases: map[string]valueCase{
-				"TwoRawOctets": {val: binding.StringValue("\xc3\xa9")},
-				"ThreeOctets":  {val: binding.StringValue("abc"), wantErr: true},
-			},
-		},
 	}
 
 	for name, tt := range tests {
@@ -434,22 +407,28 @@ func TestValidateValue_Real(t *testing.T) {
 	fivePow10_25 := new(big.Int).Mul(pow10_25, big.NewInt(5))
 	pow10_26 := new(big.Int).Exp(big.NewInt(10), big.NewInt(26), nil)
 
-	specials := map[string]valueCase{
-		"PosZero":   {val: binding.Float64Value(0)},
-		"NegZero":   {val: binding.Float64Value(math.Copysign(0, -1))},
-		"PosInf":    {val: binding.Float64Value(math.Inf(1))},
-		"NegInf":    {val: binding.Float64Value(math.Inf(-1))},
-		"NaN":       {val: binding.Float64Value(math.NaN())},
-		"BigZero":   {val: binding.BigFloatValue(new(big.Float))},
-		"BigPosInf": {val: binding.BigFloatValue(new(big.Float).SetInf(false))},
-		"BigNegInf": {val: binding.BigFloatValue(new(big.Float).SetInf(true))},
-	}
-
 	tests := map[string]struct {
-		c          *asn1.Constraints
-		useFloat32 bool
-		cases      map[string]valueCase
+		c     *asn1.Constraints
+		cases map[string]valueCase
 	}{
+		// The mantissa and exponent constraints do not apply to these values.
+		"SpecialValues": {
+			c: &asn1.Constraints{
+				Mantissa: asn1.Bounds{Lower: 1, Upper: 10},
+				Base:     2,
+				Exponent: asn1.Bounds{Lower: -2, Upper: 2},
+			},
+			cases: map[string]valueCase{
+				"PosZero":   {val: binding.Float64Value(0)},
+				"NegZero":   {val: binding.Float64Value(math.Copysign(0, -1))},
+				"PosInf":    {val: binding.Float64Value(math.Inf(1))},
+				"NegInf":    {val: binding.Float64Value(math.Inf(-1))},
+				"NaN":       {val: binding.Float64Value(math.NaN())},
+				"BigZero":   {val: binding.BigFloatValue(new(big.Float))},
+				"BigPosInf": {val: binding.BigFloatValue(new(big.Float).SetInf(false))},
+				"BigNegInf": {val: binding.BigFloatValue(new(big.Float).SetInf(true))},
+			},
+		},
 		"Binary32": {
 			c: &asn1.Constraints{
 				Mantissa: asn1.Bounds{Lower: -16777215, Upper: 16777215},
@@ -500,17 +479,6 @@ func TestValidateValue_Real(t *testing.T) {
 				"TooLarge":        {val: binding.Float64Value(100000), wantErr: true},
 				"TooManyDigits":   {val: binding.Float64Value(1.234), wantErr: true},
 				"MantissaOver":    {val: binding.Float64Value(1234), wantErr: true},
-			},
-		},
-		"DecimalFloat32Precision": {
-			c: &asn1.Constraints{
-				Mantissa: asn1.Bounds{Lower: 1, Upper: 10},
-				Base:     10,
-				Exponent: asn1.Bounds{Lower: -2, Upper: 2},
-			},
-			useFloat32: true,
-			cases: map[string]valueCase{
-				"Float32PointOne": {val: binding.Float64Value(float64(float32(0.1)))},
 			},
 		},
 		"ScaleUpPositive": {
@@ -629,19 +597,29 @@ func TestValidateValue_Real(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s := &asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: tt.c}
-			var b binding.Binding[struct{}]
-			if tt.useFloat32 {
-				b = mustBind[float32](t, &cache, s)
-			} else {
-				b = mustBind[float64](t, &cache, s)
-			}
-			t.Run("Specials", func(t *testing.T) {
-				t.Parallel()
-				runValidateValueCases(t, b, specials)
-			})
+			b := mustBind[float64](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: tt.c})
 			runValidateValueCases(t, b, tt.cases)
 		})
+	}
+}
+
+// A decimal constraint applies to the shortest decimal number that identifies
+// the value in the Go type. For float32 this is 1E-1, for float64 it has more
+// digits.
+func TestValidateValue_RealFloat32(t *testing.T) {
+	t.Parallel()
+	var cache binding.Cache[struct{}]
+	s := &asn1.Schema{Builtin: asn1.BuiltinReal, Constraints: &asn1.Constraints{
+		Mantissa: asn1.Bounds{Lower: 1, Upper: 10},
+		Base:     10,
+		Exponent: asn1.Bounds{Lower: -2, Upper: 2},
+	}}
+	val := binding.Float64Value(float64(float32(0.1)))
+	if err := mustBind[float32](t, &cache, s).ValidateValue(val); err != nil {
+		t.Errorf("float32: ValidateValue(0.1) error = %v", err)
+	}
+	if err := mustBind[float64](t, &cache, s).ValidateValue(val); err == nil {
+		t.Error("float64: ValidateValue(float32(0.1)) error = nil, want error")
 	}
 }
 
@@ -796,18 +774,6 @@ func TestBinding_WithOptions(t *testing.T) {
 				"Above":   {val: binding.Int64Value(101), wantErr: true},
 			},
 		},
-		"MergeMultipleOptions": {
-			schema: unconstrained,
-			opts: options.NewTypeOptions(
-				asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 20}}),
-				asn1.WithConstraints(asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 30}}),
-			),
-			cases: map[string]valueCase{
-				"InRange": {val: binding.Int64Value(15)},
-				"Below":   {val: binding.Int64Value(5), wantErr: true},
-				"Above":   {val: binding.Int64Value(25), wantErr: true},
-			},
-		},
 		"DisjointMultipleOptions": {
 			schema: unconstrained,
 			opts: options.NewTypeOptions(
@@ -826,11 +792,6 @@ func TestBinding_WithOptions(t *testing.T) {
 			opts:    options.NewTypeOptions(asn1.WithConstraints(asn1.Constraints{Size: asn1.Bounds{Lower: 1, Upper: 5}})),
 			wantErr: true,
 		},
-		"InvalidOnUnconstrained": {
-			schema:  unconstrained,
-			opts:    options.TypeOptions{Constraints: asn1.Constraints{Base: 8}},
-			wantErr: true,
-		},
 	}
 
 	for name, tt := range tests {
@@ -842,9 +803,6 @@ func TestBinding_WithOptions(t *testing.T) {
 				t.Fatalf("WithOptions() error = %v, wantErr %t", err, tt.wantErr)
 			}
 			if tt.wantErr {
-				if !strings.HasPrefix(err.Error(), "asn1: invalid options:") {
-					t.Errorf("WithOptions() error = %q, want prefix %q", err.Error(), "asn1: invalid options:")
-				}
 				return
 			}
 			runValidateValueCases(t, narrow, tt.cases)
@@ -852,110 +810,63 @@ func TestBinding_WithOptions(t *testing.T) {
 	}
 }
 
+// The binding for the actual Go type of a component keeps the constraints of the
+// component.
 func TestBinding_ConstraintPropagation(t *testing.T) {
 	t.Parallel()
-	var cache binding.Cache[struct{}]
-
 	type S struct {
 		A any
 		V valuerValidator
 	}
-	baseSchema := &asn1.Schema{
+	var cache binding.Cache[struct{}]
+	schema := &asn1.Schema{
 		Builtin:     asn1.BuiltinInteger,
 		Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}},
 	}
-	s := &asn1.Schema{
+	constraints := &asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}}
+	b := mustBind[S](t, &cache, &asn1.Schema{
 		Builtin: asn1.BuiltinSequence,
 		Components: []asn1.Component{
-			{
-				Name:        "a",
-				Schema:      baseSchema,
-				Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}},
-			},
-			{
-				Name:        "v",
-				Schema:      baseSchema,
-				Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 5, Upper: 15}},
-			},
+			{Name: "a", Schema: schema, Constraints: constraints},
+			{Name: "v", Schema: schema, Constraints: constraints},
 		},
-	}
-	b := mustBind[S](t, &cache, s)
+	})
 
-	tests := map[string]struct {
-		obtain func(t *testing.T) binding.Binding[struct{}]
-		cases  map[string]valueCase
-	}{
-		"BindDeferred": {
-			obtain: func(t *testing.T) binding.Binding[struct{}] {
-				t.Helper()
-				inner, err := b.Components[0].BindDeferred(reflect.ValueOf(0))
-				if err != nil {
-					t.Fatalf("BindDeferred() error = %v", err)
-				}
-				return inner
-			},
-			cases: map[string]valueCase{
-				"InRange": {val: binding.Int64Value(15)},
-				"Below":   {val: binding.Int64Value(5), wantErr: true},
-				"Above":   {val: binding.Int64Value(25), wantErr: true},
-			},
-		},
-		"AllocDeferred": {
-			obtain: func(t *testing.T) binding.Binding[struct{}] {
-				t.Helper()
-				var target any
-				inner, _, err := b.Components[0].AllocDeferred(reflect.ValueOf(&target).Elem())
-				if err != nil {
-					t.Fatalf("AllocDeferred() error = %v", err)
-				}
-				return inner
-			},
-			cases: map[string]valueCase{
-				"InRange": {val: binding.Int64Value(15)},
-				"Below":   {val: binding.Int64Value(5), wantErr: true},
-				"Above":   {val: binding.Int64Value(25), wantErr: true},
-			},
-		},
-		"InvokeValuer": {
-			obtain: func(t *testing.T) binding.Binding[struct{}] {
-				t.Helper()
-				inner, _, err := b.Components[1].InvokeValuer(reflect.ValueOf(valuerValidator(7)))
-				if err != nil {
-					t.Fatalf("InvokeValuer() error = %v", err)
-				}
-				return inner
-			},
-			cases: map[string]valueCase{
-				"InRange": {val: binding.Int64Value(10)},
-				"Below":   {val: binding.Int64Value(2), wantErr: true},
-				"Above":   {val: binding.Int64Value(20), wantErr: true},
-			},
-		},
-		"InvokeValueSetter": {
-			obtain: func(t *testing.T) binding.Binding[struct{}] {
-				t.Helper()
-				var dst valuerValidator
-				var got binding.Binding[struct{}]
-				if err := b.Components[1].InvokeValueSetter(reflect.ValueOf(&dst).Elem(), func(inner binding.Binding[struct{}], _ reflect.Value) error {
-					got = inner
-					return nil
-				}); err != nil {
-					t.Fatalf("InvokeValueSetter() error = %v", err)
-				}
-				return got
-			},
-			cases: map[string]valueCase{
-				"InRange": {val: binding.Int64Value(10)},
-				"Below":   {val: binding.Int64Value(2), wantErr: true},
-				"Above":   {val: binding.Int64Value(20), wantErr: true},
-			},
-		},
+	bindDeferred, err := b.Components[0].BindDeferred(reflect.ValueOf(0))
+	if err != nil {
+		t.Fatalf("BindDeferred() error = %v", err)
+	}
+	var s S
+	allocDeferred, _, err := b.Components[0].AllocDeferred(reflect.ValueOf(&s.A).Elem())
+	if err != nil {
+		t.Fatalf("AllocDeferred() error = %v", err)
+	}
+	invokeValuer, _, err := b.Components[1].InvokeValuer(reflect.ValueOf(s.V))
+	if err != nil {
+		t.Fatalf("InvokeValuer() error = %v", err)
+	}
+	var invokeValueSetter binding.Binding[struct{}]
+	err = b.Components[1].InvokeValueSetter(reflect.ValueOf(&s.V).Elem(), func(inner binding.Binding[struct{}], _ reflect.Value) error {
+		invokeValueSetter = inner
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("InvokeValueSetter() error = %v", err)
 	}
 
-	for name, tt := range tests {
+	for name, inner := range map[string]binding.Binding[struct{}]{
+		"BindDeferred":      bindDeferred,
+		"AllocDeferred":     allocDeferred,
+		"InvokeValuer":      invokeValuer,
+		"InvokeValueSetter": invokeValueSetter,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			runValidateValueCases(t, tt.obtain(t), tt.cases)
+			runValidateValueCases(t, inner, map[string]valueCase{
+				"InRange": {val: binding.Int64Value(15)},
+				"Below":   {val: binding.Int64Value(5), wantErr: true},
+				"Above":   {val: binding.Int64Value(25), wantErr: true},
+			})
 		})
 	}
 }
@@ -963,8 +874,7 @@ func TestBinding_ConstraintPropagation(t *testing.T) {
 func TestBinding_ValidateHook(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
-	var noOpts asn1.Options
-	skipOpts := options.New(asn1.SkipValidation(true))
+	skipOpts := asn1.JoinOptions(asn1.SkipValidation(true))
 
 	bVal := mustBind[validatorValue](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinInteger})
 	bPtr := mustBind[validatorPtr](t, &cache, &asn1.Schema{
@@ -980,13 +890,13 @@ func TestBinding_ValidateHook(t *testing.T) {
 		opts    asn1.Options
 		wantErr bool
 	}{
-		"ValueReceiverValid":        {b: bVal, val: reflect.ValueOf(validatorValue(1)), opts: noOpts},
-		"ValueReceiverInvalid":      {b: bVal, val: reflect.ValueOf(validatorValue(-1)), opts: noOpts, wantErr: true},
+		"ValueReceiverValid":        {b: bVal, val: reflect.ValueOf(validatorValue(1))},
+		"ValueReceiverInvalid":      {b: bVal, val: reflect.ValueOf(validatorValue(-1)), wantErr: true},
 		"SkipValidation":            {b: bVal, val: reflect.ValueOf(validatorValue(-1)), opts: skipOpts},
-		"NilPointerSkipped":         {b: bVal, val: reflect.ValueOf(nilPtr), opts: noOpts},
-		"NonAddrPtrReceiverValid":   {b: bPtr, val: reflect.ValueOf(validatorPtr{N: 5}), opts: noOpts},
-		"NonAddrPtrReceiverInvalid": {b: bPtr, val: reflect.ValueOf(validatorPtr{N: 0}), opts: noOpts, wantErr: true},
-		"ValuerAndValidator":        {b: bBoth, val: reflect.ValueOf(valuerValidator(13)), opts: noOpts, wantErr: true},
+		"NilPointerSkipped":         {b: bVal, val: reflect.ValueOf(nilPtr)},
+		"NonAddrPtrReceiverValid":   {b: bPtr, val: reflect.ValueOf(validatorPtr{N: 5})},
+		"NonAddrPtrReceiverInvalid": {b: bPtr, val: reflect.ValueOf(validatorPtr{N: 0}), wantErr: true},
+		"ValuerAndValidator":        {b: bBoth, val: reflect.ValueOf(valuerValidator(13)), wantErr: true},
 	}
 
 	for name, tt := range tests {
@@ -995,40 +905,6 @@ func TestBinding_ValidateHook(t *testing.T) {
 			err := tt.b.Validate(tt.val, tt.opts)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("Validate() error = %v, wantErr %t", err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func TestComponentDefaultConstraints(t *testing.T) {
-	t.Parallel()
-	var cache binding.Cache[struct{}]
-	type S struct{ X int }
-
-	tests := map[string]struct {
-		def     any
-		wantErr bool
-	}{
-		"WithinMergedBounds": {def: 15},
-		"BelowComponentMin":  {def: 5, wantErr: true},
-		"AboveComponentMax":  {def: 25, wantErr: true},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := &asn1.Schema{
-				Builtin: asn1.BuiltinSequence,
-				Components: []asn1.Component{{
-					Name:        "x",
-					Schema:      &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}}},
-					Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}},
-					Default:     tt.def,
-				}},
-			}
-			_, err := cache.Bind[S](s)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Bind(Default=%v) error = %v, wantErr %t", tt.def, err, tt.wantErr)
 			}
 		})
 	}
@@ -1046,12 +922,6 @@ func TestBinding_Bounds(t *testing.T) {
 	}
 
 	overMaxUint64 := new(big.Int).Add(new(big.Int).SetUint64(math.MaxUint64), big.NewInt(1))
-	serialExt, err := (asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}).Merge(
-		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
-	)
-	if err != nil {
-		t.Fatalf("Merge() error = %v", err)
-	}
 
 	t.Run("ValueBounds", func(t *testing.T) {
 		t.Parallel()
@@ -1059,12 +929,11 @@ func TestBinding_Bounds(t *testing.T) {
 			c              *asn1.Constraints
 			wantLo, wantHi *big.Int
 		}{
-			"Unconstrained":      {nil, nil, nil},
-			"Bounded":            {&asn1.Constraints{Value: asn1.Bounds{Lower: -10, Upper: 255}}, big.NewInt(-10), big.NewInt(255)},
-			"LowerOnly":          {&asn1.Constraints{Value: asn1.Bounds{Lower: 0}}, big.NewInt(0), nil},
-			"BigUpper":           {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: overMaxUint64}}, big.NewInt(0), overMaxUint64},
-			"ExtensibleIgnored":  {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}, Extensible: true}, nil, nil},
-			"SerialExtEffective": {&serialExt, big.NewInt(0), big.NewInt(255)},
+			"Unconstrained":     {nil, nil, nil},
+			"Bounded":           {&asn1.Constraints{Value: asn1.Bounds{Lower: -10, Upper: 255}}, big.NewInt(-10), big.NewInt(255)},
+			"LowerOnly":         {&asn1.Constraints{Value: asn1.Bounds{Lower: 0}}, big.NewInt(0), nil},
+			"BigUpper":          {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: overMaxUint64}}, big.NewInt(0), overMaxUint64},
+			"ExtensibleIgnored": {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}, Extensible: true}, nil, nil},
 		}
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {

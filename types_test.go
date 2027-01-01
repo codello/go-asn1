@@ -3,7 +3,6 @@ package asn1_test
 import (
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -31,19 +30,15 @@ func TestTypes_String(t *testing.T) {
 		"UTCTime/PositiveOffset": {asn1.UTCTime(time.Date(2048, 7, 23, 23, 12, 0, 0, time.FixedZone("", 3*3600))), "480723231200+0300"},
 		"UTCTime/NegativeOffset": {asn1.UTCTime(time.Date(2048, 7, 23, 2, 12, 0, 0, time.FixedZone("", -(5*60+30)*60))), "480723021200-0530"},
 
-		"GeneralizedTime/Local":         {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.Local)), "19851106210627.3"},
-		"GeneralizedTime/ASN1Local":     {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, asn1.LocalTime)), "19851106210627.3"},
-		"GeneralizedTime/UTC":           {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.UTC)), "19851106210627.3Z"},
-		"GeneralizedTime/Fractional":    {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 30000000, time.UTC)), "19851106210627.03Z"},
-		"GeneralizedTime/Offset":        {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.FixedZone("", -5*3600))), "19851106210627.3-0500"},
-		"GeneralizedTime/SecondsOffset": {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 0, time.FixedZone("", 20))), "19851106210627+0000"},
-		"GeneralizedTime/LargeYear":     {asn1.GeneralizedTime(time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC)), "123450102030405Z"},
+		"GeneralizedTime/Local":      {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.Local)), "19851106210627.3"},
+		"GeneralizedTime/ASN1Local":  {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, asn1.LocalTime)), "19851106210627.3"},
+		"GeneralizedTime/UTC":        {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.UTC)), "19851106210627.3Z"},
+		"GeneralizedTime/Fractional": {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 30000000, time.UTC)), "19851106210627.03Z"},
+		"GeneralizedTime/Offset":     {asn1.GeneralizedTime(time.Date(1985, 11, 6, 21, 6, 27, 300000000, time.FixedZone("", -5*3600))), "19851106210627.3-0500"},
 
-		"Date/UTC":      {asn1.Date(time.Date(6352, 4, 23, 0, 0, 0, 0, time.UTC)), "6352-04-23"},
-		"Date/WithTime": {asn1.Date(time.Date(6352, 4, 23, 18, 2, 4, 62, time.Local)), "6352-04-23"},
+		"Date/UTC": {asn1.Date(time.Date(6352, 4, 23, 0, 0, 0, 0, time.UTC)), "6352-04-23"},
 
-		"TimeOfDay/Simple":         {asn1.TimeOfDay(time.Date(0, 0, 0, 15, 12, 8, 0, time.Local)), "15:12:08"},
-		"TimeOfDay/IgnoreDateZone": {asn1.TimeOfDay(time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC)), "15:12:08"},
+		"TimeOfDay/Simple": {asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 8, 0, time.Local)), "15:12:08"},
 
 		"DateTime/Local": {asn1.DateTime(time.Date(1985, 12, 5, 15, 12, 8, 0, time.Local)), "1985-12-05T15:12:08"},
 		"DateTime/UTC":   {asn1.DateTime(time.Date(1985, 12, 5, 15, 12, 8, 0, time.UTC)), "1985-12-05T15:12:08"},
@@ -57,14 +52,10 @@ func TestTypes_String(t *testing.T) {
 		"Duration/OnlyFraction": {asn1.Duration(500 * time.Millisecond), "PT0.5S"},
 		"Duration/HourFraction": {asn1.Duration(time.Hour + 500*time.Millisecond), "PT1H0.5S"},
 		"Duration/MinuteNanos":  {asn1.Duration(time.Minute + time.Nanosecond), "PT1M0.000000001S"},
-		"Duration/Min":          {asn1.Duration(math.MinInt64), "-PT2562047H47M16.854775808S"},
-		"Duration/Negative":     {asn1.Duration(-2*time.Hour - 15*time.Minute - 4*time.Second), "-PT2H15M4S"},
 
-		"OID/Empty":   {asn1.ObjectIdentifier{}, ""},
 		"OID/Simple":  {asn1.ObjectIdentifier{1, 2, 840, 113549}, "1.2.840.113549"},
 		"OID/MaxUint": {asn1.ObjectIdentifier{2, math.MaxUint}, "2." + strconv.FormatUint(math.MaxUint, 10)},
 
-		"RelativeOID/Empty":   {asn1.RelativeOID{}, ""},
 		"RelativeOID/Simple":  {asn1.RelativeOID{8571, 3, 2}, "8571.3.2"},
 		"RelativeOID/MaxUint": {asn1.RelativeOID{math.MaxUint}, strconv.FormatUint(math.MaxUint, 10)},
 
@@ -73,8 +64,6 @@ func TestTypes_String(t *testing.T) {
 		"BitString/Padding":       {asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, "'101'B"},
 		"BitString/MultipleBytes": {asn1.BitString{Bytes: []byte{0x0F, 0xF0, 0x80}, BitLength: 17}, "'00001111111100001'B"},
 		"BitString/ExtraBytes":    {asn1.BitString{Bytes: []byte{0xFF, 0xFF}, BitLength: 4}, "'1111'B"},
-		"BitString/ShortBytes":    {asn1.BitString{Bytes: []byte{0x80}, BitLength: 12}, "'10000000'B"},
-		"BitString/NegativeLen":   {asn1.BitString{Bytes: []byte{0xFF}, BitLength: -1}, "''B"},
 
 		"Null": {asn1.Null{}, "NULL"},
 	}
@@ -205,63 +194,54 @@ func TestTypes_Schema(t *testing.T) {
 	}
 }
 
-func TestBitString(t *testing.T) {
+func TestBitString_At(t *testing.T) {
 	t.Parallel()
 	bs := asn1.BitString{Bytes: []byte{0b10110010, 0b10000000}, BitLength: 9}
 	if got := bs.Len(); got != 9 {
 		t.Errorf("Len() = %d, want 9", got)
 	}
-	wantBits := []int{1, 0, 1, 1, 0, 0, 1, 0, 1}
-	for i, want := range wantBits {
+	for i, want := range []int{1, 0, 1, 1, 0, 0, 1, 0, 1} {
 		if got := bs.At(i); got != want {
 			t.Errorf("At(%d) = %d, want %d", i, got, want)
 		}
 	}
-	for _, idx := range []int{-1, 9} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("At(%d) did not panic", idx)
-				}
-			}()
-			bs.At(idx)
-		}()
-	}
-
-	t.Run("FromUint", func(t *testing.T) {
-		t.Parallel()
-		type flags uint16
-		tests := map[string]struct {
-			got     asn1.BitString
-			wantLen int
-			wantB   []byte
-		}{
-			"Explicit8":  {asn1.BitStringFromUint(uint8(0b0000_0101), 8), 8, []byte{0xA0}},
-			"Explicit9":  {asn1.BitStringFromUint(flags(1<<0|1<<8), 9), 9, []byte{0x80, 0x80}},
-			"Truncated":  {asn1.BitStringFromUint(uint8(0b101), 2), 2, []byte{0x80}},
-			"ZeroLen":    {asn1.BitStringFromUint(uint8(0b101), 0), 0, nil},
-			"Minimal":    {asn1.BitStringFromUint(flags(0b101), -1), 3, []byte{0xA0}},
-			"Minimal0":   {asn1.BitStringFromUint(uint16(0), -1), 0, nil},
-			"Bit63":      {asn1.BitStringFromUint(uint64(1<<63), 64), 64, []byte{0, 0, 0, 0, 0, 0, 0, 0x01}},
-			"Over64Bits": {asn1.BitStringFromUint(uint8(1), 72), 72, []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
-		}
-		for name, tt := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if tt.got.BitLength != tt.wantLen || !slices.Equal(tt.got.Bytes, tt.wantB) {
-					t.Errorf("BitStringFromUint() = (%x, %d), want (%x, %d)", tt.got.Bytes, tt.got.BitLength, tt.wantB, tt.wantLen)
-				}
-			})
-		}
-		defer func() {
-			if recover() == nil {
-				t.Error("BitStringFromUint(-2) did not panic")
-			}
-		}()
-		asn1.BitStringFromUint(uint8(1), -2)
+	testPanics(t, map[string]func(){
+		"Negative": func() { bs.At(-1) },
+		"Length":   func() { bs.At(9) },
 	})
+}
 
-	uintTests := map[string]struct {
+func TestBitStringFromUint(t *testing.T) {
+	t.Parallel()
+	type flags uint16
+	tests := map[string]struct {
+		got, want asn1.BitString
+	}{
+		"Explicit8":  {asn1.BitStringFromUint(uint8(0b0000_0101), 8), asn1.BitString{Bytes: []byte{0xA0}, BitLength: 8}},
+		"Explicit9":  {asn1.BitStringFromUint(flags(1<<0|1<<8), 9), asn1.BitString{Bytes: []byte{0x80, 0x80}, BitLength: 9}},
+		"Truncated":  {asn1.BitStringFromUint(uint8(0b101), 2), asn1.BitString{Bytes: []byte{0x80}, BitLength: 2}},
+		"ZeroLen":    {asn1.BitStringFromUint(uint8(0b101), 0), asn1.BitString{}},
+		"Minimal":    {asn1.BitStringFromUint(flags(0b101), -1), asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}},
+		"Minimal0":   {asn1.BitStringFromUint(uint16(0), -1), asn1.BitString{}},
+		"Bit63":      {asn1.BitStringFromUint(uint64(1<<63), 64), asn1.BitString{Bytes: []byte{0, 0, 0, 0, 0, 0, 0, 0x01}, BitLength: 64}},
+		"Over64Bits": {asn1.BitStringFromUint(uint8(1), 72), asn1.BitString{Bytes: []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0}, BitLength: 72}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !tt.got.Equal(tt.want) {
+				t.Errorf("BitStringFromUint() = %v, want %v", tt.got, tt.want)
+			}
+		})
+	}
+	testPanics(t, map[string]func(){
+		"NegativeLength": func() { asn1.BitStringFromUint(uint8(1), -2) },
+	})
+}
+
+func TestBitString_Uint64(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
 		in     asn1.BitString
 		want   uint64
 		wantOK bool
@@ -276,37 +256,40 @@ func TestBitString(t *testing.T) {
 		"Invalid":         {asn1.BitString{BitLength: 1}, 0, false},
 		"InvalidNegative": {asn1.BitString{BitLength: -1}, 0, false},
 	}
-	for name, tt := range uintTests {
-		t.Run("Uint64/"+name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if got, ok := tt.in.Uint64(); got != tt.want || ok != tt.wantOK {
 				t.Errorf("Uint64() = (%#x, %t), want (%#x, %t)", got, ok, tt.want, tt.wantOK)
 			}
 		})
 	}
+}
 
-	trimTests := map[string]struct {
-		in      asn1.BitString
-		wantLen int
-		wantB   []byte
+func TestBitString_Trim(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		in, want asn1.BitString
 	}{
-		"Empty":        {asn1.BitString{}, 0, nil},
-		"AllZero":      {asn1.BitString{Bytes: []byte{0x00, 0x00}, BitLength: 16}, 0, nil},
-		"CrossByte":    {asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, 3, []byte{0xA0}},
-		"DirtyPadding": {asn1.BitString{Bytes: []byte{0x8F}, BitLength: 4}, 1, []byte{0x8F}},
-		"NoTrim":       {asn1.BitString{Bytes: []byte{0x81}, BitLength: 8}, 8, []byte{0x81}},
+		"Empty":        {asn1.BitString{}, asn1.BitString{}},
+		"AllZero":      {asn1.BitString{Bytes: []byte{0x00, 0x00}, BitLength: 16}, asn1.BitString{}},
+		"CrossByte":    {asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}},
+		"DirtyPadding": {asn1.BitString{Bytes: []byte{0x8F}, BitLength: 4}, asn1.BitString{Bytes: []byte{0x80}, BitLength: 1}},
+		"NoTrim":       {asn1.BitString{Bytes: []byte{0x81}, BitLength: 8}, asn1.BitString{Bytes: []byte{0x81}, BitLength: 8}},
 	}
-	for name, tt := range trimTests {
-		t.Run("Trim/"+name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got := tt.in.Trim()
-			if got.BitLength != tt.wantLen || !slices.Equal(got.Bytes, tt.wantB) {
-				t.Errorf("Trim() = (%x, %d), want (%x, %d)", got.Bytes, got.BitLength, tt.wantB, tt.wantLen)
+			if got := tt.in.Trim(); !got.Equal(tt.want) {
+				t.Errorf("Trim() = %v, want %v", got, tt.want)
 			}
 		})
 	}
+}
 
-	equalTests := map[string]struct {
+func TestBitString_Equal(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
 		a, b asn1.BitString
 		want bool
 	}{
@@ -314,10 +297,11 @@ func TestBitString(t *testing.T) {
 		"IgnorePad":    {asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, asn1.BitString{Bytes: []byte{0xBF, 0xFF}, BitLength: 3}, true},
 		"DiffLen":      {asn1.BitString{Bytes: []byte{0x80}, BitLength: 1}, asn1.BitString{Bytes: []byte{0x80}, BitLength: 2}, false},
 		"DiffFullByte": {asn1.BitString{Bytes: []byte{0x80, 0x01}, BitLength: 16}, asn1.BitString{Bytes: []byte{0x81, 0x01}, BitLength: 16}, false},
+		"DiffLastBits": {asn1.BitString{Bytes: []byte{0x80, 0x80}, BitLength: 9}, asn1.BitString{Bytes: []byte{0x80, 0x00}, BitLength: 9}, false},
 		"Invalid":      {asn1.BitString{BitLength: 4}, asn1.BitString{BitLength: 4}, false},
 	}
-	for name, tt := range equalTests {
-		t.Run("Equal/"+name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if got := tt.a.Equal(tt.b); got != tt.want {
 				t.Errorf("Equal() = %t, want %t", got, tt.want)

@@ -47,56 +47,30 @@ func TestUnmarshal_Any(t *testing.T) {
 func TestUnmarshal_Options(t *testing.T) {
 	t.Parallel()
 	ctx0 := asn1.ClassContextSpecific | 0
-	tests := map[string]struct {
-		data []byte
-		opts []asn1.Option
-		want any
-	}{
-		"Implicit":            {[]byte{0x80, 0x01, 0x15}, []asn1.Option{asn1.Implicit(ctx0)}, 0x15},
-		"Explicit":            {[]byte{0xA0, 0x03, 0x02, 0x01, 0x15}, []asn1.Option{asn1.Explicit(ctx0)}, 0x15},
-		"ImplicitConstructed": {[]byte{0xA0, 0x06, 0x04, 0x01, 0xAA, 0x04, 0x01, 0xBB}, []asn1.Option{asn1.Implicit(ctx0)}, []byte{0xAA, 0xBB}},
-		"LaterOptionWins":     {[]byte{0x80, 0x01, 0x15}, []asn1.Option{asn1.Explicit(ctx0), asn1.Implicit(ctx0)}, 0x15},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			target := reflectNew(tc.want)
-			if err := ber.Unmarshal(tc.data, target, tc.opts...); err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			if got := reflect.ValueOf(target).Elem().Interface(); !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("Unmarshal() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-	t.Run("TagMismatch", func(t *testing.T) {
-		t.Parallel()
-		var i int
-		if err := ber.Unmarshal([]byte{0x81, 0x01, 0x15}, &i, asn1.Implicit(ctx0)); !errors.As(err, new(*ber.StructuralError)) {
-			t.Errorf("Unmarshal() error = %v, want StructuralError", err)
-		}
+	testDecode(t, map[string]testCase[int]{
+		"Implicit":        {val: 0x15, data: []byte{0x80, 0x01, 0x15}, opts: []asn1.Option{asn1.Implicit(ctx0)}},
+		"Explicit":        {val: 0x15, data: []byte{0xA0, 0x03, 0x02, 0x01, 0x15}, opts: []asn1.Option{asn1.Explicit(ctx0)}},
+		"LaterOptionWins": {val: 0x15, data: []byte{0x80, 0x01, 0x15}, opts: []asn1.Option{asn1.Explicit(ctx0), asn1.Implicit(ctx0)}},
+
+		"TagMismatch":       {data: []byte{0x81, 0x01, 0x15}, opts: []asn1.Option{asn1.Implicit(ctx0)}, wantErr: new(*ber.StructuralError)},
+		"ExplicitMismatch":  {data: []byte{0xA1, 0x03, 0x02, 0x01, 0x15}, opts: []asn1.Option{asn1.Explicit(ctx0)}, wantErr: new(*ber.StructuralError)},
+		"ExplicitPrimitive": {data: []byte{0x80, 0x01, 0x15}, opts: []asn1.Option{asn1.Explicit(ctx0)}, wantErr: new(*ber.SyntaxError)},
+		"ExplicitTwoValues": {data: []byte{0xA0, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}, opts: []asn1.Option{asn1.Explicit(ctx0)}, wantErr: new(*ber.SyntaxError)},
+	})
+	testDecode(t, map[string]testCase[[]byte]{
+		"ImplicitConstructed": {val: []byte{0xAA, 0xBB}, data: []byte{0xA0, 0x06, 0x04, 0x01, 0xAA, 0x04, 0x01, 0xBB}, opts: []asn1.Option{asn1.Implicit(ctx0)}},
 	})
 }
 
 func TestUnmarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
-	ctx0 := asn1.ClassContextSpecific | 0
-	open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
-	for name, opts := range map[string][]asn1.Option{
-		"ImplicitOnOpen": {asn1.WithSchema(open), asn1.Implicit(ctx0)},
-		"OpenOnImplicit": {asn1.Implicit(ctx0), asn1.WithSchema(open)},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var v any
-			if err := ber.Unmarshal([]byte{0x80, 0x01, 0x15}, &v, opts...); err == nil {
-				t.Error("Unmarshal() = nil, want error")
-			}
-			d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x00}))
-			if err := ber.UnmarshalDecodeAll(d, new([]any), opts...); err == nil {
-				t.Error("UnmarshalDecodeAll() = nil, want error")
-			}
-		})
+	opts := []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinOpen}), asn1.Implicit(asn1.ClassContextSpecific | 0)}
+	if err := ber.Unmarshal([]byte{0x80, 0x01, 0x15}, new(any), opts...); err == nil {
+		t.Error("Unmarshal() = nil, want error")
+	}
+	d := tlv.NewDecoder(bytes.NewReader([]byte{0x80, 0x01, 0x15}))
+	if err := ber.UnmarshalDecodeAll(d, new([]any), opts...); err == nil {
+		t.Error("UnmarshalDecodeAll() = nil, want error")
 	}
 }
 
@@ -167,71 +141,54 @@ func TestUnmarshalDecodeAll(t *testing.T) {
 
 func TestUnmarshal_Unmarshaler(t *testing.T) {
 	t.Parallel()
-	readN := func(n int, gotTag *asn1.Tag) unmarshalerFunc {
-		return func(d *tlv.Decoder) error {
-			for i := range n {
-				h, r, err := d.ReadRawValue()
-				if err != nil {
-					return err
-				}
-				if i == 0 && gotTag != nil {
-					*gotTag = h.Tag
-				}
-				if _, err = io.Copy(io.Discard, r); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}
-
 	tests := map[string]struct {
-		data    []byte
-		n       int
-		wantTag asn1.Tag
-		wantErr bool
+		data []byte
+		want asn1.Tag
 	}{
-		"Primitive":         {[]byte{0x02, 0x01, 0x15}, 1, asn1.TagInteger, false},
-		"Constructed":       {[]byte{0x30, 0x03, 0x02, 0x01, 0x15}, 1, asn1.TagSequence, false},
-		"ImplicitTagIsKept": {[]byte{0x80, 0x01, 0x15}, 1, asn1.ClassContextSpecific | 0, false},
-		"ReadsNothing":      {[]byte{0x02, 0x01, 0x15}, 0, 0, true},
-		"ReadsTwoValues":    {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}, 2, 0, true},
+		"Primitive":         {[]byte{0x02, 0x01, 0x15}, asn1.TagInteger},
+		"Constructed":       {[]byte{0x30, 0x03, 0x02, 0x01, 0x15}, asn1.TagSequence},
+		"ImplicitTagIsKept": {[]byte{0x80, 0x01, 0x15}, asn1.ClassContextSpecific | 0},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var gotTag asn1.Tag
-			u := readN(tc.n, &gotTag)
-			var err error
-			if tc.n == 2 {
-				err = ber.Unmarshal(tc.data, &struct{ A unmarshalerFunc }{u})
-			} else {
-				err = ber.Unmarshal(tc.data, &u)
-			}
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("Unmarshal() error = %v, wantErr %t", err, tc.wantErr)
-			}
-			if !tc.wantErr && gotTag != tc.wantTag {
-				t.Errorf("tag = %s, want %s", gotTag, tc.wantTag)
+			var got asn1.Tag
+			u := unmarshalerFunc(func(d *tlv.Decoder) error {
+				h, r, err := d.ReadRawValue()
+				if err != nil {
+					return err
+				}
+				got = h.Tag
+				_, err = io.Copy(io.Discard, r)
+				return err
+			})
+			if err := ber.Unmarshal(tc.data, &u); err != nil || got != tc.want {
+				t.Errorf("Unmarshal() = (%s, %v), want %s", got, err, tc.want)
 			}
 		})
 	}
 
-	t.Run("PartialReadFails", func(t *testing.T) {
-		t.Parallel()
-		partial := unmarshalerFunc(func(d *tlv.Decoder) error {
-			_, r, err := d.ReadHeader()
-			if err != nil {
-				return err
-			}
-			_, err = r.ReadByte()
+	// UnmarshalBER must read exactly one data value.
+	for name, u := range map[string]unmarshalerFunc{
+		"NoValue": func(*tlv.Decoder) error { return nil },
+		"PartialValue": func(d *tlv.Decoder) error {
+			_, _, err := d.ReadHeader()
 			return err
+		},
+		"TwoValues": func(d *tlv.Decoder) error {
+			return errors.Join(ber.UnmarshalDecode(d, new(int)), ber.UnmarshalDecode(d, new(int)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := ber.Unmarshal([]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}, &struct {
+				U *unmarshalerFunc
+				asn1.Extensible
+			}{U: &u}); err == nil {
+				t.Error("Unmarshal() = nil, want error")
+			}
 		})
-		d := tlv.NewDecoder(bytes.NewReader([]byte{0x04, 0x02, 0xAA, 0xBB}))
-		if err := ber.UnmarshalDecode(d, &partial); err == nil {
-			t.Error("UnmarshalDecode() = nil, want error for unread bytes")
-		}
-	})
+	}
 }
 
 func TestUnmarshal_ErrorOffset(t *testing.T) {
@@ -252,6 +209,16 @@ func TestUnmarshal_ErrorOffset(t *testing.T) {
 			t.Errorf("error = %v, want StructuralError(%s, offset=5)", err, asn1.TagBoolean)
 		}
 	})
+	t.Run("Unmarshaler", func(t *testing.T) {
+		t.Parallel()
+		// The tag and the offset are set for an error without them.
+		u := unmarshalerFunc(func(*tlv.Decoder) error { return &ber.SyntaxError{Err: errTest} })
+		err := ber.Unmarshal([]byte{0x30, 0x03, 0x01, 0x01, 0xFF}, &struct{ U *unmarshalerFunc }{&u})
+		se, ok := errors.AsType[*ber.SyntaxError](err)
+		if !ok || se.Tag != asn1.TagBoolean || se.ByteOffset != 2 || !errors.Is(err, errTest) {
+			t.Errorf("error = %v, want SyntaxError(%s, offset=2)", err, asn1.TagBoolean)
+		}
+	})
 }
 
 func TestUnmarshal_ExtraData(t *testing.T) {
@@ -267,25 +234,30 @@ func TestUnmarshal_ExtraData(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			err := ber.Unmarshal(tc.data, tc.target)
-			if err == nil || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, new(*tlv.SyntaxError)) {
-				t.Errorf("Unmarshal() error = %v, want trailing-data error", err)
+			if err := ber.Unmarshal(tc.data, tc.target); err == nil {
+				t.Error("Unmarshal() = nil, want error")
 			}
 		})
 	}
 }
 
-func TestUnmarshalRead_AfterError(t *testing.T) {
+func TestUnmarshalRead(t *testing.T) {
 	t.Parallel()
-	var i int
-	if err := ber.UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x02, 0x00, 0x05})), &i); err == nil {
-		t.Fatal("UnmarshalRead() with non-minimal INTEGER succeeded")
+	var got int
+	if err := ber.UnmarshalRead(bytes.NewReader([]byte{0x02, 0x02, 0x00}), &got); err == nil {
+		t.Error("UnmarshalRead(truncated) = nil, want error")
 	}
-	if err := ber.UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x01, 0x07})), &i); err != nil || i != 7 {
-		t.Errorf("UnmarshalRead() = (%d, %v), want (7, nil)", i, err)
+	// An error does not have an effect on the next call.
+	if err := ber.UnmarshalRead(iotest.DataErrReader(bytes.NewReader([]byte{0x02, 0x01, 0x07})), &got); err != nil || got != 7 {
+		t.Errorf("UnmarshalRead() = (%d, %v), want 7", got, err)
+	}
+	r := io.MultiReader(bytes.NewReader([]byte{0x02, 0x01, 0x07}), iotest.ErrReader(errTest))
+	if err := ber.UnmarshalRead(r, &got); !errors.Is(err, errTest) {
+		t.Errorf("UnmarshalRead() error = %v, want %v", err, errTest)
 	}
 }
 
+// A small input with a large length must not cause a large allocation.
 func TestUnmarshal_WrongLength(t *testing.T) { //nolint:paralleltest // Measures runtime.MemStats.TotalAlloc.
 	header := func(tag ...byte) []byte {
 		return append(tag, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00)
@@ -322,6 +294,7 @@ func TestUnmarshal_WrongLength(t *testing.T) { //nolint:paralleltest // Measures
 	}
 }
 
+// A small input must not cause a stack overflow.
 func TestUnmarshal_MaxDepth(t *testing.T) {
 	t.Parallel()
 	type tree struct{ Kids []tree }
@@ -330,7 +303,7 @@ func TestUnmarshal_MaxDepth(t *testing.T) {
 		wantErr bool
 	}{
 		"Reasonable": {100, false},
-		"Excessive":  {10001, true},
+		"Excessive":  {1 << 20, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

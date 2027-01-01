@@ -4,64 +4,66 @@ import (
 	"bytes"
 	"io"
 	"reflect"
+	"slices"
 	"testing"
 
+	"codello.dev/asn1"
 	"codello.dev/asn1/cer"
 	"codello.dev/asn1/tlv"
 )
 
-func TestMarshal(t *testing.T) {
+// The rules in which CER differs from DER (Rec. ITU-T X.690, section 9).
+func TestRules(t *testing.T) {
 	t.Parallel()
-	long := bytes.Repeat([]byte{0xAB}, 2500)
-	longCER := []byte{0x24, 0x80}
-	for _, n := range []int{1000, 1000, 500} {
-		longCER = append(longCER, 0x04, 0x82, byte(n>>8), byte(n))
-		longCER = append(longCER, bytes.Repeat([]byte{0xAB}, n)...)
+	type sequence struct{ A bool }
+	type choice struct {
+		asn1.Choice
+		X *bool `asn1:"tag:0"`
+		Y *bool `asn1:"tag:5"`
 	}
-	longCER = append(longCER, 0x00, 0x00)
+	type set struct {
+		asn1.Set
+		A bool `asn1:"tag:3"`
+		C choice
+	}
+	octets := func(n int) []byte { return bytes.Repeat([]byte{0xAB}, n) }
 
 	tests := map[string]struct {
 		v    any
-		want []byte
+		data []byte
+		ber  []byte // an encoding of v that CER does not permit
 	}{
-		"Sequence":    {struct{ A, B bool }{true, false}, []byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x01, 0x01, 0x00, 0x00, 0x00}},
-		"ShortString": {[]byte{1, 2}, []byte{0x04, 0x02, 1, 2}},
-		"LongString":  {long, longCER},
+		"Length": {
+			v:    sequence{true},
+			data: []byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00},
+			ber:  []byte{0x30, 0x03, 0x01, 0x01, 0xFF},
+		},
+		"String": {
+			v: octets(1500),
+			data: slices.Concat([]byte{0x24, 0x80},
+				[]byte{0x04, 0x82, 0x03, 0xE8}, octets(1000),
+				[]byte{0x04, 0x82, 0x01, 0xF4}, octets(500),
+				[]byte{0x00, 0x00}),
+			ber: append([]byte{0x04, 0x82, 0x05, 0xDC}, octets(1500)...),
+		},
+		"Set": {
+			v:    set{A: true, C: choice{Y: new(false)}},
+			data: []byte{0x31, 0x80, 0x85, 0x01, 0x00, 0x83, 0x01, 0xFF, 0x00, 0x00},
+			ber:  []byte{0x31, 0x80, 0x83, 0x01, 0xFF, 0x85, 0x01, 0x00, 0x00, 0x00},
+		},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, err := cer.Marshal(tt.v)
-			if err != nil || !bytes.Equal(got, tt.want) {
-				t.Fatalf("Marshal() = (%x, %v), want %x", got, err, tt.want)
+			if got, err := cer.Marshal(tt.v); err != nil || !bytes.Equal(got, tt.data) {
+				t.Errorf("Marshal() = (% X, %v), want % X", got, err, tt.data)
 			}
 			dst := reflect.New(reflect.TypeOf(tt.v))
-			if err := cer.Unmarshal(got, dst.Interface()); err != nil || !reflect.DeepEqual(dst.Elem().Interface(), tt.v) {
+			if err := cer.Unmarshal(tt.data, dst.Interface()); err != nil || !reflect.DeepEqual(dst.Elem().Interface(), tt.v) {
 				t.Errorf("Unmarshal() = (%v, %v), want %v", dst.Elem(), err, tt.v)
 			}
-		})
-	}
-}
-
-func TestUnmarshal(t *testing.T) {
-	t.Parallel()
-	long := bytes.Repeat([]byte{0xAB}, 1001)
-	tests := map[string]struct {
-		b       []byte
-		v       any
-		wantErr bool
-	}{
-		"Indefinite":          {[]byte{0x30, 0x80, 0x01, 0x01, 0xFF, 0x00, 0x00}, new(struct{ A bool }), false},
-		"Definite":            {[]byte{0x30, 0x03, 0x01, 0x01, 0xFF}, new(struct{ A bool }), true},
-		"TrueByte":            {[]byte{0x01, 0x01, 0x01}, new(bool), true},
-		"LongPrimitiveString": {append([]byte{0x04, 0x82, 0x03, 0xE9}, long...), new([]byte), true},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			err := cer.Unmarshal(tt.b, tt.v)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("Unmarshal() error = %v, wantErr %v", err, tt.wantErr)
+			if err := cer.Unmarshal(tt.ber, reflect.New(reflect.TypeOf(tt.v)).Interface()); err == nil {
+				t.Error("Unmarshal() of a BER encoding succeeded, want error")
 			}
 		})
 	}

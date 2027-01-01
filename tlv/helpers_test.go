@@ -15,10 +15,10 @@ type onlyReader struct{ io.Reader }
 type onlyWriter struct{ io.Writer }
 
 // byteReader exposes only io.Reader and io.ByteReader.
-type byteReader struct{ r *bytes.Reader }
-
-func (r byteReader) Read(p []byte) (int, error) { return r.r.Read(p) }
-func (r byteReader) ReadByte() (byte, error)    { return r.r.ReadByte() }
+type byteReader struct {
+	io.Reader
+	io.ByteReader
+}
 
 // readerSeeker exposes only io.Reader and io.Seeker.
 type readerSeeker struct {

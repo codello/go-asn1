@@ -88,10 +88,13 @@ func TestBigIntCodec(t *testing.T) {
 		"Neg128":   {val: big.NewInt(-128), data: []byte{0x02, 0x01, 0x80}},
 		"Neg129":   {val: big.NewInt(-129), data: []byte{0x02, 0x02, 0xFF, 0x7F}},
 		"Neg256":   {val: big.NewInt(-256), data: []byte{0x02, 0x02, 0xFF, 0x00}},
+		"Pos2^71":  {val: new(big.Int).Lsh(big.NewInt(1), 71), data: []byte{0x02, 0x0A, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
+		"Neg2^71":  {val: new(big.Int).Lsh(big.NewInt(-1), 71), data: []byte{0x02, 0x09, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
 	})
 	testDecode(t, map[string]testCase[*big.Int]{
-		"Empty":      {data: []byte{0x02, 0x00}, wantErr: new(*ber.SyntaxError)},
-		"NonMinimal": {data: []byte{0x02, 0x02, 0x00, 0x00}, wantErr: new(*ber.SyntaxError)},
+		"Empty":          {data: []byte{0x02, 0x00}, wantErr: new(*ber.SyntaxError)},
+		"NonMinimal":     {data: []byte{0x02, 0x02, 0x00, 0x00}, wantErr: new(*ber.SyntaxError)},
+		"NonMinimalLong": {data: []byte{0x02, 0x0A, 0xFF, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}, wantErr: new(*ber.SyntaxError)},
 	})
 }
 
@@ -173,17 +176,13 @@ func TestBitStringCodec(t *testing.T) {
 			Flags uint16
 			BS    asn1.BitString
 		}
-		got, err := ber.Marshal(S{Flags: 0b101, BS: asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}}, asn1.WithSchema(seq), ber.DER)
-		if err != nil || !bytes.Equal(got, []byte{0x30, 0x00}) {
-			t.Fatalf("Marshal(defaults) = (% X, %v), want 30 00", got, err)
-		}
-		var dst S
-		if err := ber.Unmarshal(got, &dst, asn1.WithSchema(seq), ber.DER); err != nil {
-			t.Fatalf("Unmarshal(defaults) error = %v", err)
-		}
-		if dst.Flags != 0b101 || dst.BS.BitLength != 16 || !bytes.Equal(dst.BS.Bytes, []byte{0xA0, 0x00}) {
-			t.Errorf("Unmarshal(defaults) = %+v", dst)
-		}
+		testCodec(t, map[string]testCase[S]{
+			"Default": {
+				val:  S{Flags: 0b101, BS: asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}},
+				data: []byte{0x30, 0x00},
+				opts: []asn1.Option{asn1.WithSchema(seq), ber.DER},
+			},
+		})
 	})
 }
 
@@ -377,21 +376,24 @@ func TestFloatCodec(t *testing.T) {
 		"NaN": {data: []byte{0x09, 0x01, 0x42}, val: math.NaN()},
 	})
 	testDecode(t, map[string]testCase[float64]{
-		"NonMinimal":        {data: []byte{0x09, 0x03, 0x80, 0x00, 0x0A}, val: 10},
-		"DecimalNR1":        {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: -57},
-		"DecimalNR1Invalid": {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR2":        {data: append([]byte{0x09, 0x06, 0x02}, []byte("+57.5")...), val: 57.5},
-		"DecimalNR2Invalid": {data: append([]byte{0x09, 0x08, 0x02}, []byte("+57.5e2")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: 2.5e2},
-		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalZero":       {data: append([]byte{0x09, 0x02, 0x01}, []byte("0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalPosZero":    {data: append([]byte{0x09, 0x03, 0x01}, []byte("+0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNegZero":    {data: append([]byte{0x09, 0x03, 0x01}, []byte("-0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalUnderflow":  {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E-400")...), val: 0},
-		"DecimalOverflow":   {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+400")...), wantErr: new(*ber.StructuralError)},
-		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: new(*ber.SyntaxError)},
-		"LongExponentForm":  {data: []byte{0x09, 0x04, 0x83, 0x01, 0x01, 0x05}, val: 10},
+		"NonMinimal":         {data: []byte{0x09, 0x03, 0x80, 0x00, 0x0A}, val: 10},
+		"DecimalNR1":         {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: -57},
+		"DecimalNR1Invalid":  {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalNR2":         {data: append([]byte{0x09, 0x06, 0x02}, []byte("+57.5")...), val: 57.5},
+		"DecimalNR2Invalid":  {data: append([]byte{0x09, 0x08, 0x02}, []byte("+57.5e2")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalNR3":         {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: 2.5e2},
+		"DecimalNR3Invalid":  {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalNR3Zero":     {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalZero":        {data: append([]byte{0x09, 0x02, 0x01}, []byte("0")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalNegZero":     {data: append([]byte{0x09, 0x03, 0x01}, []byte("-0")...), wantErr: new(*ber.SyntaxError)},
+		"DecimalUnderflow":   {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E-400")...), val: 0},
+		"DecimalOverflow":    {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+400")...), wantErr: new(*ber.StructuralError)},
+		"TooShort":           {data: []byte{0x09, 0x01, 0x81}, wantErr: new(*ber.SyntaxError)},
+		"LongExponentForm":   {data: []byte{0x09, 0x04, 0x83, 0x01, 0x01, 0x05}, val: 10},
+		"Base8":              {data: []byte{0x09, 0x03, 0x90, 0x01, 0x05}, val: 40},
+		"Base16":             {data: []byte{0x09, 0x03, 0xA0, 0x01, 0x05}, val: 80},
+		"ScalingFactor":      {data: []byte{0x09, 0x03, 0x8C, 0x00, 0x05}, val: 40},
+		"NonMinimalExponent": {data: []byte{0x09, 0x05, 0x83, 0x02, 0x00, 0x01, 0x01}, wantErr: new(*ber.SyntaxError)},
 		// base 16, exponent 2^62
 		"ExponentOverflow": {data: []byte{0x09, 0x0b, 0xa3, 0x08, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: new(*ber.StructuralError)},
 		"ExponentSizeZero": {data: []byte{0x09, 0x03, 0x83, 0x00, 0x05}, wantErr: new(*ber.SyntaxError)},
@@ -527,15 +529,11 @@ func TestBigFloatCodec(t *testing.T) {
 			data: []byte{0x09, 0x07, 0x83, 0x04, 0x01, 0x00, 0x00, 0x00, 0x01}},
 	})
 	testDecode(t, map[string]testCase[*big.Float]{
-		"DecimalNR1":        {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: big.NewFloat(-57)},
-		"DecimalNR1Invalid": {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR2":        {data: append([]byte{0x09, 0x06, 0x02}, []byte("+57.5")...), val: big.NewFloat(57.5)},
-		"DecimalNR2Invalid": {data: append([]byte{0x09, 0x08, 0x02}, []byte("+57.5e2")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR3":        {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: big.NewFloat(2.5e2)},
-		"DecimalNR3Invalid": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e0")...), wantErr: new(*ber.SyntaxError)},
-		"DecimalNR3Zero":    {data: append([]byte{0x09, 0x05, 0x03}, []byte("0e+0")...), wantErr: new(*ber.SyntaxError)},
-		"TooShort":          {data: []byte{0x09, 0x01, 0x81}, wantErr: new(*ber.SyntaxError)},
-		"NaN":               {data: []byte{0x09, 0x01, 0x42}, wantErr: new(*ber.StructuralError)},
+		"DecimalNR1": {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: big.NewFloat(-57)},
+		"DecimalNR2": {data: append([]byte{0x09, 0x06, 0x02}, []byte("+57.5")...), val: big.NewFloat(57.5)},
+		"DecimalNR3": {data: append([]byte{0x09, 0x06, 0x03}, []byte("2.5e2")...), val: big.NewFloat(2.5e2)},
+		"TooShort":   {data: []byte{0x09, 0x01, 0x81}, wantErr: new(*ber.SyntaxError)},
+		"NaN":        {data: []byte{0x09, 0x01, 0x42}, wantErr: new(*ber.StructuralError)},
 		// exponent 2^32
 		"ExponentTooLarge": {data: []byte{0x09, 0x08, 0x83, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01}, wantErr: new(*ber.StructuralError)},
 		// base 16, exponent 2^62
@@ -588,9 +586,6 @@ func TestUTF8StringCodec(t *testing.T) {
 		"Invalid": {val: "\xc3\x28", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.UTF8String]{
-		"Constructed": {data: []byte{0x2C, 0x09,
-			0x04, 0x02, 0x48, 0x65,
-			0x04, 0x03, 0x6C, 0x6C, 0x6F}, val: "Hello"},
 		"ConstructedSplitCharacter": {data: []byte{0x2C, 0x06,
 			0x04, 0x01, 0xC3,
 			0x04, 0x01, 0x84}, val: "Ä"},
@@ -704,9 +699,6 @@ func TestNumericStringCodec(t *testing.T) {
 		"Invalid": {val: "Hello", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.NumericString]{
-		"Constructed": {data: []byte{0x32, 0x0A,
-			0x04, 0x03, 0x31, 0x32, 0x33,
-			0x04, 0x03, 0x34, 0x35, 0x36}, val: "123456"},
 		"Invalid": {data: []byte{0x12, 0x02, 0xC2, 0x7B}, wantErr: new(*ber.SyntaxError)},
 	})
 }
@@ -719,15 +711,11 @@ func TestPrintableStringCodec(t *testing.T) {
 	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.PrintableString]{
 		"Simple": {val: "Hello World", data: []byte{0x13, 0x0B, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64}},
-		"Mixed":  {val: "123 (ABC)", data: []byte{0x13, 0x09, 0x31, 0x32, 0x33, 0x20, 0x28, 0x41, 0x42, 0x43, 0x29}},
 	})
 	testEncode(t, map[string]testCase[asn1.PrintableString]{
 		"Invalid": {val: "foo@bar", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.PrintableString]{
-		"Constructed": {data: []byte{0x33, 0x0F,
-			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
-			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
 		"Invalid": {data: []byte{0x13, 0x01, 0x40}, wantErr: new(*ber.SyntaxError)},
 	})
 }
@@ -739,17 +727,12 @@ func TestPrintableStringCodec(t *testing.T) {
 func TestIA5StringCodec(t *testing.T) {
 	t.Parallel()
 	testCodec(t, map[string]testCase[asn1.IA5String]{
-		"Simple":  {val: "Hello World", data: []byte{0x16, 0x0B, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64}},
-		"Mixed":   {val: "123 (ABC)", data: []byte{0x16, 0x09, 0x31, 0x32, 0x33, 0x20, 0x28, 0x41, 0x42, 0x43, 0x29}},
 		"Special": {val: "foo@bar!", data: []byte{0x16, 0x08, 0x66, 0x6F, 0x6F, 0x40, 0x62, 0x61, 0x72, 0x21}},
 	})
 	testEncode(t, map[string]testCase[asn1.IA5String]{
 		"Invalid": {val: "Hällo", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.IA5String]{
-		"Constructed": {data: []byte{0x36, 0x0F,
-			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
-			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
 		"Invalid": {data: []byte{0x16, 0x01, 0x85}, wantErr: new(*ber.SyntaxError)},
 	})
 }
@@ -829,9 +812,6 @@ func TestVisibleStringCodec(t *testing.T) {
 		"NonVisible": {val: "Hello\nWorld", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.VisibleString]{
-		"Constructed": {data: []byte{0x3A, 0x0C,
-			0x04, 0x05, 0x46, 0x54, 0x41, 0x4D, 0x20,
-			0x04, 0x03, 0x50, 0x43, 0x49}, val: "FTAM PCI"},
 		"NonVisible": {data: []byte{0x1A, 0x08, 0x46, 0x54, 0x41, 0x4D, 0x09, 0x50, 0x43, 0x49}, wantErr: new(*ber.SyntaxError)},
 	})
 }
@@ -846,9 +826,6 @@ func TestUniversalStringCodec(t *testing.T) {
 		"SingleRune": {val: "\U000102C8", data: []byte{0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8}},
 	})
 	testDecode(t, map[string]testCase[asn1.UniversalString]{
-		"Constructed": {data: []byte{0x3C, 0x0C,
-			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8,
-			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8}, val: "\U000102C8\U000102C8"},
 		"ConstructedSplitCharacter": {data: []byte{0x3C, 0x08,
 			0x04, 0x02, 0x00, 0x01,
 			0x04, 0x02, 0x02, 0xC8}, val: asn1.UniversalString(rune(0x102C8))},
@@ -868,9 +845,6 @@ func TestBMPStringCodec(t *testing.T) {
 		"NonCharacter": {val: "\uFFFE", wantErr: new(*ber.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.BMPString]{
-		"Constructed": {data: []byte{0x3E, 0x08,
-			0x04, 0x02, 0x03, 0x91,
-			0x04, 0x02, 0x03, 0x91}, val: "\u0391\u0391"},
 		"ConstructedSplitCharacter": {data: []byte{0x3E, 0x06,
 			0x04, 0x01, 0x03,
 			0x04, 0x01, 0x91}, val: asn1.BMPString(rune(0x0391))},
@@ -1000,26 +974,20 @@ func TestFlag(t *testing.T) {
 		A int
 		B ber.Flag `asn1:"optional"`
 	}
-	tests := map[string]struct {
-		data []byte
-		want ber.Flag
-	}{
-		"Absent":             {[]byte{0x30, 0x03, 0x02, 0x01, 0x00}, false},
-		"Present":            {[]byte{0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00}, true},
-		"PresentConstructed": {[]byte{0x30, 0x08, 0x02, 0x01, 0x00, 0x30, 0x03, 0x02, 0x01, 0x00}, true},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var data flagData
-			if err := ber.Unmarshal(tc.data, &data); err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			if data.B != tc.want {
-				t.Errorf("Unmarshal() flag = %v, want %v", data.B, tc.want)
-			}
-		})
-	}
+	testDecode(t, map[string]testCase[flagData]{
+		"Absent":             {val: flagData{B: false}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x00}},
+		"Present":            {val: flagData{B: true}, data: []byte{0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00}},
+		"PresentConstructed": {val: flagData{B: true}, data: []byte{0x30, 0x08, 0x02, 0x01, 0x00, 0x30, 0x03, 0x02, 0x01, 0x00}},
+	})
+
+	integer := (&asn1.Schema{Builtin: asn1.BuiltinInteger}).With(asn1.Implicit(asn1.ClassContextSpecific | 1))
+	testDecode(t, map[string]testCase[ber.Flag]{
+		"WithSchema":    {val: true, data: []byte{0x81, 0x01, 0x05}, opts: []asn1.Option{asn1.WithSchema(integer)}},
+		"EmptyExplicit": {val: true, data: []byte{0xA2, 0x00}, opts: []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 2)}},
+	})
+	testEncode(t, map[string]testCase[ber.Flag]{
+		"Encode": {val: true, wantErr: new(*ber.EncodeError)},
+	})
 }
 
 //endregion

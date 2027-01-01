@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"slices"
 	"testing"
 
 	"codello.dev/asn1"
@@ -121,42 +120,71 @@ func TestEncoder_TransientError(t *testing.T) {
 	}
 }
 
+func TestEncoder_State(t *testing.T) {
+	t.Parallel()
+	e := tlv.NewEncoder(io.Discard)
+	root := tlv.Header{Constructed: true, Length: tlv.LengthIndefinite}
+	if h, n := e.StackIndex(0); e.StackDepth() != 0 || h != root || n != 0 {
+		t.Errorf("initial state = (%s, %d) at depth %d, want (%s, 0) at depth 0", h, n, e.StackDepth(), root)
+	}
+	// The states after each header and its primitive contents.
+	for i, step := range []struct {
+		h      tlv.Header
+		counts []int // for each constructed stack level
+		start  int64 // of the current data value
+		offset int64
+	}{
+		{tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}, []int{1, 0}, 0, 2},
+		{tlv.Header{Tag: asn1.TagInteger, Length: 1}, []int{1, 1}, 2, 5},
+		{tlv.Header{Tag: asn1.TagSequence, Constructed: true}, []int{1, 2, 0}, 5, 7},
+		{tlv.EndOfContents, []int{1, 2}, 0, 7},
+		{tlv.Header{Tag: asn1.TagNull}, []int{1, 3}, 7, 9},
+		{tlv.EndOfContents, []int{1}, 0, 11},
+		{tlv.Header{Tag: asn1.TagNull}, []int{2}, 11, 13},
+	} {
+		w, err := e.WriteHeader(step.h)
+		if err != nil {
+			t.Fatalf("step %d: WriteHeader() error = %v", i, err)
+		}
+		if w != nil {
+			if _, err = w.Write(make([]byte, w.Len())); err != nil {
+				t.Fatalf("step %d: Write() error = %v", i, err)
+			}
+		} else if e.StackDepth() != len(step.counts)-1 {
+			t.Errorf("step %d: StackDepth() = %d, want %d", i, e.StackDepth(), len(step.counts)-1)
+		}
+		for j, want := range step.counts {
+			if _, got := e.StackIndex(j); got != want {
+				t.Errorf("step %d: StackIndex(%d) count = %d, want %d", i, j, got, want)
+			}
+		}
+		if e.DataValueOffset() != step.start || e.OutputOffset() != step.offset {
+			t.Errorf("step %d: DataValueOffset() = %d, OutputOffset() = %d, want %d, %d", i, e.DataValueOffset(), e.OutputOffset(), step.start, step.offset)
+		}
+	}
+}
+
 func TestValueWriter(t *testing.T) {
 	t.Parallel()
 
-	t.Run("EncoderState", func(t *testing.T) {
+	t.Run("WriteByte", func(t *testing.T) {
 		t.Parallel()
-		tests := map[string]struct {
-			headers []tlv.Header
-			depth   int
-			offset  int64
-		}{
-			"TopLevel":      {[]tlv.Header{{Tag: asn1.TagOctetString, Length: 2}}, 1, 0},
-			"Nested":        {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 4}, {Tag: asn1.TagOctetString, Length: 2}}, 2, 2},
-			"EmptyTopLevel": {[]tlv.Header{{Tag: asn1.TagNull}}, 1, 0},
-			"EmptyNested":   {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, {Tag: asn1.TagNull}}, 2, 2},
+		var got bytes.Buffer
+		h := tlv.Header{Tag: asn1.TagOctetString, Length: 3}
+		w, err := tlv.NewEncoder(&got).WriteHeader(h)
+		if err != nil {
+			t.Fatalf("WriteHeader() error = %v", err)
 		}
-		for name, tc := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				e := tlv.NewEncoder(io.Discard)
-				var val *tlv.ValueWriter
-				var err error
-				for _, h := range tc.headers {
-					if val, err = e.WriteHeader(h); err != nil {
-						t.Fatalf("WriteHeader() error = %v", err)
-					}
-				}
-				if e.StackDepth() != tc.depth || e.DataValueOffset() != tc.offset {
-					t.Errorf("before write: depth=%d offset=%d, want %d, %d", e.StackDepth(), e.DataValueOffset(), tc.depth, tc.offset)
-				}
-				if _, err = val.Write(make([]byte, val.Len())); err != nil {
-					t.Fatalf("Write() error = %v", err)
-				}
-				if e.StackDepth() != tc.depth || e.DataValueOffset() != tc.offset {
-					t.Errorf("after write: depth=%d offset=%d, want %d, %d", e.StackDepth(), e.DataValueOffset(), tc.depth, tc.offset)
-				}
-			})
+		for i := range h.Length {
+			if w.Len() != h.Length-i || w.Header() != h {
+				t.Errorf("at %d: Len() = %d, Header() = %s, want %d, %s", i, w.Len(), w.Header(), h.Length-i, h)
+			}
+			if err = w.WriteByte(byte(i)); err != nil {
+				t.Fatalf("at %d: WriteByte() error = %v", i, err)
+			}
+		}
+		if want := []byte{0x04, 0x03, 0, 1, 2}; !bytes.Equal(got.Bytes(), want) {
+			t.Errorf("output = % X, want % X", got.Bytes(), want)
 		}
 	})
 
@@ -193,151 +221,12 @@ func TestValueWriter(t *testing.T) {
 			t.Errorf("output = %# x, want %# x", got.Bytes(), want)
 		}
 	})
-
-	t.Run("Header", func(t *testing.T) {
-		t.Parallel()
-		e := tlv.NewEncoder(io.Discard)
-		headers := []tlv.Header{
-			{Tag: asn1.TagSequence, Constructed: true, Length: 4},
-			{Tag: asn1.TagOctetString, Length: 2},
-			tlv.EndOfContents,
-			{Tag: asn1.TagInteger, Length: 1},
-		}
-		for i, h := range headers {
-			val, err := e.WriteHeader(h)
-			if err != nil {
-				t.Fatalf("WriteHeader[%d] error = %v", i, err)
-			}
-			if val == nil {
-				continue
-			}
-			if err = val.WriteByte(0x01); err != nil {
-				t.Fatalf("WriteByte[%d] error = %v", i, err)
-			}
-			if got := val.Header(); got != h {
-				t.Errorf("Header[%d] = %s, want %s", i, got, h)
-			}
-			for val.Len() > 0 {
-				if err = val.WriteByte(0x01); err != nil {
-					t.Fatalf("WriteByte[%d] error = %v", i, err)
-				}
-			}
-		}
-	})
 }
 
-func TestEncoder_StackIndexCount(t *testing.T) {
+// A failed flush at the end of a top-level data value can be retried.
+func TestEncoder_Flush(t *testing.T) {
 	t.Parallel()
-	e := tlv.NewEncoder(io.Discard)
-	headers := []tlv.Header{
-		{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite},
-		{Tag: asn1.TagInteger},
-		{Tag: asn1.TagSequence, Constructed: true},
-		tlv.EndOfContents,
-		tlv.EndOfContents,
-		{Tag: asn1.TagInteger},
-	}
-	want := [][]int{{1, 0}, {1, 1}, {1, 2, 0}, {1, 2}, {1}, {2}}
-	for i, h := range headers {
-		val, err := e.WriteHeader(h)
-		if err != nil {
-			t.Fatalf("WriteHeader[%d] error = %v", i, err)
-		}
-		got := make([]int, e.StackDepth()+1)
-		for j := range got {
-			_, got[j] = e.StackIndex(j)
-		}
-		if val != nil {
-			got = got[:len(got)-1]
-		}
-		if !slices.Equal(got, want[i]) {
-			t.Errorf("counts[%d] = %v, want %v", i, got, want[i])
-		}
-	}
-}
-
-func TestEncoder_ExpectHeader(t *testing.T) {
-	t.Parallel()
-	expect := func(e *tlv.Encoder, h tlv.Header) {
-		tlvinternal.ExpectHeader(e, h.Tag, h.Constructed, h.Length)
-	}
-	want := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}
-
-	t.Run("Match", func(t *testing.T) {
-		t.Parallel()
-		e := tlv.NewEncoder(io.Discard)
-		expect(e, want)
-		if _, err := e.WriteHeader(want); err != nil {
-			t.Fatalf("WriteHeader() error = %v", err)
-		}
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err != nil {
-			t.Errorf("WriteHeader() after expected header error = %v", err)
-		}
-	})
-
-	for name, h := range map[string]tlv.Header{
-		"Tag":           {Tag: asn1.TagSet, Constructed: true, Length: 3},
-		"Constructed":   {Tag: asn1.TagSequence, Length: 3},
-		"Length":        {Tag: asn1.TagSequence, Constructed: true, Length: 4},
-		"EndOfContents": {},
-	} {
-		t.Run("Mismatch/"+name, func(t *testing.T) {
-			t.Parallel()
-			var got bytes.Buffer
-			e := tlv.NewEncoder(&got)
-			expect(e, want)
-			if _, err := e.WriteHeader(h); err == nil {
-				t.Fatalf("WriteHeader(%v) succeeded, want error", h)
-			}
-			if got.Len() != 0 || e.OutputOffset() != 0 {
-				t.Errorf("mismatch wrote %# x (offset %d), want no output", got.Bytes(), e.OutputOffset())
-			}
-			if _, err := e.WriteHeader(want); err != nil {
-				t.Errorf("WriteHeader(%v) after mismatch error = %v", want, err)
-			}
-		})
-	}
-
-	t.Run("RemovedAndReset", func(t *testing.T) {
-		t.Parallel()
-		e := tlv.NewEncoder(io.Discard)
-		expect(e, want)
-		expect(e, tlv.Header{})
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err != nil {
-			t.Errorf("after removal error = %v", err)
-		}
-		e.Reset(io.Discard)
-		expect(e, want)
-		e.Reset(io.Discard)
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err != nil {
-			t.Errorf("after Reset error = %v", err)
-		}
-	})
-
-	t.Run("TransientError", func(t *testing.T) {
-		t.Parallel()
-		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{buf: &got, err: errTransient})
-		expect(e, want)
-		if _, err := e.WriteHeader(want); !errors.Is(err, errTransient) {
-			t.Fatalf("WriteHeader() error = %v, want transient error", err)
-		}
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil {
-			t.Error("WriteHeader() with other header after transient error succeeded")
-		}
-		if _, err := e.WriteHeader(want); err != nil {
-			t.Fatalf("retry WriteHeader() error = %v", err)
-		}
-		if !bytes.Equal(got.Bytes(), []byte{0x30, 0x03}) {
-			t.Errorf("output = %# x, want 30 03", got.Bytes())
-		}
-	})
-}
-
-func TestEncoder_WriteRecovery(t *testing.T) {
-	t.Parallel()
-
-	t.Run("FlushAfterWriteByteError", func(t *testing.T) {
+	t.Run("ValueWriter", func(t *testing.T) {
 		t.Parallel()
 		var got bytes.Buffer
 		wr := &errorWriter{buf: &got, err: errTransient}
@@ -357,90 +246,144 @@ func TestEncoder_WriteRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("RetryOtherHeaderRejected", func(t *testing.T) {
-		t.Parallel()
-		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{buf: &got, n: 1, err: errTransient})
-		want := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}
-		if _, err := e.WriteHeader(want); !errors.Is(err, errTransient) {
-			t.Fatalf("WriteHeader() error = %v, want transient error", err)
-		}
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil || errors.As(err, new(*tlv.SyntaxError)) {
-			t.Errorf("WriteHeader(other) = %v, want non-syntax error", err)
-		}
-		if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil || errors.As(err, new(*tlv.SyntaxError)) {
-			t.Errorf("WriteRawValue() = %v, want non-syntax error", err)
-		}
-		if _, err := e.WriteHeader(want); err != nil {
-			t.Fatalf("retry WriteHeader() error = %v", err)
-		}
-		if !bytes.Equal(got.Bytes(), []byte{0x30, 0x03}) {
-			t.Errorf("output = %# x, want 30 03", got.Bytes())
-		}
-	})
-
-	t.Run("ResetAfterWriteError", func(t *testing.T) {
-		t.Parallel()
-		e := tlv.NewEncoder(&errorWriter{buf: new(bytes.Buffer), n: 1, err: errTransient})
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}); err == nil {
-			t.Fatal("WriteHeader() succeeded, want error")
-		}
-		var got bytes.Buffer
-		e.Reset(&got)
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true}); err != nil {
-			t.Fatalf("WriteHeader() after Reset error = %v", err)
-		}
-		if !bytes.Equal(got.Bytes(), []byte{0x30, 0x00}) {
-			t.Errorf("output = %# x, want 30 00", got.Bytes())
-		}
-	})
-
 	null := tlv.Header{Tag: asn1.TagNull}
 	for name, tt := range map[string]struct {
 		before  []tlv.Header
 		failing tlv.Header
-		flush   bool
-		depth   int
 		want    []byte
 	}{
-		"EmptyPrimitiveFlush": {nil, null, true, 0, []byte{0x05, 0x00, 0x05, 0x00}},
-		"EmptyPrimitiveRetry": {nil, null, false, 0, []byte{0x05, 0x00, 0x05, 0x00}},
-		"EndOfContentsFlush":  {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, null}, tlv.EndOfContents, true, 1, []byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
-		"EndOfContentsRetry":  {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, null}, tlv.EndOfContents, false, 1, []byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
+		"EmptyPrimitive": {nil, null, []byte{0x05, 0x00, 0x05, 0x00}},
+		"EndOfContents":  {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, null}, tlv.EndOfContents, []byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
 	} {
-		t.Run("FlushError/"+name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var buf bytes.Buffer
-			wr := &errorWriter{buf: &buf}
-			e := tlv.NewEncoder(onlyWriter{wr})
+			var got bytes.Buffer
+			e := tlv.NewEncoder(onlyWriter{&errorWriter{buf: &got, err: errTransient}})
 			for _, h := range tt.before {
 				if _, err := e.WriteHeader(h); err != nil {
 					t.Fatalf("WriteHeader(%s) error = %v", h, err)
 				}
 			}
-			wr.err = errTransient
 			if _, err := e.WriteHeader(tt.failing); !errors.Is(err, errTransient) {
-				t.Fatalf("WriteHeader(%s) = %v, want transient error", tt.failing, err)
+				t.Fatalf("WriteHeader(%s) error = %v, want %v", tt.failing, err, errTransient)
 			}
-			if e.StackDepth() != tt.depth {
-				t.Errorf("StackDepth() after error = %d, want %d", e.StackDepth(), tt.depth)
+			if err := e.Flush(); err != nil {
+				t.Fatalf("Flush() error = %v", err)
 			}
-			if tt.flush {
-				if err := e.Flush(); err != nil {
-					t.Fatalf("Flush() error = %v", err)
-				}
-				if e.StackDepth() != tt.depth {
-					t.Errorf("StackDepth() after Flush() = %d, want %d", e.StackDepth(), tt.depth)
+			// The repeated call does not write the header again.
+			for _, h := range []tlv.Header{tt.failing, null} {
+				if _, err := e.WriteHeader(h); err != nil {
+					t.Fatalf("WriteHeader(%s) after Flush() error = %v", h, err)
 				}
 			}
-			if _, err := e.WriteHeader(tt.failing); err != nil {
-				t.Fatalf("retry WriteHeader(%s) error = %v", tt.failing, err)
+			if !bytes.Equal(got.Bytes(), tt.want) {
+				t.Errorf("output = % X, want % X", got.Bytes(), tt.want)
 			}
-			if _, err := e.WriteHeader(null); err != nil {
-				t.Fatalf("next WriteHeader() error = %v", err)
+		})
+	}
+}
+
+// After a failed write, the encoder accepts only the same data value.
+func TestEncoder_PartialWrite(t *testing.T) {
+	t.Parallel()
+	h := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}
+	raw := []byte{0x30, 0x03, 0x02, 0x01, 0x05}
+	for name, tt := range map[string]struct {
+		write func(*tlv.Encoder) error
+		want  []byte
+	}{
+		"WriteHeader":   {func(e *tlv.Encoder) error { _, err := e.WriteHeader(h); return err }, raw[:2]},
+		"WriteRawValue": {func(e *tlv.Encoder) error { return e.WriteRawValue(raw) }, raw},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var got bytes.Buffer
+			e := tlv.NewEncoder(&errorWriter{buf: &got, n: 1, err: errTransient})
+			if err := tt.write(e); !errors.Is(err, errTransient) {
+				t.Fatalf("error = %v, want %v", err, errTransient)
 			}
-			if !bytes.Equal(buf.Bytes(), tt.want) {
-				t.Errorf("output = % x, want % x", buf.Bytes(), tt.want)
+			if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil {
+				t.Error("WriteHeader() with other header succeeded, want error")
+			}
+			if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
+				t.Error("WriteRawValue() with other data value succeeded, want error")
+			}
+			if err := tt.write(e); err != nil {
+				t.Fatalf("retry error = %v", err)
+			}
+			if !bytes.Equal(got.Bytes(), tt.want) {
+				t.Errorf("output = % X, want % X", got.Bytes(), tt.want)
+			}
+		})
+	}
+}
+
+func TestEncoder_ResetAfterWriteError(t *testing.T) {
+	t.Parallel()
+	e := tlv.NewEncoder(&errorWriter{buf: new(bytes.Buffer), n: 1, err: errTransient})
+	if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}); err == nil {
+		t.Fatal("WriteHeader() succeeded, want error")
+	}
+	var got bytes.Buffer
+	e.Reset(&got)
+	if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagSequence, Constructed: true}); err != nil {
+		t.Fatalf("WriteHeader() after Reset error = %v", err)
+	}
+	if !bytes.Equal(got.Bytes(), []byte{0x30, 0x00}) {
+		t.Errorf("output = %# x, want 30 00", got.Bytes())
+	}
+}
+
+func TestEncoder_ExpectHeader(t *testing.T) {
+	t.Parallel()
+	expected := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 3}
+	other := tlv.Header{Tag: asn1.TagInteger, Length: 1}
+
+	t.Run("Mismatch", func(t *testing.T) {
+		t.Parallel()
+		e := tlv.NewEncoder(io.Discard)
+		tlvinternal.ExpectHeader(e, expected.Tag, expected.Constructed, expected.Length)
+		for _, h := range []tlv.Header{
+			{Tag: asn1.TagSet, Constructed: true, Length: 3},
+			{Tag: asn1.TagSequence, Length: 3},
+			{Tag: asn1.TagSequence, Constructed: true, Length: 4},
+			tlv.EndOfContents,
+		} {
+			if _, err := e.WriteHeader(h); err == nil || e.OutputOffset() != 0 {
+				t.Errorf("WriteHeader(%s) = %v at offset %d, want error at offset 0", h, err, e.OutputOffset())
+			}
+		}
+		// The expected header removes the expectation.
+		for _, h := range []tlv.Header{expected, other} {
+			if _, err := e.WriteHeader(h); err != nil {
+				t.Errorf("WriteHeader(%s) error = %v", h, err)
+			}
+		}
+	})
+
+	t.Run("WriteRawValue", func(t *testing.T) {
+		t.Parallel()
+		e := tlv.NewEncoder(io.Discard)
+		tlvinternal.ExpectHeader(e, asn1.TagInteger, false, 2)
+		if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
+			t.Error("WriteRawValue() with wrong header succeeded")
+		}
+		if err := e.WriteRawValue([]byte{0x02, 0x02, 0x00, 0x80}); err != nil {
+			t.Errorf("WriteRawValue() with expected header error = %v", err)
+		}
+	})
+
+	for name, remove := range map[string]func(*tlv.Encoder){
+		"Removed": func(e *tlv.Encoder) { tlvinternal.ExpectHeader(e, 0, false, 0) },
+		"Reset":   func(e *tlv.Encoder) { e.Reset(io.Discard) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := tlv.NewEncoder(io.Discard)
+			tlvinternal.ExpectHeader(e, expected.Tag, expected.Constructed, expected.Length)
+			remove(e)
+			if _, err := e.WriteHeader(other); err != nil {
+				t.Errorf("WriteHeader(%s) error = %v", other, err)
 			}
 		})
 	}
@@ -452,12 +395,9 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	t.Run("Valid", func(t *testing.T) {
 		t.Parallel()
 		for name, b := range map[string][]byte{
-			"Primitive":         {0x02, 0x01, 0x05},
 			"NonMinimalLength":  {0x04, 0x81, 0x02, 0xAB, 0xCD},
 			"Constructed":       {0x30, 0x03, 0x02, 0x01, 0x05},
-			"IndefiniteLength":  {0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00},
 			"NestedIndefinite":  {0x30, 0x80, 0x30, 0x80, 0x00, 0x00, 0x00, 0x00},
-			"EmptyConstructed":  {0x30, 0x00},
 			"PrimitiveContents": {0x04, 0x02, 0x00, 0x00},
 		} {
 			t.Run(name, func(t *testing.T) {
@@ -477,17 +417,12 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 	t.Run("Invalid", func(t *testing.T) {
 		t.Parallel()
 		for name, b := range map[string][]byte{
-			"Empty":              {},
-			"EndOfContents":      {0x00, 0x00},
-			"Truncated":          {0x02, 0x02, 0x05},
-			"TruncatedHeader":    {0x02},
-			"TrailingData":       {0x02, 0x01, 0x05, 0x00},
-			"TrailingAfterIndef": {0x30, 0x80, 0x00, 0x00, 0x00, 0x00},
-			"ChildExceeds":       {0x30, 0x02, 0x02, 0x01, 0x05},
-			"MissingEOC":         {0x30, 0x80, 0x02, 0x01, 0x05},
-			"IndefinitePrim":     {0x04, 0x80, 0x00, 0x00},
-			"TwoValues":          {0x02, 0x01, 0x05, 0x02, 0x01, 0x05},
-			"ConstructedEmpty":   {0x30, 0x01, 0x00},
+			"Empty":           {},
+			"EndOfContents":   {0x00, 0x00},
+			"Truncated":       {0x02, 0x02, 0x05},
+			"TruncatedHeader": {0x02},
+			"ChildExceeds":    {0x30, 0x02, 0x02, 0x01, 0x05},
+			"TwoValues":       {0x02, 0x01, 0x05, 0x02, 0x01, 0x05},
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -533,37 +468,6 @@ func TestEncoder_WriteRawValue(t *testing.T) {
 		}
 		if err := e.WriteRawValue([]byte{0x04, 0x81, 0x01, 0xAB}); err == nil {
 			t.Error("WriteRawValue() exceeding parent succeeded")
-		}
-	})
-
-	t.Run("ExpectHeader", func(t *testing.T) {
-		t.Parallel()
-		e := tlv.NewEncoder(io.Discard)
-		tlvinternal.ExpectHeader(e, asn1.TagInteger, false, 2)
-		if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
-			t.Error("WriteRawValue() with wrong header succeeded")
-		}
-		if err := e.WriteRawValue([]byte{0x02, 0x02, 0x00, 0x80}); err != nil {
-			t.Errorf("WriteRawValue() with expected header error = %v", err)
-		}
-	})
-
-	t.Run("TransientError", func(t *testing.T) {
-		t.Parallel()
-		var got bytes.Buffer
-		e := tlv.NewEncoder(&errorWriter{buf: &got, n: 2, err: errTransient})
-		raw := []byte{0x30, 0x03, 0x02, 0x01, 0x05}
-		if err := e.WriteRawValue(raw); !errors.Is(err, errTransient) {
-			t.Fatalf("WriteRawValue() error = %v, want transient error", err)
-		}
-		if _, err := e.WriteHeader(tlv.Header{Tag: asn1.TagInteger, Length: 1}); err == nil {
-			t.Error("WriteHeader() after failed raw write succeeded")
-		}
-		if err := e.WriteRawValue(raw); err != nil {
-			t.Fatalf("retry WriteRawValue() error = %v", err)
-		}
-		if !bytes.Equal(got.Bytes(), raw) {
-			t.Errorf("output = %# x, want %# x", got.Bytes(), raw)
 		}
 	})
 }

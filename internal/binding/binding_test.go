@@ -5,69 +5,16 @@ import (
 	"errors"
 	"io"
 	"iter"
-	"math"
 	"math/big"
 	"reflect"
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"codello.dev/asn1"
 	"codello.dev/asn1/internal/binding"
 	"codello.dev/asn1/internal/options"
 )
-
-type validEnum int
-
-func (e validEnum) ASN1Validate() error {
-	if e < 0 || e > 2 {
-		return errors.New("out of range")
-	}
-	return nil
-}
-
-type ptrValidUint uint8
-
-func (e *ptrValidUint) ASN1Validate() error {
-	if *e > 10 {
-		return errors.New("out of range")
-	}
-	return nil
-}
-
-type binFull struct{ data []byte }
-
-func (b binFull) MarshalBinary() ([]byte, error) { return b.data, nil }
-func (b *binFull) UnmarshalBinary(p []byte) error {
-	b.data = slices.Clone(p)
-	return nil
-}
-
-type binMarshalOnly struct{ err error }
-
-func (b binMarshalOnly) MarshalBinary() ([]byte, error) { return []byte{0xAB}, b.err }
-
-type binAppendOnly struct{ err error }
-
-func (b binAppendOnly) AppendBinary(dst []byte) ([]byte, error) {
-	return append(dst, 0xCD, 0xEF), b.err
-}
-
-type binUnmarshalOnly struct{ got []byte }
-
-func (b *binUnmarshalOnly) UnmarshalBinary(p []byte) error {
-	b.got = slices.Clone(p)
-	return nil
-}
-
-type customBytesBin []byte
-
-func (customBytesBin) MarshalBinary() ([]byte, error) { return []byte{0xFF}, nil }
-
-type customStringBin string
-
-func (customStringBin) MarshalBinary() ([]byte, error) { return []byte{0xFE}, nil }
 
 type valuerSetterMap map[string]int
 
@@ -91,19 +38,11 @@ type setterFunc func(decode func(any) error) error
 func (f *setterFunc) SetASN1Value(decode func(any) error) error { return (*f)(decode) }
 
 type (
-	recursiveNode struct {
-		Val  int
-		Next *recursiveNode `asn1:"optional"`
-	}
 	mutualA struct {
 		B *mutualB `asn1:"optional"`
 	}
 	mutualB struct {
 		A *mutualA `asn1:"optional"`
-	}
-	treeNode struct {
-		Val      int
-		Children []treeNode
 	}
 	embeddedBase struct{ A int }
 	outerBadBase struct {
@@ -127,343 +66,6 @@ func mustBind[T any](t *testing.T, c *binding.Cache[struct{}], s *asn1.Schema) b
 		t.Fatalf("Bind[%s](%v) error = %v", reflect.TypeFor[T](), s, err)
 	}
 	return b
-}
-
-func TestBindScalar(t *testing.T) {
-	t.Parallel()
-	var cache binding.Cache[struct{}]
-	now := time.Date(2025, 3, 4, 5, 6, 7, 0, time.UTC)
-
-	type (
-		customBool        bool
-		customString      string
-		customTime        time.Time
-		customDuration    time.Duration
-		customBitString   asn1.BitString
-		customOID         asn1.ObjectIdentifier
-		customRelativeOID asn1.RelativeOID
-		customEmpty       struct{}
-	)
-
-	roundTrips := []struct {
-		name    string
-		typ     reflect.Type
-		schema  *asn1.Schema
-		kind    binding.Kind
-		val     binding.Value
-		invalid binding.Value
-	}{
-		{"bool", reflect.TypeFor[bool](), nil, binding.KindBool, binding.BoolValue(true), binding.Int64Value(1)},
-		{"defined bool", reflect.TypeFor[customBool](), &asn1.Schema{Builtin: asn1.BuiltinBoolean}, binding.KindBool, binding.BoolValue(true), binding.Value{}},
-		{"string/UTF8", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinUTF8String}, binding.KindString, binding.StringValue("héllo"), binding.StringValue("\xff")},
-		{"string/IA5", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinIA5String}, binding.KindString, binding.StringValue("hi@example.com"), binding.StringValue("ä")},
-		{"string/OctetString", reflect.TypeFor[customString](), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, binding.KindString, binding.StringValue("\x00\xffa"), binding.Int64Value(1)},
-		{"time/UTCTime", reflect.TypeFor[customTime](), &asn1.Schema{Builtin: asn1.BuiltinUTCTime}, binding.KindTime, binding.TimeValue(now), binding.TimeValue(time.Date(2050, 1, 1, 0, 0, 0, 0, time.UTC))},
-		{"time/Date", reflect.TypeFor[customTime](), &asn1.Schema{Builtin: asn1.BuiltinDate}, binding.KindTime, binding.TimeValue(time.Date(2025, 3, 4, 0, 0, 0, 0, asn1.LocalTime)), binding.TimeValue(now)},
-		{"duration", reflect.TypeFor[customDuration](), &asn1.Schema{Builtin: asn1.BuiltinDuration}, binding.KindDuration, binding.DurationValue(3 * time.Second), binding.DurationValue(-time.Second)},
-		{"duration/int64", reflect.TypeFor[int64](), &asn1.Schema{Builtin: asn1.BuiltinDuration}, binding.KindDuration, binding.DurationValue(time.Second), binding.Value{}},
-		{"BitString", reflect.TypeFor[customBitString](), &asn1.Schema{Builtin: asn1.BuiltinBitString}, binding.KindBitString, binding.BitStringValue(asn1.BitString{Bytes: []byte{0xC0}, BitLength: 2}), binding.Value{}},
-		{"BitString/uint16", reflect.TypeFor[uint16](), &asn1.Schema{Builtin: asn1.BuiltinBitString}, binding.KindBitString, binding.BitStringUintValue(0b101, 16), binding.BitStringUintValue(1<<16, 32)},
-		{"OID", reflect.TypeFor[customOID](), &asn1.Schema{Builtin: asn1.BuiltinOID}, binding.KindOID, binding.OIDValue(asn1.ObjectIdentifier{1, 2}), binding.OIDValue(asn1.ObjectIdentifier{3, 0})},
-		{"RelativeOID", reflect.TypeFor[customRelativeOID](), &asn1.Schema{Builtin: asn1.BuiltinRelativeOID}, binding.KindRelativeOID, binding.RelativeOIDValue(asn1.RelativeOID{5, 6}), binding.RelativeOIDValue(asn1.RelativeOID{})},
-		{"Null", reflect.TypeFor[customEmpty](), &asn1.Schema{Builtin: asn1.BuiltinNull}, binding.KindNull, binding.NullValue(), binding.Value{}},
-		{"BinaryFull", reflect.TypeFor[binFull](), nil, binding.KindBytes, binding.BytesValue([]byte{0xCA, 0xFE}), binding.Value{}},
-		{"TimeAsOctetString", reflect.TypeFor[time.Time](), &asn1.Schema{Builtin: asn1.BuiltinOctetString}, binding.KindBytes, binding.Value{}, binding.Value{}},
-	}
-	for _, tc := range roundTrips {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			b, err := cache.BindType(tc.typ, tc.schema)
-			if err != nil {
-				t.Fatalf("BindType() error = %v", err)
-			}
-			if b.Kind != tc.kind {
-				t.Fatalf("Kind = %v, want %v", b.Kind, tc.kind)
-			}
-			if tc.val.Kind() == binding.KindNone {
-				// Round-trip via Get -> Set (used for time.Time -> OCTET STRING).
-				v, err := b.Get(reflect.ValueOf(now))
-				if err != nil {
-					t.Fatalf("Get error = %v", err)
-				}
-				var got time.Time
-				if err := b.Set(reflect.ValueOf(&got).Elem(), v); err != nil || !got.Equal(now) {
-					t.Fatalf("Set = %v, %v", got, err)
-				}
-				return
-			}
-			dst := reflect.New(tc.typ).Elem()
-			if err := b.Set(dst, tc.val); err != nil {
-				t.Fatalf("Set error = %v", err)
-			}
-			got, err := b.Get(dst)
-			if err != nil || !got.Equal(tc.val) {
-				t.Fatalf("Get = (%v, %v), want %v", got, err, tc.val)
-			}
-			if tc.invalid.Kind() != binding.KindNone {
-				if err := b.Set(dst, tc.invalid); err == nil {
-					t.Error("Set(invalid) = nil, want error")
-				}
-			}
-		})
-	}
-
-	t.Run("EnumValidators", func(t *testing.T) {
-		t.Parallel()
-		bv := mustBind[validEnum](t, &cache, nil)
-		if err := bv.Validate(reflect.ValueOf(validEnum(2)), asn1.Options{}); err != nil {
-			t.Errorf("Validate(2) = %v, want nil", err)
-		}
-		if err := bv.Validate(reflect.ValueOf(validEnum(9)), asn1.Options{}); err == nil {
-			t.Error("Validate(9) = nil, want error")
-		}
-
-		bp := mustBind[ptrValidUint](t, &cache, nil)
-		u := ptrValidUint(20)
-		if err := bp.Validate(reflect.ValueOf(&u).Elem(), asn1.Options{}); err == nil {
-			t.Error("pointer-receiver Validate(20) = nil, want error")
-		}
-		u = 5
-		if err := bp.Validate(reflect.ValueOf(&u).Elem(), asn1.Options{}); err != nil {
-			t.Errorf("pointer-receiver Validate(5) = %v, want nil", err)
-		}
-	})
-
-	t.Run("OctetStringDetails", func(t *testing.T) {
-		t.Parallel()
-		// Slice backing array reuse.
-		bs := mustBind[[]byte](t, &cache, nil)
-		buf := make([]byte, 4)
-		origPtr := &buf[0]
-		if err := bs.Set(reflect.ValueOf(&buf).Elem(), binding.BytesValue([]byte{9, 8})); err != nil || !bytes.Equal(buf, []byte{9, 8}) || &buf[0] != origPtr {
-			t.Fatalf("Set existing []byte = %x (reused=%t), %v", buf, &buf[0] == origPtr, err)
-		}
-
-		// Fixed array: unaddressable Get and exact-length Set.
-		ba := mustBind[[3]byte](t, &cache, nil)
-		arr := [3]byte{4, 5, 6}
-		if v, err := ba.Get(reflect.ValueOf(arr)); err != nil || !bytes.Equal(v.Bytes(), []byte{4, 5, 6}) {
-			t.Fatalf("Get unaddressable [3]byte = %x, %v", v.Bytes(), err)
-		}
-		if err := ba.Set(reflect.ValueOf(&arr).Elem(), binding.BytesValue([]byte{7, 8, 9})); err != nil || arr != [3]byte{7, 8, 9} {
-			t.Fatalf("Set [3]byte = %v, %v", arr, err)
-		}
-		for _, bad := range [][]byte{{1, 2}, {1, 2, 3, 4}} {
-			if err := ba.Set(reflect.ValueOf(&arr).Elem(), binding.BytesValue(bad)); err == nil {
-				t.Errorf("Set [3]byte(%x) = nil, want error", bad)
-			}
-		}
-
-		// Marshal-only / Unmarshal-only / MarshalBinary precedence over []byte.
-		bmo := mustBind[binMarshalOnly](t, &cache, nil)
-		if bmo.Get == nil || bmo.Set != nil || bmo.AppendBytes != nil {
-			t.Fatalf("binMarshalOnly hooks = (Get:%v, Set:%v, AppendBytes:%v)", bmo.Get != nil, bmo.Set != nil, bmo.AppendBytes != nil)
-		}
-		if _, err := bmo.Get(reflect.ValueOf(binMarshalOnly{err: errors.New("boom")})); err == nil {
-			t.Error("MarshalBinary error was ignored")
-		}
-		bao := mustBind[binAppendOnly](t, &cache, nil)
-		if bao.Get == nil || bao.AppendBytes == nil || bao.Set != nil {
-			t.Fatalf("binAppendOnly hooks = (Get:%v, AppendBytes:%v, Set:%v)", bao.Get != nil, bao.AppendBytes != nil, bao.Set != nil)
-		}
-		if got, err := bao.AppendBytes(reflect.ValueOf(binAppendOnly{}), []byte{0x01}); err != nil || !bytes.Equal(got, []byte{0x01, 0xCD, 0xEF}) {
-			t.Fatalf("binAppendOnly AppendBytes = %x, %v", got, err)
-		}
-		if v, err := bao.Get(reflect.ValueOf(binAppendOnly{})); err != nil || !bytes.Equal(v.Bytes(), []byte{0xCD, 0xEF}) {
-			t.Fatalf("binAppendOnly Get = %x, %v", v.Bytes(), err)
-		}
-		if _, err := bao.AppendBytes(reflect.ValueOf(binAppendOnly{err: errors.New("boom")}), nil); err == nil {
-			t.Error("AppendBinary error was ignored")
-		}
-		buo := mustBind[binUnmarshalOnly](t, &cache, nil)
-		if buo.Get != nil || buo.Set == nil {
-			t.Fatalf("binUnmarshalOnly hooks = (Get:%v, Set:%v)", buo.Get != nil, buo.Set != nil)
-		}
-		bcb := mustBind[customBytesBin](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
-		if v, err := bcb.Get(reflect.ValueOf(customBytesBin{1, 2})); err != nil || !bytes.Equal(v.Bytes(), []byte{0xFF}) {
-			t.Fatalf("customBytesBin Get = %x, %v", v.Bytes(), err)
-		}
-		// Cross-kind Set between KindBytes and KindString for DEFAULT interoperability.
-		var s string
-		bstr := mustBind[string](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
-		if err := bstr.Set(reflect.ValueOf(&s).Elem(), binding.BytesValue([]byte{0x00, 0xFF})); err != nil || s != "\x00\xff" {
-			t.Fatalf("string Set(BytesValue) = %q, %v", s, err)
-		}
-		if err := bs.Set(reflect.ValueOf(&buf).Elem(), binding.StringValue("xy")); err != nil || string(buf) != "xy" || &buf[0] != origPtr {
-			t.Fatalf("[]byte Set(StringValue) = %q (reused=%t), %v", buf, &buf[0] == origPtr, err)
-		}
-		if err := ba.Set(reflect.ValueOf(&arr).Elem(), binding.StringValue("abc")); err != nil || arr != [3]byte{'a', 'b', 'c'} {
-			t.Fatalf("[3]byte Set(StringValue) = %v, %v", arr, err)
-		}
-		bcs := mustBind[customStringBin](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
-		if bcs.Kind != binding.KindBytes {
-			t.Fatalf("customStringBin Kind = %v, want KindBytes", bcs.Kind)
-		}
-		if v, err := bcs.Get(reflect.ValueOf(customStringBin("ab"))); err != nil || !bytes.Equal(v.Bytes(), []byte{0xFE}) {
-			t.Fatalf("customStringBin Get = %x, %v", v.Bytes(), err)
-		}
-	})
-}
-
-func TestBindScalar_Conversions(t *testing.T) {
-	t.Parallel()
-	var cache binding.Cache[struct{}]
-	hugeInt := new(big.Int).Lsh(big.NewInt(1), 80)
-	tooBigFloat, _, _ := new(big.Float).SetPrec(64).Parse("1e400", 10)
-
-	tests := []struct {
-		name string
-		typ  reflect.Type
-		kind binding.Kind
-		good []binding.Value
-		bad  []binding.Value
-	}{
-		{
-			name: "int8",
-			typ:  reflect.TypeFor[int8](),
-			kind: binding.KindInt64,
-			good: []binding.Value{binding.Int64Value(-128), binding.Uint64Value(127), binding.BigIntValue(big.NewInt(10))},
-			bad:  []binding.Value{binding.Int64Value(128), binding.Uint64Value(math.MaxUint64), binding.BigIntValue(hugeInt), binding.StringValue("1")},
-		},
-		{
-			name: "uint8",
-			typ:  reflect.TypeFor[uint8](),
-			kind: binding.KindUint64,
-			good: []binding.Value{binding.Uint64Value(255), binding.Int64Value(42), binding.BigIntValue(big.NewInt(7))},
-			bad:  []binding.Value{binding.Int64Value(-1), binding.Uint64Value(256), binding.BigIntValue(big.NewInt(-1)), binding.BigIntValue(hugeInt), binding.BoolValue(true)},
-		},
-		{
-			name: "big.Int",
-			typ:  reflect.TypeFor[big.Int](),
-			kind: binding.KindBigInt,
-			good: []binding.Value{binding.BigIntValue(hugeInt), binding.Int64Value(-99), binding.Uint64Value(math.MaxUint64)},
-			bad:  []binding.Value{binding.Float64Value(1)},
-		},
-		{
-			name: "float32",
-			typ:  reflect.TypeFor[float32](),
-			kind: binding.KindFloat64,
-			good: []binding.Value{binding.Float64Value(1.5), binding.Float64Value(math.Inf(1)), binding.BigFloatValue(big.NewFloat(2.25))},
-			bad:  []binding.Value{binding.Float64Value(math.MaxFloat64)},
-		},
-		{
-			name: "float64",
-			typ:  reflect.TypeFor[float64](),
-			kind: binding.KindFloat64,
-			good: []binding.Value{binding.Float64Value(math.NaN()), binding.BigFloatValue(big.NewFloat(1.5))},
-			bad:  []binding.Value{binding.BigFloatValue(tooBigFloat)},
-		},
-		{
-			name: "big.Float",
-			typ:  reflect.TypeFor[big.Float](),
-			kind: binding.KindBigFloat,
-			// A value does not keep the precision of the previous value.
-			good: []binding.Value{binding.BigFloatValue(new(big.Float).SetPrec(1)), binding.Float64Value(3.5), binding.BigFloatValue(big.NewFloat(2.5))},
-			bad:  []binding.Value{binding.Float64Value(math.NaN())},
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			b, err := cache.BindType(tc.typ, nil)
-			if err != nil || b.Kind != tc.kind {
-				t.Fatalf("BindType(%s) = (%v, %v), want kind %v", tc.typ, b, err, tc.kind)
-			}
-			dst := reflect.New(tc.typ).Elem()
-			for _, v := range tc.good {
-				if err := b.Set(dst, v); err != nil {
-					t.Errorf("Set(%v) error = %v", v.Kind(), err)
-					continue
-				}
-				got, err := b.Get(dst)
-				if err != nil || !got.Equal(v) {
-					t.Errorf("round-trip %v got (%v, %v)", v.Kind(), got, err)
-				}
-			}
-			for _, v := range tc.bad {
-				if err := b.Set(dst, v); err == nil {
-					t.Errorf("Set(%v) = nil, want error", v.Kind())
-				}
-			}
-		})
-	}
-}
-
-func TestDerefAndAlloc(t *testing.T) {
-	t.Parallel()
-	type selfPtr *selfPtr
-
-	t.Run("Deref", func(t *testing.T) {
-		t.Parallel()
-		n := 77
-		p := &n
-		pp := &p
-		if rv, err := binding.Deref(reflect.ValueOf(pp)); err != nil || rv.Int() != 77 {
-			t.Errorf("Deref(**int) = (%v, %v), want 77", rv, err)
-		}
-		var nilPP **int
-		if _, err := binding.Deref(reflect.ValueOf(nilPP)); err == nil {
-			t.Error("Deref(nil **int) = nil, want error")
-		}
-		var nilAny any
-		if _, err := binding.Deref(reflect.ValueOf(&nilAny).Elem()); err == nil {
-			t.Error("Deref(nil any) = nil, want error")
-		}
-		var selfAny any
-		selfAny = &selfAny
-		if _, err := binding.Deref(reflect.ValueOf(selfAny.(*any))); err == nil {
-			t.Error("Deref(cyclic *any) = nil, want error")
-		}
-	})
-
-	t.Run("Alloc", func(t *testing.T) {
-		t.Parallel()
-		// Invalid / unsettable targets.
-		var nilPP **int
-		for name, v := range map[string]reflect.Value{
-			"Invalid":       {},
-			"UnsettableVal": reflect.ValueOf(5),
-			"UnsettablePtr": reflect.ValueOf(nilPP),
-			"UnsettableAny": reflect.ValueOf(struct{ A any }{}).Field(0),
-		} {
-			if _, err := binding.Alloc(v); err == nil {
-				t.Errorf("Alloc(%s) = nil, want error", name)
-			}
-		}
-
-		// Allocates pointer chain.
-		var pp **int
-		dv, err := binding.Alloc(reflect.ValueOf(&pp).Elem())
-		if err != nil {
-			t.Fatalf("Alloc(**int) error = %v", err)
-		}
-		dv.SetInt(77)
-		if pp == nil || *pp == nil || **pp != 77 {
-			t.Fatalf("after Alloc+SetInt: pp = %v", pp)
-		}
-
-		// Stops at interface without unwrapping its dynamic value.
-		var anyPtr any = new(5)
-		dvIface, err := binding.Alloc(reflect.ValueOf(&anyPtr).Elem())
-		if err != nil || dvIface.Kind() != reflect.Interface {
-			t.Fatalf("Alloc(any(*int)) = (%v, %v), want interface", dvIface, err)
-		}
-
-		// Self-referential *any stops at the interface without looping.
-		var selfAny any
-		selfAny = &selfAny
-		av, err := binding.Alloc(reflect.ValueOf(selfAny.(*any)))
-		if err != nil || av.Kind() != reflect.Interface {
-			t.Fatalf("Alloc(self-ref *any) = (%v, %v), want interface", av, err)
-		}
-
-		// Self-referential concrete pointer type fails.
-		var cycP selfPtr
-		cycP = &cycP
-		if _, err := binding.Alloc(reflect.ValueOf(&cycP).Elem()); err == nil {
-			t.Error("Alloc(selfPtr) = nil, want error")
-		}
-	})
 }
 
 func TestBindEntryPoints(t *testing.T) {
@@ -566,55 +168,52 @@ func TestDeferred(t *testing.T) {
 
 	t.Run("AllocDeferred", func(t *testing.T) {
 		t.Parallel()
-		decode42 := func(b binding.Binding[struct{}], v reflect.Value) error {
-			inner, target, err := b.AllocDeferred(v)
+		// The previous value does not select the Go type.
+		for _, v := range []any{nil, int16(0)} {
+			inner, target, err := bAnyInt.AllocDeferred(reflect.ValueOf(&v).Elem())
 			if err != nil {
-				return err
+				t.Fatalf("AllocDeferred(%T) error = %v", v, err)
 			}
 			if err := inner.Set(target.Value, binding.Int64Value(42)); err != nil {
-				return err
+				t.Fatalf("Set() error = %v", err)
 			}
 			target.Commit()
-			return nil
+			if v != 42 {
+				t.Errorf("value after Commit() = %#v, want 42", v)
+			}
 		}
 
-		// Populated any with typed schema overwrites with default Go type.
-		var vVal any = int16(0)
-		if err := decode42(bAnyInt, reflect.ValueOf(&vVal).Elem()); err != nil || vVal != int(42) {
-			t.Errorf("AllocDeferred(any(int16), INTEGER) = (%#v, %v), want int(42)", vVal, err)
+		var v any
+		if _, _, err := bOpen.AllocDeferred(reflect.ValueOf(&v).Elem()); err == nil {
+			t.Error("AllocDeferred(open type) error = nil, want error")
 		}
+	})
 
-		// Nil any with typed schema uses default Go type.
-		var vNil any
-		if err := decode42(bAnyInt, reflect.ValueOf(&vNil).Elem()); err != nil || vNil != int(42) {
-			t.Errorf("AllocDeferred(nil any, INTEGER) = (%#v, %v), want int(42)", vNil, err)
-		}
-
-		// Open schema has no default Go type and must use AllocOpen.
-		var vOpen any
-		if _, _, err := bOpen.AllocDeferred(reflect.ValueOf(&vOpen).Elem()); err == nil {
-			t.Error("AllocDeferred(any, open) = nil, want error")
-		}
-		inner, target, err := bOpen.AllocOpen(reflect.ValueOf(&vOpen).Elem(), reflect.TypeFor[string](), nil)
+	t.Run("AllocOpen", func(t *testing.T) {
+		t.Parallel()
+		var v any
+		inner, target, err := bOpen.AllocOpen(reflect.ValueOf(&v).Elem(), reflect.TypeFor[string](), nil)
 		if err != nil {
-			t.Fatalf("AllocOpen(any, string) = (%+v, %+v, %v)", inner, target, err)
+			t.Fatalf("AllocOpen() error = %v", err)
 		}
-		if err := inner.Set(target.Value, binding.StringValue("chosen")); err != nil {
-			t.Fatalf("Set(chosen) = %v", err)
+		if err := inner.Set(target.Value, binding.StringValue("test")); err != nil {
+			t.Fatalf("Set() error = %v", err)
 		}
 		target.Commit()
-		if vOpen != "chosen" {
-			t.Errorf("AllocOpen(any, string) = %#v, want \"chosen\"", vOpen)
+		if v != "test" {
+			t.Errorf("value after Commit() = %#v, want %q", v, "test")
 		}
+	})
 
-		// Non-empty non-CHOICE interface is not decodable (even when populated).
-		bReader := mustBind[io.Reader](t, &cache, intSchema)
+	t.Run("NonEmptyInterface", func(t *testing.T) {
+		t.Parallel()
+		b := mustBind[io.Reader](t, &cache, intSchema)
 		var r io.Reader
-		if _, _, err := bReader.AllocDeferred(reflect.ValueOf(&r).Elem()); err == nil {
-			t.Error("AllocDeferred(io.Reader) = nil, want error")
+		if _, _, err := b.AllocDeferred(reflect.ValueOf(&r).Elem()); err == nil {
+			t.Error("AllocDeferred(io.Reader) error = nil, want error")
 		}
-		if _, _, err := bReader.AllocOpen(reflect.ValueOf(&r).Elem(), reflect.TypeFor[string](), nil); err == nil {
-			t.Error("AllocOpen(io.Reader) = nil, want error")
+		if _, _, err := b.AllocOpen(reflect.ValueOf(&r).Elem(), reflect.TypeFor[string](), nil); err == nil {
+			t.Error("AllocOpen(io.Reader) error = nil, want error")
 		}
 	})
 }
@@ -633,16 +232,16 @@ func TestValuerAndValueSetter(t *testing.T) {
 		}
 		var dst valuerSetterMap
 		err = b.InvokeValueSetter(reflect.ValueOf(&dst).Elem(), func(inner binding.Binding[struct{}], tdv reflect.Value) error {
-			if inner.ValueTag != 0 {
-				t.Errorf("non-open InvokeValueSetter ValueTag = %v, want 0", inner.ValueTag)
-			}
 			return inner.Set(tdv, binding.Int64Value(123))
 		})
 		if err != nil || dst["v"] != 123 {
 			t.Fatalf("InvokeValueSetter = (%v, %v)", dst, err)
 		}
+	})
 
-		// Open-type ValueSetter preserves the concrete target's ValueTag.
+	// The concrete type supplies the tags for an open type.
+	t.Run("OpenValueSetter", func(t *testing.T) {
+		t.Parallel()
 		openB := mustBind[setterFunc](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOpen})
 		openSetter := setterFunc(func(decode func(any) error) error {
 			var x int
@@ -661,9 +260,6 @@ func TestValuerAndValueSetter(t *testing.T) {
 	t.Run("InvokeValuerErrors", func(t *testing.T) {
 		t.Parallel()
 		b := mustBind[valuerFunc](t, &cache, intSchema)
-		if b.Valuer == nil || b.ValueSetter != nil || b.Set != nil {
-			t.Fatalf("valuer-only hooks = %+v", b)
-		}
 		var inner any = 5
 		cases := map[string]valuerFunc{
 			"Error":        func() (any, error) { return nil, errors.New("boom") },
@@ -685,9 +281,6 @@ func TestValuerAndValueSetter(t *testing.T) {
 	t.Run("InvokeValueSetterErrors", func(t *testing.T) {
 		t.Parallel()
 		b := mustBind[setterFunc](t, &cache, intSchema)
-		if b.Valuer != nil || b.ValueSetter == nil || b.Get != nil {
-			t.Fatalf("setter-only hooks = %+v", b)
-		}
 		noop := func(binding.Binding[struct{}], reflect.Value) error { return nil }
 		cases := map[string]setterFunc{
 			"NotCalled": func(func(any) error) error { return nil },
@@ -729,7 +322,7 @@ func TestComponent_Present(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
 
-	t.Run("OptionalAndSchemaAuthority", func(t *testing.T) {
+	t.Run("Optional", func(t *testing.T) {
 		t.Parallel()
 		type S struct {
 			A *string
@@ -737,7 +330,7 @@ func TestComponent_Present(t *testing.T) {
 			C int
 		}
 		schema := &asn1.Schema{
-			Builtin: asn1.BuiltinSet,
+			Builtin: asn1.BuiltinSequence,
 			Components: []asn1.Component{
 				{Name: "a", Schema: &asn1.Schema{Builtin: asn1.BuiltinIA5String}, Optional: true},
 				{Name: "b", Schema: &asn1.Schema{Builtin: asn1.BuiltinOctetString}, Optional: true},
@@ -745,26 +338,21 @@ func TestComponent_Present(t *testing.T) {
 			},
 		}
 		b := mustBind[S](t, &cache, schema)
-		compByName := make(map[string]*binding.Component[struct{}], len(b.Components))
-		for i := range b.Components {
-			compByName[b.Components[i].Schema.Name] = &b.Components[i]
-		}
-		str := "x"
 		tests := map[string]struct {
-			comp string
+			comp int
 			val  S
 			want bool
 		}{
-			"NilPtr":           {"a", S{}, false},
-			"NonNilPtr":        {"a", S{A: &str}, true},
-			"NilSlice":         {"b", S{}, false},
-			"EmptyNonNilSlice": {"b", S{B: []byte{}}, true},
-			"NonNilable":       {"c", S{}, true},
+			"NilPtr":           {0, S{}, false},
+			"NonNilPtr":        {0, S{A: new("x")}, true},
+			"NilSlice":         {1, S{}, false},
+			"EmptyNonNilSlice": {1, S{B: []byte{}}, true},
+			"NonNilable":       {2, S{}, true},
 		}
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				if got, err := compByName[tt.comp].Present(reflect.ValueOf(tt.val)); err != nil || got != tt.want {
+				if got, err := b.Components[tt.comp].Present(reflect.ValueOf(tt.val)); err != nil || got != tt.want {
 					t.Errorf("Present() = (%t, %v), want (%t, nil)", got, err, tt.want)
 				}
 			})
@@ -868,18 +456,18 @@ func TestComponent_Present(t *testing.T) {
 	})
 }
 
-func TestComponent_Default(t *testing.T) {
+func TestComponent_SetDefault(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
-
-	defaultBytes := []byte{1, 2, 3}
 	type S struct {
 		Num    uint16
 		Ptr    *int
 		Custom valuerSetterMap
 		Bytes  []byte
-		Open   any
+		Any    any
+		Enum   any
 	}
+	defaultBytes := []byte{1, 2, 3}
 	b := mustBind[S](t, &cache, &asn1.Schema{
 		Builtin: asn1.BuiltinSequence,
 		Components: []asn1.Component{
@@ -887,68 +475,56 @@ func TestComponent_Default(t *testing.T) {
 			{Name: "ptr", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: int64(7)},
 			{Name: "custom", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: 9},
 			{Name: "bytes", Schema: &asn1.Schema{Builtin: asn1.BuiltinOctetString}, Default: defaultBytes},
-			{Name: "open", Schema: &asn1.Schema{Builtin: asn1.BuiltinUTF8String}, Default: "hi"},
+			{Name: "any", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: uint8(5)},
+			{Name: "enum", Schema: &asn1.Schema{Builtin: asn1.BuiltinEnumerated}, Default: int64(2)},
 		},
 	})
-
-	// Basic SetDefault and clone isolation (both mutating result and mutating schema slice).
-	var dst S
-	rv := reflect.ValueOf(&dst).Elem()
-	for i := range b.Components {
-		if err := b.Components[i].SetDefault(rv); err != nil {
-			t.Fatalf("component %d SetDefault error = %v", i, err)
+	setDefaults := func(dst *S) {
+		t.Helper()
+		for _, c := range b.Components {
+			if err := c.SetDefault(reflect.ValueOf(dst).Elem()); err != nil {
+				t.Errorf("SetDefault(%s) error = %v", c.Schema.Name, err)
+			}
 		}
 	}
-	if dst.Num != 42 || dst.Ptr == nil || *dst.Ptr != 7 || dst.Custom["v"] != 9 || !bytes.Equal(dst.Bytes, []byte{1, 2, 3}) || dst.Open != "hi" {
-		t.Fatalf("SetDefault result = %+v", dst)
-	}
-	dst.Bytes[0] = 0xFF
-	if defaultBytes[0] != 1 {
-		t.Error("mutating decoded default mutated schema Default slice")
-	}
-	defaultBytes[1] = 0xAA
-	var dstClone S
-	if err := b.Components[3].SetDefault(reflect.ValueOf(&dstClone).Elem()); err != nil || !bytes.Equal(dstClone.Bytes, []byte{1, 2, 3}) {
-		t.Errorf("SetDefault after mutating schema slice = %v, %v", dstClone.Bytes, err)
+
+	got := S{Any: new("old")}
+	setDefaults(&got)
+	want := S{Num: 42, Ptr: new(7), Custom: valuerSetterMap{"v": 9}, Bytes: []byte{1, 2, 3}, Any: 5, Enum: asn1.Enumerated(2)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("value after SetDefault() = %+v, want %+v", got, want)
 	}
 
-	// SetDefault into a pre-populated any overwrites without mutating the previous target.
-	strTarget := "old"
-	s := S{Open: &strTarget}
-	if err := b.Components[4].SetDefault(reflect.ValueOf(&s).Elem()); err != nil || s.Open != "hi" || strTarget != "old" {
-		t.Errorf("SetDefault(pre-populated any) = (%#v, target=%q, %v), want \"hi\", target=\"old\"", s.Open, strTarget, err)
+	// The values do not share memory with each other or the schema.
+	clear(got.Bytes)
+	if !bytes.Equal(defaultBytes, []byte{1, 2, 3}) {
+		t.Errorf("default value = %v, want [1 2 3]", defaultBytes)
 	}
+	var second S
+	setDefaults(&second)
+	if !bytes.Equal(second.Bytes, []byte{1, 2, 3}) {
+		t.Errorf("second value = %v, want [1 2 3]", second.Bytes)
+	}
+}
 
-	// Default Go type selection and overflow for nil any, and non-empty interface rejection.
-	type anyDefaults struct {
+func TestComponent_SetDefault_Errors(t *testing.T) {
+	t.Parallel()
+	var cache binding.Cache[struct{}]
+	type S struct {
 		Int    any
-		Enum   any
-		Big    any
 		Reader io.Reader
 	}
-	huge := new(big.Int).Lsh(big.NewInt(1), 80)
-	bAD := mustBind[anyDefaults](t, &cache, &asn1.Schema{
+	b := mustBind[S](t, &cache, &asn1.Schema{
 		Builtin: asn1.BuiltinSequence,
 		Components: []asn1.Component{
-			{Name: "int", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: uint8(7)},
-			{Name: "enum", Schema: &asn1.Schema{Builtin: asn1.BuiltinEnumerated}, Default: int64(2)},
-			{Name: "big", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: huge},
-			{Name: "reader", Schema: &asn1.Schema{Builtin: asn1.BuiltinUTF8String}, Default: "x"},
+			{Name: "overflow", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}, Default: new(big.Int).Lsh(big.NewInt(1), 80)},
+			{Name: "interface", Schema: &asn1.Schema{Builtin: asn1.BuiltinUTF8String}, Default: "x"},
 		},
 	})
-	var ad anyDefaults
-	rvAD := reflect.ValueOf(&ad).Elem()
-	if err := bAD.Components[0].SetDefault(rvAD); err != nil || ad.Int != int(7) {
-		t.Errorf("INTEGER default into any = (%#v, %v), want int(7)", ad.Int, err)
-	}
-	if err := bAD.Components[1].SetDefault(rvAD); err != nil || ad.Enum != asn1.Enumerated(2) {
-		t.Errorf("ENUMERATED default into any = (%#v, %v), want Enumerated(2)", ad.Enum, err)
-	}
-	if err := bAD.Components[2].SetDefault(rvAD); err == nil {
-		t.Error("huge INTEGER default into any = nil, want overflow error")
-	}
-	if err := bAD.Components[3].SetDefault(rvAD); err == nil {
-		t.Error("default into nil io.Reader = nil, want error")
+	for _, c := range b.Components {
+		if err := c.SetDefault(reflect.ValueOf(new(S)).Elem()); err == nil {
+			t.Errorf("SetDefault(%s) error = nil, want error", c.Schema.Name)
+		}
 	}
 }
 
@@ -956,45 +532,40 @@ func TestLists(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
 
-	t.Run("SetOfSlice", func(t *testing.T) {
+	t.Run("Slice", func(t *testing.T) {
 		t.Parallel()
 		b := mustBind[asn1.SetOf[int]](t, &cache, nil)
-		if b.Elems != nil || b.Index == nil {
-			t.Fatalf("slice list hooks: Elems=%v Index=%v", b.Elems != nil, b.Index != nil)
-		}
-		var dst asn1.SetOf[int]
-		rv := reflect.ValueOf(&dst).Elem()
-		b.Reset(rv)
-		if err := b.Finalize(rv, 0); err != nil {
-			t.Fatalf("Finalize(0) error = %v", err)
-		}
-		if dst == nil || len(dst) != 0 {
-			t.Fatalf("Finalize(0) nil slice = %#v", dst)
-		}
-		dst = nil
-		b.Reset(rv)
-		for i := range 3 {
-			slot, err := b.Append(rv, i)
+		var s asn1.SetOf[int]
+		v := reflect.ValueOf(&s).Elem()
+		b.Reset(v)
+		for i := range 10 {
+			elem, err := b.Append(v, i)
 			if err != nil {
 				t.Fatalf("Append(%d) error = %v", i, err)
 			}
-			_ = b.Elem.Set(slot, binding.Int64Value(int64(i*10)))
+			elem.SetInt(int64(i))
 		}
-		if b.Len(rv) != 3 {
-			t.Fatalf("Len = %d, want 3", b.Len(rv))
+		if err := b.Finalize(v, 10); err != nil || !slices.Equal(s, asn1.SetOf[int]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}) {
+			t.Errorf("decoded slice = (%v, %v), want [0 1 2 3 4 5 6 7 8 9]", s, err)
 		}
-		var got []int64
-		for i := range b.Len(rv) {
-			v, _ := b.Elem.Get(b.Index(rv, i))
-			got = append(got, v.Int64())
+		if n, last := b.Len(v), b.Index(v, 9); n != 10 || last.Int() != 9 {
+			t.Errorf("(Len(), Index(9)) = (%d, %v), want (10, 9)", n, last)
 		}
-		if !slices.Equal(got, []int64{0, 10, 20}) {
-			t.Errorf("collected = %v, want [0 10 20]", got)
+
+		// A second value reuses the array, but not the elements.
+		first := &s[0]
+		s[0] = 42
+		b.Reset(v)
+		if elem, err := b.Append(v, 0); err != nil || elem.Int() != 0 || len(s) != 1 || &s[0] != first {
+			t.Errorf("slice after Reset() and Append() = (%v, %v), want [0] in the same array", s, err)
 		}
-		// Reset + Append zeroes reused slots.
-		b.Reset(rv)
-		if slot, err := b.Append(rv, 0); err != nil || slot.Int() != 0 {
-			t.Errorf("reused slot = (%v, %v), want 0", slot, err)
+
+		// A nil slice is an absent OPTIONAL component.
+		var empty asn1.SetOf[int]
+		v = reflect.ValueOf(&empty).Elem()
+		b.Reset(v)
+		if err := b.Finalize(v, 0); err != nil || empty == nil || len(empty) != 0 {
+			t.Errorf("empty slice = (%#v, %v), want non-nil empty slice", empty, err)
 		}
 	})
 
@@ -1034,13 +605,7 @@ func TestLists(t *testing.T) {
 		for range b.Elems(reflect.ValueOf(nilSeq)) {
 			t.Error("nil iter.Seq yielded an element")
 		}
-		seq := iter.Seq[int](func(yield func(int) bool) {
-			for i := 1; i <= 3; i++ {
-				if !yield(i) {
-					return
-				}
-			}
-		})
+		seq := slices.Values([]int{1, 2, 3})
 		var got []int64
 		for elem := range b.Elems(reflect.ValueOf(seq)) {
 			v, _ := b.Elem.Get(elem)
@@ -1058,8 +623,8 @@ func TestLists(t *testing.T) {
 			Elem:    &asn1.Component{Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
 		}
 		b := mustBind[[]byte](t, &cache, s)
-		if b.Elem.Type == nil || b.Elem.Kind != binding.KindUint64 {
-			t.Fatalf("[]byte as SEQUENCE OF INTEGER: Elem = %+v", b.Elem)
+		if b.Index == nil || b.Elem.Kind != binding.KindUint64 {
+			t.Errorf("[]byte as SEQUENCE OF INTEGER: Elem.Kind = %v, want %v", b.Elem.Kind, binding.KindUint64)
 		}
 	})
 }
@@ -1108,77 +673,65 @@ func TestTags(t *testing.T) {
 	}
 }
 
-func TestRecursiveAndConcurrent(t *testing.T) {
+func TestCache_Recursive(t *testing.T) {
+	t.Parallel()
+	type node struct {
+		Next     *node `asn1:"optional"`
+		Children []node
+	}
+	var cache binding.Cache[struct{}]
+	b := mustBind[node](t, &cache, nil)
+	for depth := range 3 {
+		if b.Type != reflect.TypeFor[node]() || len(b.Components) != 2 {
+			t.Fatalf("binding at depth %d = %v with %d components, want node with 2 components", depth, b.Type, len(b.Components))
+		}
+		b = b.Components[0].Components[1].Elem
+	}
+}
+
+func TestCache_Concurrent(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
-
-	b := mustBind[recursiveNode](t, &cache, nil)
-	if &b.Components[1].Components[0] != &b.Components[0] {
-		t.Error("recursiveNode.Next binding != recursiveNode")
-	}
-	if b2 := mustBind[recursiveNode](t, &cache, b.Schema); &b2.Components[0] != &b.Components[0] {
-		t.Error("cache hit returned different binding")
-	}
-	if a, b := mustBind[int](t, &cache, nil), mustBind[**int](t, &cache, nil); a.Type != b.Type || a.Schema != b.Schema {
-		t.Error("pointer type did not share binding with dereferenced type")
-	}
-	if a, b := mustBind[string](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinIA5String}),
-		mustBind[string](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinIA5String}); a.Schema != b.Schema {
-		t.Error("distinct bare built-in schemas did not share canonical cache entry")
-	}
-	namedA := &asn1.Schema{Name: "A", Builtin: asn1.BuiltinOctetString}
-	namedB := &asn1.Schema{Name: "B", Builtin: asn1.BuiltinOctetString}
-	if a, b := mustBind[string](t, &cache, namedA), mustBind[string](t, &cache, namedB); a.Schema != namedA || b.Schema != namedB {
-		t.Error("default cache did not preserve named bare built-in schemas")
-	}
-	ignoreNames := binding.Cache[struct{}]{IgnoreName: true}
-	bare := mustBind[string](t, &ignoreNames, &asn1.Schema{Builtin: asn1.BuiltinOctetString})
-	if a, b := mustBind[string](t, &ignoreNames, namedA), mustBind[string](t, &ignoreNames, namedB); a.Schema != bare.Schema || b.Schema != bare.Schema {
-		t.Error("IgnoreSchemaName cache did not share canonical entry for named bare built-in schemas")
-	}
-	taggedNamed := &asn1.Schema{
-		Name:     "Tagged",
-		Builtin:  asn1.BuiltinOctetString,
-		Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 0}},
-	}
-	if got := mustBind[string](t, &ignoreNames, taggedNamed); got.Schema != taggedNamed {
-		t.Error("IgnoreSchemaName cache canonicalized tagged schema")
-	}
-	if bs := mustBind[struct{ A, B string }](t, &ignoreNames, &asn1.Schema{
-		Builtin: asn1.BuiltinSequence,
-		Components: []asn1.Component{
-			{Name: "a", Schema: namedA},
-			{Name: "b", Schema: namedB},
-		},
-	}); bs.Components[0].Binding.Schema != bare.Schema || bs.Components[1].Binding.Schema != bare.Schema {
-		t.Error("IgnoreSchemaName cache did not canonicalize component schemas")
-	}
-	if bt := mustBind[treeNode](t, &cache, nil); &bt.Components[1].Elem.Components[0] != &bt.Components[0] {
-		t.Error("treeNode slice recursion cycle not closed")
-	}
-
-	// Cold concurrent mutual-recursion resolution (verified under -race).
-	var fresh binding.Cache[struct{}]
+	types := []reflect.Type{reflect.TypeFor[mutualA](), reflect.TypeFor[mutualB]()}
 	var wg sync.WaitGroup
 	for i := range 32 {
 		wg.Go(func() {
-			if i%2 == 0 {
-				ba, err := fresh.Bind[mutualA](nil)
-				if err != nil || &ba.Components[0].Components[0].Components[0] != &ba.Components[0] {
-					t.Errorf("Bind[mutualA] = (%v, %v)", ba, err)
-				}
-			} else {
-				bb, err := fresh.Bind[mutualB](nil)
-				if err != nil || &bb.Components[0].Components[0].Components[0] != &bb.Components[0] {
-					t.Errorf("Bind[mutualB] = (%v, %v)", bb, err)
-				}
+			typ := types[i%2]
+			b, err := cache.BindType(typ, nil)
+			if err != nil {
+				t.Errorf("BindType(%s) error = %v", typ, err)
+				return
+			}
+			if got := b.Components[0].Components[0]; got.Type != typ || len(got.Components) != 1 {
+				t.Errorf("nested binding = %v with %d components, want %v with 1 component", got.Type, len(got.Components), typ)
 			}
 		})
 	}
 	wg.Wait()
 }
 
-func TestCacheCodec(t *testing.T) {
+// The schema name is part of the binding unless IgnoreName is set. IgnoreName
+// has no effect on schemas that differ in more than the name.
+func TestCache_IgnoreName(t *testing.T) {
+	t.Parallel()
+	bare := &asn1.Schema{Builtin: asn1.BuiltinOctetString}
+	named := &asn1.Schema{Name: "Named", Builtin: asn1.BuiltinOctetString}
+	tagged := named.With(asn1.Implicit(asn1.ClassContextSpecific | 0))
+
+	var cache binding.Cache[struct{}]
+	mustBind[string](t, &cache, bare)
+	if b := mustBind[string](t, &cache, named); b.Schema.Name != "Named" {
+		t.Errorf("Schema.Name = %q, want %q", b.Schema.Name, "Named")
+	}
+
+	ignoreName := binding.Cache[struct{}]{IgnoreName: true}
+	mustBind[string](t, &ignoreName, named)
+	if b := mustBind[string](t, &ignoreName, tagged); b.ValueTag != asn1.ClassContextSpecific|0 {
+		t.Errorf("ValueTag = %v, want %v", b.ValueTag, asn1.ClassContextSpecific|0)
+	}
+}
+
+func TestCache_Codec(t *testing.T) {
 	t.Parallel()
 	type envelope struct {
 		Raw  fakeRaw
@@ -1210,22 +763,25 @@ func TestCacheCodec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Bind[envelope] error = %v", err)
 	}
-	if bRaw := bEnv.Components[0].Binding; bRaw.Codec != "raw" || bRaw.Get != nil || bRaw.Set != nil {
-		t.Errorf("fakeRaw binding = %+v", bRaw)
-	}
-	if bFlag := bEnv.Components[1].Binding; bFlag.Codec != "flag" || bFlag.Get != nil || bFlag.Set != nil {
-		t.Errorf("fakeFlag binding = %+v", bFlag)
+	for i, want := range []string{"raw", "flag", "custom-int"} {
+		if got := bEnv.Components[i].Codec; got != want {
+			t.Errorf("Components[%d].Codec = %q, want %q", i, got, want)
+		}
 	}
 	// Decode-only custom codec still binds standard Get hook.
-	bNum := bEnv.Components[2].Binding
-	if bNum.Codec != "custom-int" || bNum.Get == nil {
-		t.Fatalf("customDecodeInt binding = %+v, want Codec and fallback Get", bNum)
+	if v, err := bEnv.Components[2].Get(reflect.ValueOf(customDecodeInt(7))); err != nil || v.Int64() != 7 {
+		t.Errorf("customDecodeInt Get = (%v, %v), want 7", v, err)
 	}
-	if v, err := bNum.Get(reflect.ValueOf(customDecodeInt(7))); err != nil || v.Int64() != 7 {
-		t.Errorf("customDecodeInt Get = (%v, %v)", v, err)
+	if b, err := custom.Bind[*fakeRaw](nil); err != nil || b.Codec != "raw" {
+		t.Errorf("Bind[*fakeRaw] = (Codec %q, %v), want %q", b.Codec, err, "raw")
 	}
-	if bPtr, err := custom.Bind[*fakeRaw](nil); err != nil || bPtr.Codec != "raw" || bPtr.Schema != bEnv.Components[0].Binding.Schema {
-		t.Errorf("Bind[*fakeRaw] = (%+v, %v), want raw codec with shared schema", bPtr, err)
+}
+
+func TestBindType_Pointer(t *testing.T) {
+	t.Parallel()
+	var cache binding.Cache[struct{}]
+	if b := mustBind[**int](t, &cache, nil); b.Type != reflect.TypeFor[int]() || b.ValueTag != asn1.TagInteger {
+		t.Errorf("Bind[**int] = (type %v, tag %v), want (int, %v)", b.Type, b.ValueTag, asn1.TagInteger)
 	}
 }
 
@@ -1265,7 +821,6 @@ func TestBindType_Errors(t *testing.T) {
 		typ reflect.Type
 		s   *asn1.Schema
 	}{
-		"NilType":            {nil, intS},
 		"InvalidSchema":      {reflect.TypeFor[int](), &asn1.Schema{}},
 		"UnresolvedRef":      {reflect.TypeFor[int](), asn1.ComponentSchema[int]()},
 		"SelfPtr":            {reflect.TypeFor[selfPtr](), intS},
@@ -1313,6 +868,15 @@ func TestBindType_Errors(t *testing.T) {
 			Builtin:    asn1.BuiltinSequence,
 			Components: []asn1.Component{{Name: "a", Schema: intS, Default: "not an int"}},
 		}},
+		"DefaultOutOfBounds": {reflect.TypeFor[struct{ A int }](), &asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{{
+				Name:        "a",
+				Schema:      &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 100}}},
+				Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 10, Upper: 20}},
+				Default:     5,
+			}},
+		}},
 		"InvalidDefaultValue": {reflect.TypeFor[struct{ S string }](), &asn1.Schema{
 			Builtin:    asn1.BuiltinSequence,
 			Components: []asn1.Component{{Name: "s", Schema: &asn1.Schema{Builtin: asn1.BuiltinNumericString}, Default: "abc"}},
@@ -1328,324 +892,298 @@ func TestBindType_Errors(t *testing.T) {
 	}
 }
 
-func TestSet_CopiesBytes(t *testing.T) {
+func TestChoice_Struct(t *testing.T) {
 	t.Parallel()
-	type namedBytes []byte
-	type namedArray [3]byte
+	type choice struct {
+		asn1.Choice
+		A *int   `asn1:"tag:0"`
+		B []byte `asn1:"tag:1"`
+		asn1.Extensible
+		C *string `asn1:"tag:2"`
+	}
 	var cache binding.Cache[struct{}]
-	for name, tt := range map[string]struct {
-		target any // pointer to the value passed to Set
-		want   any
+	b := mustBind[choice](t, &cache, nil)
+	if b.IsDeferred() || len(b.Components) != 2 || len(b.Extensions) != 1 {
+		t.Fatalf("(deferred, components, extensions) = (%t, %d, %d), want (false, 2, 1)", b.IsDeferred(), len(b.Components), len(b.Extensions))
+	}
+
+	n, str := new(5), new("x")
+	tests := map[string]struct {
+		v        choice
+		wantName string // or empty for an error
+		want     any
 	}{
-		"Slice":             {&[]byte{0}, []byte("abc")},
-		"EmptySlice":        {&[]byte{}, []byte("abc")},
-		"NamedSlice":        {&namedBytes{0}, namedBytes("abc")},
-		"Array":             {new([3]byte), [3]byte{'a', 'b', 'c'}},
-		"NamedArray":        {new(namedArray), namedArray{'a', 'b', 'c'}},
-		"String":            {new(string), "abc"},
-		"BinaryUnmarshaler": {new(binUnmarshalOnly), binUnmarshalOnly{got: []byte("abc")}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			v := reflect.ValueOf(tt.target).Elem()
-			b, err := cache.BindType(v.Type(), &asn1.Schema{Builtin: asn1.BuiltinOctetString})
-			if err != nil {
-				t.Fatalf("BindType() error = %v", err)
-			}
-			src := []byte("abc")
-			if err := b.Set(v, binding.BytesValue(src)); err != nil {
-				t.Fatalf("Set() error = %v", err)
-			}
-			clear(src)
-			if got := v.Interface(); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("value after overwriting the source = %v, want %v", got, tt.want)
-			}
-		})
+		"Root":      {v: choice{A: n}, wantName: "A", want: n},
+		"Extension": {v: choice{C: str}, wantName: "C", want: str},
+		"None":      {v: choice{}},
+		"Multiple":  {v: choice{A: n, B: []byte{}}},
 	}
-}
-
-func TestSet_UnaddressablePanics(t *testing.T) {
-	t.Parallel()
-	var cache binding.Cache[struct{}]
-	bBin := mustBind[binFull](t, &cache, nil)
-	bVS := mustBind[valuerSetterMap](t, &cache, nil)
-	bBig := mustBind[big.Int](t, &cache, nil)
-
-	cases := map[string]func(){
-		"BinaryUnmarshaler": func() { _ = bBin.Set(reflect.ValueOf(binFull{}), binding.BytesValue([]byte{1})) },
-		"ValueSetter":       func() { _ = bVS.ValueSetter(reflect.ValueOf(valuerSetterMap{}), func(any) error { return nil }) },
-		"big.Int":           func() { _ = bBig.Set(reflect.ValueOf(big.Int{}), binding.Int64Value(1)) },
-	}
-	for name, fn := range cases {
-		t.Run(name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run("GetChoice/"+name, func(t *testing.T) {
 			t.Parallel()
-			defer func() {
-				if recover() == nil {
-					t.Error("expected panic on unaddressable value")
+			comp, v, err := b.GetChoice(reflect.ValueOf(tt.v))
+			if tt.wantName == "" {
+				if err == nil {
+					t.Error("GetChoice() error = nil, want error")
 				}
-			}()
-			fn()
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetChoice() error = %v", err)
+			}
+			if comp.Schema.Name != tt.wantName || v.Interface() != tt.want {
+				t.Errorf("GetChoice() = (%s, %v), want (%s, %v)", comp.Schema.Name, v, tt.wantName, tt.want)
+			}
 		})
 	}
+
+	t.Run("AllocChoice", func(t *testing.T) {
+		t.Parallel()
+		c := choice{A: new(7)}
+		target, err := b.AllocChoice(reflect.ValueOf(&c).Elem(), &b.Components[1])
+		if err != nil {
+			t.Fatalf("AllocChoice() error = %v", err)
+		}
+		if err := b.Components[1].Set(target.Value, binding.BytesValue(nil)); err != nil {
+			t.Fatalf("Set() error = %v", err)
+		}
+		target.Commit()
+		// A nil slice is not a selected alternative.
+		if c.A != nil || c.B == nil {
+			t.Errorf("value after Commit() = %+v, want only B", c)
+		}
+	})
 }
 
 type (
 	choiceValAlt  string
 	choicePtrAlt  struct{ N int }
+	choiceExtAlt  int
 	choiceBadAlt  int
 	choiceTestAlt struct {
 		asn1.Choice
 		Val *choiceValAlt `asn1:"tag:0"`
 		Ptr *choicePtrAlt `asn1:"tag:1"`
 		asn1.Extensible
-		Ext *choiceValAlt2 `asn1:"tag:2"`
+		Ext *choiceExtAlt `asn1:"tag:2"`
 	}
-	choiceValAlt2 int
-	choiceIface   interface {
+	choiceIface interface {
 		isChoiceIface(_ asn1.ChoiceOf[choiceTestAlt])
 	}
 )
 
 func (choiceValAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt])  {}
 func (*choicePtrAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt]) {}
-func (choiceValAlt2) isChoiceIface(asn1.ChoiceOf[choiceTestAlt]) {}
+func (choiceExtAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt])  {}
 func (choiceBadAlt) isChoiceIface(asn1.ChoiceOf[choiceTestAlt])  {}
 
-func TestChoice(t *testing.T) {
+func TestChoice_Interface(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
+	b := mustBind[choiceIface](t, &cache, nil)
+	if b.IsDeferred() {
+		t.Fatal("IsDeferred() = true, want false")
+	}
 
-	t.Run("FatStruct", func(t *testing.T) {
-		t.Parallel()
-		type C struct {
-			asn1.Choice
-			A *int   `asn1:"tag:0"`
-			B []byte `asn1:"tag:1"`
-			asn1.Extensible
-			C *string `asn1:"tag:2"`
-		}
-		b := mustBind[C](t, &cache, nil)
-		if b.IsDeferred() || b.GetChoice == nil || b.AllocChoice == nil {
-			t.Fatalf("unexpected CHOICE binding: deferred=%t", b.IsDeferred())
-		}
-		if len(b.Components) != 2 || len(b.Extensions) != 1 {
-			t.Fatalf("components=%d extensions=%d, want 2, 1", len(b.Components), len(b.Extensions))
-		}
-
-		// Select root and extension alternatives.
-		comp, val, err := b.GetChoice(reflect.ValueOf(C{A: new(5)}))
-		if err != nil || comp != &b.Components[0] || val.Elem().Int() != 5 {
-			t.Errorf("GetChoice(A) = (%v, %v, %v), want (&Components[0], *5, nil)", comp, val, err)
-		}
-		comp, val, err = b.GetChoice(reflect.ValueOf(C{C: new("x")}))
-		if err != nil || comp != &b.Extensions[0] || val.Elem().String() != "x" {
-			t.Errorf("GetChoice(C) = (%v, %v, %v), want (&Extensions[0], *x, nil)", comp, val, err)
-		}
-		if _, _, err := b.GetChoice(reflect.ValueOf(C{})); err == nil {
-			t.Error("GetChoice(empty) = nil, want error")
-		}
-		if _, _, err := b.GetChoice(reflect.ValueOf(C{A: new(1), B: []byte{}})); err == nil {
-			t.Error("GetChoice(multiple) = nil, want error")
-		}
-
-		// AllocChoice clears previous alternative when switching.
-		c := C{A: new(7)}
-		altB := &b.Components[1]
-		target, err := b.AllocChoice(reflect.ValueOf(&c).Elem(), altB)
-		if err == nil {
-			err = altB.Set(target.Value, binding.BytesValue(nil))
-		}
-		if err == nil {
-			target.Commit()
-		}
-		if err != nil || c.A != nil || c.B == nil || len(c.B) != 0 {
-			t.Errorf("AllocChoice(B empty) = %+v, err=%v, want A=nil, B=[]byte{}", c, err)
-		}
-	})
-
-	t.Run("Interface", func(t *testing.T) {
-		t.Parallel()
-		b := mustBind[choiceIface](t, &cache, nil)
-		if b.IsDeferred() || b.GetChoice == nil || b.AllocChoice == nil {
-			t.Fatalf("unexpected CHOICE interface binding: deferred=%t", b.IsDeferred())
-		}
-
-		// Select value, pointer-to-value (dereferenced), pointer receiver, extension.
-		var v choiceIface = choiceValAlt("hi")
-		comp, dv, err := b.GetChoice(reflect.ValueOf(&v).Elem())
-		if err != nil || comp != &b.Components[0] || dv.String() != "hi" {
-			t.Errorf("GetChoice(val) = (%v, %v, %v), want (&Components[0], hi, nil)", comp, dv, err)
-		}
-		v = new(choiceValAlt("ptr"))
-		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
-		if err != nil || comp != &b.Components[0] || dv.String() != "ptr" {
-			t.Errorf("GetChoice(*val) = (%v, %v, %v), want (&Components[0], ptr, nil)", comp, dv, err)
-		}
-		v = &choicePtrAlt{N: 9}
-		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
-		if err != nil || comp != &b.Components[1] || dv.Field(0).Int() != 9 {
-			t.Errorf("GetChoice(*ptr) = (%v, %v, %v), want (&Components[1], {9}, nil)", comp, dv, err)
-		}
-		v = choiceValAlt2(4)
-		comp, dv, err = b.GetChoice(reflect.ValueOf(&v).Elem())
-		if err != nil || comp != &b.Extensions[0] || dv.Int() != 4 {
-			t.Errorf("GetChoice(ext) = (%v, %v, %v), want (&Extensions[0], 4, nil)", comp, dv, err)
-		}
-
-		// Errors: nil interface, typed nil, unlisted type.
-		var nilIface choiceIface
-		if _, _, err := b.GetChoice(reflect.ValueOf(&nilIface).Elem()); err == nil {
-			t.Error("GetChoice(nil) = nil, want error")
-		}
-		var typedNil choiceIface = (*choicePtrAlt)(nil)
-		if _, _, err := b.GetChoice(reflect.ValueOf(&typedNil).Elem()); err == nil {
-			t.Error("GetChoice(typed nil) = nil, want error")
-		}
-		var unlisted choiceIface = choiceBadAlt(1)
-		if _, _, err := b.GetChoice(reflect.ValueOf(&unlisted).Elem()); err == nil {
-			t.Error("GetChoice(unlisted) = nil, want error")
-		}
-
-		// AllocChoice produces value for value receiver and pointer for pointer receiver,
-		// and replaces an existing pointer value without unwrapping into it.
-		var target choiceIface = &choicePtrAlt{N: 1}
-		alt0 := &b.Components[0]
-		ct, err := b.AllocChoice(reflect.ValueOf(&target).Elem(), alt0)
-		if err == nil {
-			err = alt0.Set(ct.Value, binding.StringValue("ok"))
-		}
-		if err != nil {
-			t.Fatalf("AllocChoice(val) error = %v", err)
-		}
-		ct.Commit()
-		if got, ok := target.(choiceValAlt); !ok || got != "ok" {
-			t.Errorf("target = %#v, want choiceValAlt(\"ok\")", target)
-		}
-
-		ct, err = b.AllocChoice(reflect.ValueOf(&target).Elem(), &b.Components[1])
-		if err != nil {
-			t.Fatalf("AllocChoice(ptr) error = %v", err)
-		}
-		ct.Value.Field(0).SetInt(42)
-		ct.Commit()
-		if got, ok := target.(*choicePtrAlt); !ok || got.N != 42 {
-			t.Errorf("target = %#v, want &choicePtrAlt{N: 42}", target)
-		}
-	})
-
-	t.Run("MatchesTag", func(t *testing.T) {
-		t.Parallel()
-		type Inner struct {
-			asn1.Choice
-			Leaf *int `asn1:"tag:0"`
-		}
-		type Outer struct {
-			asn1.Choice
-			Nest *Inner
-			B    *string `asn1:"tag:1"`
-		}
-		intB := mustBind[int](t, &cache, nil)
-		if !intB.MatchesTag(asn1.TagInteger) || intB.MatchesTag(asn1.TagBoolean) {
-			t.Errorf("int MatchesTag mismatch")
-		}
-		openB := mustBind[any](t, &cache, nil)
-		if !openB.MatchesTag(asn1.TagBoolean) || !openB.MatchesTag(asn1.ClassContextSpecific|9) {
-			t.Errorf("open MatchesTag mismatch")
-		}
-		outerB := mustBind[Outer](t, &cache, nil)
-		if !outerB.MatchesTag(asn1.ClassContextSpecific|0) || !outerB.MatchesTag(asn1.ClassContextSpecific|1) || outerB.MatchesTag(asn1.ClassContextSpecific|2) {
-			t.Errorf("nested CHOICE MatchesTag mismatch")
-		}
-		if got := outerB.MinOuterTag(true); got != asn1.ClassContextSpecific|0 {
-			t.Errorf("nested CHOICE MinOuterTag(true) = %s, want [0]", got)
-		}
-		if got := intB.MinOuterTag(true); got != asn1.TagInteger {
-			t.Errorf("int MinOuterTag(true) = %s, want [UNIVERSAL 2]", got)
-		}
-		if got := openB.MinOuterTag(true); got != 0 {
-			t.Errorf("open MinOuterTag(true) = %s, want 0", got)
-		}
-		customChoiceB := mustBind[valuerSetterMap](t, &cache, &asn1.Schema{
-			Builtin: asn1.BuiltinChoice,
-			Components: []asn1.Component{
-				{Name: "a", Taggings: []asn1.Tagging{{Tag: asn1.ClassContextSpecific | 0}}, Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
-			},
+	tests := map[string]struct {
+		v        choiceIface
+		wantName string // or empty for an error
+		want     any
+	}{
+		"Value":           {v: choiceValAlt("x"), wantName: "Val", want: choiceValAlt("x")},
+		"PointerToValue":  {v: new(choiceValAlt("x")), wantName: "Val", want: choiceValAlt("x")},
+		"PointerReceiver": {v: &choicePtrAlt{N: 9}, wantName: "Ptr", want: choicePtrAlt{N: 9}},
+		"Extension":       {v: choiceExtAlt(4), wantName: "Ext", want: choiceExtAlt(4)},
+		"Nil":             {v: nil},
+		"NilPointer":      {v: (*choicePtrAlt)(nil)},
+		"Unlisted":        {v: choiceBadAlt(1)},
+	}
+	for name, tt := range tests {
+		t.Run("GetChoice/"+name, func(t *testing.T) {
+			t.Parallel()
+			comp, v, err := b.GetChoice(reflect.ValueOf(&tt.v).Elem())
+			if tt.wantName == "" {
+				if err == nil {
+					t.Error("GetChoice() error = nil, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GetChoice() error = %v", err)
+			}
+			if comp.Schema.Name != tt.wantName || v.Interface() != tt.want {
+				t.Errorf("GetChoice() = (%s, %v), want (%s, %v)", comp.Schema.Name, v, tt.wantName, tt.want)
+			}
 		})
-		if !customChoiceB.MatchesTag(asn1.ClassContextSpecific|0) || customChoiceB.MatchesTag(asn1.TagInteger) {
-			t.Errorf("custom-codec CHOICE MatchesTag mismatch")
-		}
-	})
+	}
 
-	t.Run("MinRootTagAndCanonicalSetOrder", func(t *testing.T) {
+	// The type that implements the interface determines if the new value is a
+	// pointer.
+	t.Run("AllocChoice", func(t *testing.T) {
 		t.Parallel()
-		type ExtChoice struct {
-			asn1.Choice
-			Root *int `asn1:"tag:5"`
-			asn1.Extensible
-			Ext *string `asn1:"tag:1"`
+		var v choiceIface = &choicePtrAlt{N: 1}
+		target, err := b.AllocChoice(reflect.ValueOf(&v).Elem(), &b.Components[0])
+		if err != nil {
+			t.Fatalf("AllocChoice(Val) error = %v", err)
 		}
-		type SetWithChoice struct {
-			asn1.Set
-			C ExtChoice
-			B int `asn1:"tag:3"`
-			asn1.Extensible
-			E *int `asn1:"tag:0"`
-			_ asn1.Extensible
-			A bool `asn1:"tag:2"`
+		target.Value.SetString("x")
+		target.Commit()
+		if v != choiceValAlt("x") {
+			t.Errorf("value after Commit() = %#v, want choiceValAlt(x)", v)
 		}
 
-		// Verify MinOuterTag(false) ignores CHOICE extension alternatives, unlike MinOuterTag(true).
-		var c1 binding.Cache[struct{}]
-		choiceB := mustBind[ExtChoice](t, &c1, nil)
-		if got := choiceB.MinOuterTag(true); got != asn1.ClassContextSpecific|1 {
-			t.Errorf("ExtChoice.MinOuterTag(true) = %s, want [1]", got)
+		target, err = b.AllocChoice(reflect.ValueOf(&v).Elem(), &b.Components[1])
+		if err != nil {
+			t.Fatalf("AllocChoice(Ptr) error = %v", err)
 		}
-		if got := choiceB.MinOuterTag(false); got != asn1.ClassContextSpecific|5 {
-			t.Errorf("ExtChoice.MinOuterTag(false) = %s, want [5]", got)
-		}
-
-		// Check canonical SET order both in a fresh cache (where ExtChoice is
-		// not bound yet) and in c1 (where ExtChoice is already bound).
-		wantNames := []string{"A", "B", "C"}
-		for name, cp := range map[string]*binding.Cache[struct{}]{
-			"FreshCache": new(binding.Cache[struct{}]),
-			"WarmCache":  &c1,
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				setB := mustBind[SetWithChoice](t, cp, nil)
-				if len(setB.Components) != len(wantNames) {
-					t.Fatalf("len(Components) = %d, want %d", len(setB.Components), len(wantNames))
-				}
-				if setB.Components2 != nil {
-					t.Errorf("SET Components2 = %v, want nil", setB.Components2)
-				}
-				if len(setB.Extensions) != 1 || setB.Extensions[0].Schema.Name != "E" {
-					t.Errorf("SET Extensions = %v, want [E]", setB.Extensions)
-				}
-				for i, want := range wantNames {
-					if got := setB.Components[i].Schema.Name; got != want {
-						t.Errorf("Components[%d].Name = %q, want %q", i, got, want)
-					}
-				}
-			})
-		}
-
-		// SEQUENCE preserves declaration order across Components and Components2.
-		type SeqWithOrder struct {
-			C int `asn1:"tag:5"`
-			B int `asn1:"tag:3"`
-			asn1.Extensible
-			E *int `asn1:"tag:0"`
-			_ asn1.Extensible
-			A bool `asn1:"tag:2"`
-		}
-		seqB := mustBind[SeqWithOrder](t, &c1, nil)
-		if len(seqB.Components) != 2 || seqB.Components[0].Schema.Name != "C" || seqB.Components[1].Schema.Name != "B" {
-			t.Errorf("SEQUENCE Components = %v, want [C B]", seqB.Components)
-		}
-		if len(seqB.Components2) != 1 || seqB.Components2[0].Schema.Name != "A" {
-			t.Errorf("SEQUENCE Components2 = %v, want [A]", seqB.Components2)
+		target.Value.Field(0).SetInt(42)
+		target.Commit()
+		if got, ok := v.(*choicePtrAlt); !ok || got.N != 42 {
+			t.Errorf("value after Commit() = %#v, want &choicePtrAlt{N: 42}", v)
 		}
 	})
+}
+
+func TestBinding_OuterTags(t *testing.T) {
+	t.Parallel()
+	type inner struct {
+		asn1.Choice
+		A *int `asn1:"tag:5"`
+		asn1.Extensible
+		B *int `asn1:"tag:1"`
+	}
+	type outer struct {
+		asn1.Choice
+		Inner *inner
+		C     *string `asn1:"tag:6"`
+	}
+	ctx := func(n asn1.Tag) asn1.Tag { return asn1.ClassContextSpecific | n }
+	var cache binding.Cache[struct{}]
+
+	tests := map[string]struct {
+		b           binding.Binding[struct{}]
+		match       []asn1.Tag
+		noMatch     []asn1.Tag
+		wantMin     asn1.Tag
+		wantMinRoot asn1.Tag // without CHOICE extension alternatives
+	}{
+		"Integer": {
+			b:       mustBind[int](t, &cache, nil),
+			match:   []asn1.Tag{asn1.TagInteger},
+			noMatch: []asn1.Tag{asn1.TagBoolean},
+			wantMin: asn1.TagInteger, wantMinRoot: asn1.TagInteger,
+		},
+		"Open": {
+			b:     mustBind[any](t, &cache, nil),
+			match: []asn1.Tag{asn1.TagBoolean, ctx(9)},
+		},
+		"Choice": {
+			b:       mustBind[outer](t, &cache, nil),
+			match:   []asn1.Tag{ctx(1), ctx(5), ctx(6)},
+			noMatch: []asn1.Tag{ctx(0), asn1.TagInteger},
+			wantMin: ctx(1), wantMinRoot: ctx(5),
+		},
+		// The Go type does not have the alternatives of the schema.
+		"ValuerChoice": {
+			b: mustBind[valuerSetterMap](t, &cache, &asn1.Schema{
+				Builtin: asn1.BuiltinChoice,
+				Components: []asn1.Component{
+					{Name: "a", Taggings: []asn1.Tagging{{Tag: ctx(0)}}, Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
+				},
+			}),
+			match:   []asn1.Tag{ctx(0)},
+			noMatch: []asn1.Tag{asn1.TagInteger},
+			wantMin: ctx(0), wantMinRoot: ctx(0),
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, tag := range tt.match {
+				if !tt.b.MatchesTag(tag) {
+					t.Errorf("MatchesTag(%s) = false, want true", tag)
+				}
+			}
+			for _, tag := range tt.noMatch {
+				if tt.b.MatchesTag(tag) {
+					t.Errorf("MatchesTag(%s) = true, want false", tag)
+				}
+			}
+			if got := tt.b.MinOuterTag(true); got != tt.wantMin {
+				t.Errorf("MinOuterTag(true) = %s, want %s", got, tt.wantMin)
+			}
+			if got := tt.b.MinOuterTag(false); got != tt.wantMinRoot {
+				t.Errorf("MinOuterTag(false) = %s, want %s", got, tt.wantMinRoot)
+			}
+		})
+	}
+}
+
+func TestComponentOrder(t *testing.T) {
+	t.Parallel()
+	type choice struct {
+		asn1.Choice
+		Root *int `asn1:"tag:5"`
+		asn1.Extensible
+		Ext *string `asn1:"tag:1"`
+	}
+	type set struct {
+		asn1.Set
+		C choice
+		B int `asn1:"tag:3"`
+		asn1.Extensible
+		E *int `asn1:"tag:0"`
+		_ asn1.Extensible
+		A bool `asn1:"tag:2"`
+	}
+	type setOneMarker struct {
+		asn1.Set
+		C choice
+		B int `asn1:"tag:3"`
+		asn1.Extensible
+		E *int `asn1:"tag:0"`
+	}
+	type sequence struct {
+		C choice
+		B int `asn1:"tag:3"`
+		asn1.Extensible
+		E *int `asn1:"tag:0"`
+		_ asn1.Extensible
+		A bool `asn1:"tag:2"`
+	}
+	var empty, warm binding.Cache[struct{}]
+	mustBind[choice](t, &warm, nil)
+
+	tests := map[string]struct {
+		b           binding.Binding[struct{}]
+		components  []string
+		components2 []string
+	}{
+		"Sequence":     {b: mustBind[sequence](t, &empty, nil), components: []string{"C", "B"}, components2: []string{"A"}},
+		"Set":          {b: mustBind[set](t, &empty, nil), components: []string{"A", "B", "C"}},
+		"SetOneMarker": {b: mustBind[setOneMarker](t, &empty, nil), components: []string{"B", "C"}},
+		// A CHOICE that is already in the cache does not change the order.
+		"SetCachedChoice": {b: mustBind[set](t, &warm, nil), components: []string{"A", "B", "C"}},
+	}
+	names := func(components []binding.Component[struct{}]) []string {
+		var names []string
+		for _, c := range components {
+			names = append(names, c.Schema.Name)
+		}
+		return names
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := names(tt.b.Components); !slices.Equal(got, tt.components) {
+				t.Errorf("Components = %v, want %v", got, tt.components)
+			}
+			if got := names(tt.b.Extensions); !slices.Equal(got, []string{"E"}) {
+				t.Errorf("Extensions = %v, want [E]", got)
+			}
+			if got := names(tt.b.Components2); !slices.Equal(got, tt.components2) {
+				t.Errorf("Components2 = %v, want %v", got, tt.components2)
+			}
+		})
+	}
 }

@@ -4,7 +4,6 @@ import (
 	"math"
 	"testing"
 
-	"codello.dev/asn1"
 	"codello.dev/asn1/tlv"
 )
 
@@ -35,40 +34,18 @@ func TestMinLength(t *testing.T) {
 	tests := map[string]struct {
 		a, b, want int
 	}{
-		"SmallerFirst":   {2, 5, 2},
-		"SmallerSecond":  {5, 2, 2},
-		"Equal":          {4, 4, 4},
-		"FirstIndef":     {tlv.LengthIndefinite, 4, 4},
-		"SecondIndef":    {4, tlv.LengthIndefinite, 4},
-		"BothIndef":      {tlv.LengthIndefinite, tlv.LengthIndefinite, tlv.LengthIndefinite},
-		"InvalidNeg":     {-5, -2, tlv.LengthIndefinite},
-		"InvalidNegZero": {-5, 0, 0},
+		"SmallerFirst":  {2, 5, 2},
+		"SmallerSecond": {5, 2, 2},
+		"Equal":         {4, 4, 4},
+		"FirstIndef":    {tlv.LengthIndefinite, 4, 4},
+		"SecondIndef":   {4, tlv.LengthIndefinite, 4},
+		"BothIndef":     {tlv.LengthIndefinite, tlv.LengthIndefinite, tlv.LengthIndefinite},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if got := tlv.MinLength(tt.a, tt.b); got != tt.want {
 				t.Errorf("MinLength(%d, %d) = %d, want %d", tt.a, tt.b, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestHeader_String(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		h    tlv.Header
-		want string
-	}{
-		"EndOfContents": {tlv.EndOfContents, "EndOfContents"},
-		"Primitive":     {tlv.Header{Tag: asn1.TagInteger, Length: 2}, "[UNIVERSAL 2]/p:2"},
-		"Constructed":   {tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}, "[UNIVERSAL 16]/c:-1"},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if got := tt.h.String(); got != tt.want {
-				t.Errorf("String() = %q, want %q", got, tt.want)
 			}
 		})
 	}

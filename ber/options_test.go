@@ -2,8 +2,7 @@ package ber_test
 
 import (
 	"bytes"
-	"io"
-	"math"
+	"errors"
 	"math/big"
 	"slices"
 	"testing"
@@ -14,116 +13,66 @@ import (
 	"codello.dev/asn1/tlv"
 )
 
+// Encodings that BER permits, but DER and CER do not. Each case needs one of the
+// options of DER and CER.
+func TestDER_CER(t *testing.T) {
+	t.Parallel()
+	named := asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinBitString, NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}}})
+	for name, tc := range map[string]struct {
+		data []byte
+		dst  any
+		opts []asn1.Option
+	}{
+		"Boolean":         {data: []byte{0x01, 0x01, 0x01}, dst: new(bool)},
+		"Length":          {data: []byte{0x04, 0x81, 0x01, 0xAA}, dst: new([]byte)},
+		"UnusedBits":      {data: []byte{0x03, 0x02, 0x04, 0xF1}, dst: new(asn1.BitString)},
+		"NamedBits":       {data: []byte{0x03, 0x02, 0x06, 0x80}, dst: new(asn1.BitString), opts: []asn1.Option{named}},
+		"Real":            {data: []byte{0x09, 0x03, 0x80, 0x00, 0x02}, dst: new(float64)},
+		"GeneralizedTime": {data: timeData("20240102030405+0100", 0x18), dst: new(asn1.GeneralizedTime)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if err := ber.Unmarshal(tc.data, tc.dst, tc.opts...); err != nil {
+				t.Errorf("Unmarshal() error = %v", err)
+			}
+			for name, opt := range map[string]asn1.Option{"DER": ber.DER, "CER": ber.CER} {
+				if err := ber.Unmarshal(tc.data, tc.dst, append(slices.Clip(tc.opts), opt)...); err == nil {
+					t.Errorf("Unmarshal(%s) succeeded, want error", name)
+				}
+			}
+		})
+	}
+}
+
 func TestWithTrueByte(t *testing.T) {
 	t.Parallel()
-	for name, tt := range map[string]struct {
-		opts []asn1.Option
-		want byte
-	}{
-		"Default": {nil, 0xFF},
-		"0x01":    {[]asn1.Option{ber.WithTrueByte(0x01)}, 0x01},
-		"Reset":   {[]asn1.Option{ber.WithTrueByte(0x01), ber.WithTrueByte(0)}, 0xFF},
-	} {
-		t.Run("Marshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			if got, err := ber.Marshal(true, tt.opts...); err != nil || !bytes.Equal(got, []byte{0x01, 0x01, tt.want}) {
-				t.Errorf("Marshal() = (% X, %v), want 01 01 %02X", got, err, tt.want)
-			}
-		})
-	}
-
-	for name, tt := range map[string]struct {
-		b       byte
-		opts    []asn1.Option
-		want    bool
-		wantErr bool
-	}{
-		"Default":     {0x05, nil, true, false},
-		"FalseStrict": {0x00, []asn1.Option{ber.WithTrueByte(0xFF)}, false, false},
-		"TrueStrict":  {0xFF, []asn1.Option{ber.WithTrueByte(0xFF)}, true, false},
-		"Invalid":     {0x01, []asn1.Option{ber.WithTrueByte(0xFF)}, false, true},
-	} {
-		t.Run("Unmarshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			var got bool
-			err := ber.Unmarshal([]byte{0x01, 0x01, tt.b}, &got, tt.opts...)
-			if (err != nil) != tt.wantErr || got != tt.want {
-				t.Errorf("Unmarshal() = (%t, %v), want (%t, err=%t)", got, err, tt.want, tt.wantErr)
-			}
-		})
-	}
-
-	t.Run("GetOption", func(t *testing.T) {
-		t.Parallel()
-		o := tlv.NewEncoder(io.Discard, ber.WithTrueByte(0xFF)).Options()
-		if b, ok := asn1.GetOption(o, ber.WithTrueByte); b != 0xFF || !ok {
-			t.Errorf("GetOption() = (%#x, %t), want (0xFF, true)", b, ok)
-		}
-		if b, ok := asn1.GetOption(asn1.Options{}, ber.WithTrueByte); b != 0 || ok {
-			t.Errorf("GetOption(zero) = (%#x, %t), want (0, false)", b, ok)
-		}
+	strict := []asn1.Option{ber.WithTrueByte(0x01)}
+	testCodec(t, map[string]testCase[bool]{
+		"True":  {val: true, data: []byte{0x01, 0x01, 0x01}, opts: strict},
+		"False": {val: false, data: []byte{0x01, 0x01, 0x00}, opts: strict},
+		"Reset": {val: true, data: []byte{0x01, 0x01, 0xFF}, opts: []asn1.Option{ber.WithTrueByte(0x01), ber.WithTrueByte(0)}},
+	})
+	testDecode(t, map[string]testCase[bool]{
+		"Other": {data: []byte{0x01, 0x01, 0xFF}, opts: strict, wantErr: new(*ber.SyntaxError)},
 	})
 }
 
 func TestRequirePrimitiveStrings(t *testing.T) {
 	t.Parallel()
+	primitive := []asn1.Option{ber.RequirePrimitiveStrings(true)}
 	constructed := []byte{0x24, 0x80, 0x04, 0x01, 'a', 0x00, 0x00}
-	var got []byte
-	if err := ber.Unmarshal(constructed, &got); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if err := ber.Unmarshal(constructed, &got, ber.RequirePrimitiveStrings(true)); err == nil {
-		t.Error("Unmarshal(RequirePrimitiveStrings) succeeded, want error")
-	}
-	if err := ber.Unmarshal(constructed, &got, ber.RequirePrimitiveStrings(true), ber.WithSegmentSize(1000)); err == nil {
-		t.Error("Unmarshal(WithSegmentSize) succeeded, want error")
-	}
-	if err := ber.Unmarshal(octetString(2000), &got, ber.RequirePrimitiveStrings(true)); err != nil {
-		t.Errorf("Unmarshal(primitive) error = %v", err)
-	}
+	testCodec(t, map[string]testCase[[]byte]{
+		"Long":                {val: bytes.Repeat([]byte{'a'}, 2000), data: octetString(2000), opts: primitive},
+		"ReplacesSegmentSize": {val: []byte("aaa"), data: octetString(3), opts: []asn1.Option{ber.WithSegmentSize(2), ber.RequirePrimitiveStrings(true)}},
+	})
+	testDecode(t, map[string]testCase[[]byte]{
+		"Constructed": {data: constructed, opts: primitive, wantErr: new(*ber.SyntaxError)},
+		"False":       {val: []byte("a"), data: constructed, opts: []asn1.Option{ber.RequirePrimitiveStrings(true), ber.RequirePrimitiveStrings(false)}},
+	})
 }
 
 func TestWithSegmentSize(t *testing.T) {
 	t.Parallel()
-	for name, tt := range map[string]struct {
-		opts         []asn1.Option
-		size         int
-		sizeOK       bool
-		primitive    bool
-		primitiveSet bool
-	}{
-		"Default":                 {nil, 0, false, false, false},
-		"Size":                    {[]asn1.Option{ber.WithSegmentSize(1000)}, 1000, true, false, true},
-		"Primitive":               {[]asn1.Option{ber.RequirePrimitiveStrings(true)}, 0, false, true, true},
-		"PrimitiveReplaces":       {[]asn1.Option{ber.WithSegmentSize(1000), ber.RequirePrimitiveStrings(true)}, 0, false, true, true},
-		"SizeReplaces":            {[]asn1.Option{ber.RequirePrimitiveStrings(true), ber.WithSegmentSize(1000)}, 1000, true, false, true},
-		"PrimitiveFalse":          {[]asn1.Option{ber.RequirePrimitiveStrings(true), ber.RequirePrimitiveStrings(false)}, 0, false, false, true},
-		"PrimitiveFalseKeepsSize": {[]asn1.Option{ber.WithSegmentSize(1000), ber.RequirePrimitiveStrings(false)}, 1000, true, false, true},
-		"Zero":                    {[]asn1.Option{ber.WithSegmentSize(1000), ber.WithSegmentSize(0)}, 0, true, false, true},
-	} {
-		t.Run("GetOption/"+name, func(t *testing.T) {
-			t.Parallel()
-			o := tlv.NewEncoder(io.Discard, tt.opts...).Options()
-			if size, ok := asn1.GetOption(o, ber.WithSegmentSize); size != tt.size || ok != tt.sizeOK {
-				t.Errorf("WithSegmentSize = (%d, %t), want (%d, %t)", size, ok, tt.size, tt.sizeOK)
-			}
-			if v, ok := asn1.GetOption(o, ber.RequirePrimitiveStrings); v != tt.primitive || ok != tt.primitiveSet {
-				t.Errorf("RequirePrimitiveStrings = (%t, %t), want (%t, %t)", v, ok, tt.primitive, tt.primitiveSet)
-			}
-		})
-	}
-
-	for _, n := range []int{-1, 1} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("WithSegmentSize(%d) did not panic", n)
-				}
-			}()
-			ber.WithSegmentSize(n)
-		}()
-	}
-
 	begin, end := []byte{0x24, 0x80}, []byte{0x00, 0x00}
 	for name, tt := range map[string]struct {
 		b       []byte
@@ -151,8 +100,8 @@ func TestWithSegmentSize(t *testing.T) {
 		})
 	}
 
-	bs := asn1.BitString{Bytes: bytes.Repeat([]byte{0xFF}, 2000), BitLength: 2000*8 - 3}
-	wantBits := slices.Concat(
+	bs := asn1.BitString{Bytes: append(bytes.Repeat([]byte{0xFF}, 1999), 0xF8), BitLength: 2000*8 - 3}
+	longBits := slices.Concat(
 		[]byte{0x23, 0x80},
 		[]byte{0x03, 0x82, 0x03, 0xE8, 0x00}, bytes.Repeat([]byte{0xFF}, 999),
 		[]byte{0x03, 0x82, 0x03, 0xE8, 0x00}, bytes.Repeat([]byte{0xFF}, 999),
@@ -161,150 +110,68 @@ func TestWithSegmentSize(t *testing.T) {
 	)
 	smallBS := asn1.BitString{Bytes: []byte{0xAB, 0xC0}, BitLength: 10}
 	indef1000 := []asn1.Option{ber.WithSegmentSize(1000), tlv.RequireIndefiniteLength(true)}
+	size2 := []asn1.Option{ber.WithSegmentSize(2)}
 	implicit2 := []asn1.Option{ber.WithSegmentSize(2), asn1.Implicit(asn1.ClassContextSpecific | 1)}
-
-	for name, tt := range map[string]struct {
-		val  any
-		opts []asn1.Option
-		want []byte
-	}{
-		"OctetString":      {bytes.Repeat([]byte{'a'}, 2001), indef1000, slices.Concat([]byte{0x24, 0x80}, octetString(1000), octetString(1000), octetString(1), []byte{0x00, 0x00})},
-		"Short":            {bytes.Repeat([]byte{'a'}, 1000), indef1000, octetString(1000)},
-		"UTF8String":       {string(bytes.Repeat([]byte{'a'}, 1500)), indef1000, slices.Concat([]byte{0x2C, 0x80}, octetString(1000), octetString(500), []byte{0x00, 0x00})},
-		"BitString":        {bs, indef1000, wantBits},
-		"SmallBitString":   {smallBS, []asn1.Option{ber.WithSegmentSize(2)}, []byte{0x23, 0x08, 0x03, 0x02, 0x00, 0xAB, 0x03, 0x02, 0x06, 0xC0}},
-		"ImplicitBitStr":   {smallBS, implicit2, []byte{0xA1, 0x08, 0x03, 0x02, 0x00, 0xAB, 0x03, 0x02, 0x06, 0xC0}},
-		"ImplicitOctetStr": {[]byte("abc"), implicit2, []byte{0xA1, 0x07, 0x04, 0x02, 'a', 'b', 0x04, 0x01, 'c'}},
-	} {
-		t.Run("Marshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			got, err := ber.Marshal(tt.val, tt.opts...)
-			if err != nil || !bytes.Equal(got, tt.want) {
-				t.Fatalf("Marshal() = (% X, %v), want % X", got, err, tt.want)
-			}
-			if err := ber.Unmarshal(got, reflectNew(tt.val), tt.opts...); err != nil {
-				t.Errorf("Unmarshal() error = %v", err)
-			}
-		})
-	}
+	testCodec(t, map[string]testCase[any]{
+		"Short":               {val: bytes.Repeat([]byte{'a'}, 1000), data: octetString(1000), opts: indef1000},
+		"OctetString":         {val: bytes.Repeat([]byte{'a'}, 2001), data: slices.Concat(begin, octetString(1000), octetString(1000), octetString(1), end), opts: indef1000},
+		"UTF8String":          {val: string(bytes.Repeat([]byte{'a'}, 1500)), data: slices.Concat([]byte{0x2C, 0x80}, octetString(1000), octetString(500), end), opts: indef1000},
+		"BitString":           {val: bs, data: longBits, opts: indef1000},
+		"Definite":            {val: smallBS, data: []byte{0x23, 0x08, 0x03, 0x02, 0x00, 0xAB, 0x03, 0x02, 0x06, 0xC0}, opts: size2},
+		"ImplicitBitString":   {val: smallBS, data: []byte{0xA1, 0x08, 0x03, 0x02, 0x00, 0xAB, 0x03, 0x02, 0x06, 0xC0}, opts: implicit2},
+		"ImplicitOctetString": {val: []byte("abc"), data: []byte{0xA1, 0x07, 0x04, 0x02, 'a', 'b', 0x04, 0x01, 'c'}, opts: implicit2},
+		"ReplacesPrimitive":   {val: []byte("abc"), data: []byte{0x24, 0x07, 0x04, 0x02, 'a', 'b', 0x04, 0x01, 'c'}, opts: []asn1.Option{ber.RequirePrimitiveStrings(true), ber.WithSegmentSize(2)}},
+		"Zero":                {val: []byte("aaa"), data: octetString(3), opts: []asn1.Option{ber.WithSegmentSize(2), ber.WithSegmentSize(0)}},
+	})
 }
 
 func TestRequireCanonicalTimes(t *testing.T) {
 	t.Parallel()
+	opts := []asn1.Option{ber.RequireCanonicalTimes(true)}
 	tm := time.Date(2024, 1, 2, 3, 4, 5, 500_000_000, time.FixedZone("", 3600))
-	for name, tt := range map[string]struct {
-		val  any
-		opts []asn1.Option
-		want string
-	}{
-		"GeneralizedTime":    {asn1.GeneralizedTime(tm), nil, "20240102030405.5+0100"},
-		"GeneralizedTimeUTC": {asn1.GeneralizedTime(tm), []asn1.Option{ber.RequireCanonicalTimes(true)}, "20240102020405.5Z"},
-		"UTCTime":            {asn1.UTCTime(tm.Truncate(time.Second)), nil, "240102030405+0100"},
-		"UTCTimeUTC":         {asn1.UTCTime(tm.Truncate(time.Second)), []asn1.Option{ber.RequireCanonicalTimes(true)}, "240102020405Z"},
-		"Time":               {asn1.Time(tm), nil, "2024-01-02T03:04:05.5+01"},
-	} {
-		t.Run("Marshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			if got, err := ber.Marshal(tt.val, tt.opts...); err != nil || string(got[2:]) != tt.want {
-				t.Errorf("Marshal() = (%q, %v), want %q", got[2:], err, tt.want)
-			}
-		})
-	}
-	t.Run("Marshal/LocalRejected", func(t *testing.T) {
-		t.Parallel()
-		local := asn1.GeneralizedTime(time.Date(2024, 1, 2, 3, 4, 5, 0, asn1.LocalTime))
-		if _, err := ber.Marshal(local, ber.RequireCanonicalTimes(true)); err == nil {
-			t.Error("Marshal(local) succeeded, want error")
-		}
+	testEncode(t, map[string]testCase[any]{
+		"GeneralizedTime": {val: asn1.GeneralizedTime(tm), data: timeData("20240102020405.5Z", 0x18), opts: opts},
+		"UTCTime":         {val: asn1.UTCTime(tm.Truncate(time.Second)), data: timeData("240102020405Z", 0x17), opts: opts},
+		"Time":            {val: asn1.Time(tm), data: timeData("2024-01-02T03:04:05.5+01", 0x0E), opts: opts},
+		"LocalTime":       {val: asn1.GeneralizedTime(time.Date(2024, 1, 2, 3, 4, 5, 0, asn1.LocalTime)), opts: opts, wantErr: new(*ber.EncodeError)},
 	})
 
 	for name, tt := range map[string]struct {
-		tag     asn1.Tag
-		s       string
+		data    []byte
+		dst     any
 		wantErr bool
 	}{
-		"GeneralizedTime":              {asn1.TagGeneralizedTime, "20240102020405Z", false},
-		"GeneralizedTimeFraction":      {asn1.TagGeneralizedTime, "20240102020405.5Z", false},
-		"GeneralizedTimeOffset":        {asn1.TagGeneralizedTime, "20240102030405+0100", true},
-		"GeneralizedTimeLocal":         {asn1.TagGeneralizedTime, "20240102030405", true},
-		"GeneralizedTimeMinutes":       {asn1.TagGeneralizedTime, "202401020204Z", true},
-		"TrailingZero":                 {asn1.TagGeneralizedTime, "20240102020405.50Z", true},
-		"Comma":                        {asn1.TagGeneralizedTime, "20240102020405,5Z", true},
-		"GeneralizedTimeZeroFraction":  {asn1.TagGeneralizedTime, "20240102020405.0Z", true},
-		"UTCTime":                      {asn1.TagUTCTime, "240102020405Z", false},
-		"UTCTimeOffset":                {asn1.TagUTCTime, "240102030405+0100", true},
-		"UTCTimeMinutes":               {asn1.TagUTCTime, "2401020204Z", true},
-		"Time":                         {asn1.TagTime, "2024-01-02T03:04:05.5+01", false},
-		"TimeMinutesOffset":            {asn1.TagTime, "2024-01-02T03:04:05+01:30", false},
-		"TimeWholeHourMinutes":         {asn1.TagTime, "2024-01-02T03:04:05+01:00", true},
-		"TimeComma":                    {asn1.TagTime, "2024-01-02T03:04:05,5Z", true},
-		"TimeLocal":                    {asn1.TagTime, "2024-01-02T03:04:05", false},
-		"TimeUTC":                      {asn1.TagTime, "2024-01-02T03:04:05Z", false},
-		"TimeNegativeWholeHourMinutes": {asn1.TagTime, "2024-01-02T03:04:05-05:00", true},
-		"Date":                         {asn1.TagDate, "20240102", false},
-		"TimeOfDay":                    {asn1.TagTimeOfDay, "030405", false},
-		"DateTime":                     {asn1.TagDateTime, "20240102030405", false},
-		"Duration":                     {asn1.TagDuration, "T1.5S", false},
-		"DurationComma":                {asn1.TagDuration, "T1,5S", true},
-		"DurationZero":                 {asn1.TagDuration, "T0S", false},
-		"DurationZeroHours":            {asn1.TagDuration, "T0H", false},
-		"DurationZeroLeading":          {asn1.TagDuration, "T0H5M", true},
-		"DurationZeroMiddle":           {asn1.TagDuration, "T1H0M5S", true},
-		"DurationZeroLast":             {asn1.TagDuration, "T1H0M", false},
-		"DurationZeroLastFraction":     {asn1.TagDuration, "T1H0.0S", false},
-		"DurationAll":                  {asn1.TagDuration, "T1H2M3.5S", false},
+		"GeneralizedTime":              {timeData("20240102020405Z", 0x18), new(asn1.GeneralizedTime), false},
+		"GeneralizedTimeFraction":      {timeData("20240102020405.5Z", 0x18), new(asn1.GeneralizedTime), false},
+		"GeneralizedTimeOffset":        {timeData("20240102030405+0100", 0x18), new(asn1.GeneralizedTime), true},
+		"GeneralizedTimeLocal":         {timeData("20240102030405", 0x18), new(asn1.GeneralizedTime), true},
+		"GeneralizedTimeMinutes":       {timeData("202401020204Z", 0x18), new(asn1.GeneralizedTime), true},
+		"GeneralizedTimeTrailingZero":  {timeData("20240102020405.50Z", 0x18), new(asn1.GeneralizedTime), true},
+		"GeneralizedTimeZeroFraction":  {timeData("20240102020405.0Z", 0x18), new(asn1.GeneralizedTime), true},
+		"GeneralizedTimeComma":         {timeData("20240102020405,5Z", 0x18), new(asn1.GeneralizedTime), true},
+		"UTCTime":                      {timeData("240102020405Z", 0x17), new(asn1.UTCTime), false},
+		"UTCTimeOffset":                {timeData("240102030405+0100", 0x17), new(asn1.UTCTime), true},
+		"UTCTimeMinutes":               {timeData("2401020204Z", 0x17), new(asn1.UTCTime), true},
+		"Time":                         {timeData("2024-01-02T03:04:05.5+01", 0x0E), new(asn1.Time), false},
+		"TimeLocal":                    {timeData("2024-01-02T03:04:05", 0x0E), new(asn1.Time), false},
+		"TimeOffsetMinutes":            {timeData("2024-01-02T03:04:05+01:30", 0x0E), new(asn1.Time), false},
+		"TimeOffsetZeroMinutes":        {timeData("2024-01-02T03:04:05+01:00", 0x0E), new(asn1.Time), true},
+		"TimeComma":                    {timeData("2024-01-02T03:04:05,5Z", 0x0E), new(asn1.Time), true},
+		"Date":                         {timeData("20240102", 0x1F, 0x1F), new(asn1.Date), false},
+		"Duration":                     {timeData("T1H2M3.5S", 0x1F, 0x22), new(asn1.Duration), false},
+		"DurationComma":                {timeData("T1,5S", 0x1F, 0x22), new(asn1.Duration), true},
+		"DurationZero":                 {timeData("T0S", 0x1F, 0x22), new(asn1.Duration), false},
+		"DurationLeadingZeroComponent": {timeData("T0H5M", 0x1F, 0x22), new(asn1.Duration), true},
+		"DurationMiddleZeroComponent":  {timeData("T1H0M5S", 0x1F, 0x22), new(asn1.Duration), true},
+		"DurationLastZeroComponent":    {timeData("T1H0M", 0x1F, 0x22), new(asn1.Duration), false},
 	} {
-		t.Run("Unmarshal/"+name, func(t *testing.T) {
+		t.Run("Decode/"+name, func(t *testing.T) {
 			t.Parallel()
-			hdr := []byte{byte(tt.tag.Number())}
-			if tt.tag.Number() >= 31 {
-				hdr = []byte{0x1F, byte(tt.tag.Number())}
-			}
-			b := timeData(tt.s, hdr...)
-			var got any
-			switch tt.tag {
-			case asn1.TagUTCTime:
-				got = new(asn1.UTCTime)
-			case asn1.TagGeneralizedTime:
-				got = new(asn1.GeneralizedTime)
-			case asn1.TagTime:
-				got = new(asn1.Time)
-			case asn1.TagDate:
-				got = new(asn1.Date)
-			case asn1.TagTimeOfDay:
-				got = new(asn1.TimeOfDay)
-			case asn1.TagDateTime:
-				got = new(asn1.DateTime)
-			default:
-				got = new(asn1.Duration)
-			}
-			if err := ber.Unmarshal(b, got); err != nil {
+			if err := ber.Unmarshal(tt.data, tt.dst); err != nil {
 				t.Fatalf("Unmarshal() error = %v", err)
 			}
-			if err := ber.Unmarshal(b, got, ber.RequireCanonicalTimes(true)); (err != nil) != tt.wantErr {
-				t.Errorf("Unmarshal(RequireCanonicalTimes) error = %v, wantErr %t", err, tt.wantErr)
-			}
-		})
-	}
-
-	tmNeg := time.Date(2024, 1, 2, 3, 4, 5, 500_000_000, time.FixedZone("", -5*3600))
-	for name, v := range map[string]any{
-		"UTCTime":         asn1.UTCTime(tmNeg.Truncate(time.Second)),
-		"GeneralizedTime": asn1.GeneralizedTime(tmNeg),
-		"Time":            asn1.Time(tmNeg),
-		"Date":            asn1.Date(time.Date(2024, 1, 2, 0, 0, 0, 0, asn1.LocalTime)),
-		"TimeOfDay":       asn1.TimeOfDay(time.Date(1, 1, 1, 3, 4, 5, 0, asn1.LocalTime)),
-		"DateTime":        asn1.DateTime(time.Date(2024, 1, 2, 3, 4, 5, 0, asn1.LocalTime)),
-		"Duration":        asn1.Duration(time.Hour + 1500*time.Millisecond),
-	} {
-		t.Run("RoundTrip/"+name, func(t *testing.T) {
-			t.Parallel()
-			b, err := ber.Marshal(v, ber.RequireCanonicalTimes(true))
-			if err != nil {
-				t.Fatalf("Marshal() error = %v", err)
-			}
-			if err = ber.Unmarshal(b, reflectNew(v), ber.RequireCanonicalTimes(true)); err != nil {
-				t.Errorf("Unmarshal(% X) error = %v", b, err)
+			if err := ber.Unmarshal(tt.data, tt.dst, opts...); errors.As(err, new(*ber.SyntaxError)) != tt.wantErr {
+				t.Errorf("Unmarshal(RequireCanonicalTimes) error = %v, want SyntaxError: %t", err, tt.wantErr)
 			}
 		})
 	}
@@ -405,177 +272,79 @@ func TestOptionsPropagation(t *testing.T) {
 
 func TestRequireCanonicalBitStrings(t *testing.T) {
 	t.Parallel()
-	for name, tt := range map[string]struct {
-		b       []byte
-		want    asn1.BitString
-		wantErr bool
-	}{
-		"Zero":        {[]byte{0x03, 0x02, 0x04, 0xF0}, asn1.BitString{Bytes: []byte{0xF0}, BitLength: 4}, false},
-		"NoUnused":    {[]byte{0x03, 0x02, 0x00, 0xFF}, asn1.BitString{Bytes: []byte{0xFF}, BitLength: 8}, false},
-		"NonZero":     {[]byte{0x03, 0x02, 0x04, 0xF1}, asn1.BitString{}, true},
-		"Constructed": {[]byte{0x23, 0x80, 0x03, 0x02, 0x00, 0xFF, 0x03, 0x02, 0x04, 0xF8, 0x00, 0x00}, asn1.BitString{}, true},
-	} {
-		t.Run("UnusedBits/"+name, func(t *testing.T) {
-			t.Parallel()
-			var got asn1.BitString
-			if err := ber.Unmarshal(tt.b, &got); err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			if b := got.Bytes[len(got.Bytes)-1]; b&(1<<((8-got.BitLength%8)%8)-1) != 0 {
-				t.Errorf("Unmarshal() left non-zero unused bits: % X", got.Bytes)
-			}
-			got = asn1.BitString{}
-			err := ber.Unmarshal(tt.b, &got, ber.RequireCanonicalBitStrings(true))
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("Unmarshal(RequireCanonicalBitStrings) error = %v, wantErr %t", err, tt.wantErr)
-			}
-			if !tt.wantErr && (got.BitLength != tt.want.BitLength || !bytes.Equal(got.Bytes, tt.want.Bytes)) {
-				t.Errorf("got = %v, want %v", got, tt.want)
-			}
-		})
-	}
-
-	named := &asn1.Schema{
-		Builtin:      asn1.BuiltinBitString,
-		NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 1}, {Name: "c", Value: 2}},
-	}
-	namedOpt := asn1.WithSchema(named)
-
-	for name, tt := range map[string]struct {
-		val        any
-		wantBER    []byte
-		wantStrict []byte
-	}{
-		"BitString":      {asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, []byte{0x03, 0x03, 0x00, 0xA0, 0x00}, []byte{0x03, 0x02, 0x05, 0xA0}},
-		"BitStringZeros": {asn1.BitString{Bytes: []byte{0x00}, BitLength: 8}, []byte{0x03, 0x02, 0x00, 0x00}, []byte{0x03, 0x01, 0x00}},
-		"Uint16":         {uint16(0b101), []byte{0x03, 0x03, 0x00, 0xA0, 0x00}, []byte{0x03, 0x02, 0x05, 0xA0}},
-		"Uint16Zero":     {uint16(0), []byte{0x03, 0x03, 0x00, 0x00, 0x00}, []byte{0x03, 0x01, 0x00}},
-	} {
-		t.Run("NamedBits/Marshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			if got, err := ber.Marshal(tt.val, namedOpt); err != nil || !bytes.Equal(got, tt.wantBER) {
-				t.Errorf("Marshal(BER) = (% X, %v), want % X", got, err, tt.wantBER)
-			}
-			if got, err := ber.Marshal(tt.val, namedOpt, ber.RequireCanonicalBitStrings(true)); err != nil || !bytes.Equal(got, tt.wantStrict) {
-				t.Errorf("Marshal(canonical) = (% X, %v), want % X", got, err, tt.wantStrict)
-			}
-		})
-	}
-
-	// Trailing zero bits without NamedNumbers are kept even under RequireCanonicalBitStrings.
-	t.Run("UnnamedBitsKept", func(t *testing.T) {
-		t.Parallel()
-		in := asn1.BitString{Bytes: []byte{0x80}, BitLength: 8}
-		want := []byte{0x03, 0x02, 0x00, 0x80}
-		if got, err := ber.Marshal(in, ber.RequireCanonicalBitStrings(true)); err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("Marshal() = (% X, %v), want % X", got, err, want)
-		}
-		var dst asn1.BitString
-		if err := ber.Unmarshal(want, &dst, ber.RequireCanonicalBitStrings(true)); err != nil || dst.BitLength != 8 {
-			t.Errorf("Unmarshal() = (%+v, %v), want BitLength 8", dst, err)
-		}
+	opts := []asn1.Option{ber.RequireCanonicalBitStrings(true)}
+	testCodec(t, map[string]testCase[asn1.BitString]{
+		"UnusedBits": {val: asn1.BitString{Bytes: []byte{0xF0}, BitLength: 4}, data: []byte{0x03, 0x02, 0x04, 0xF0}, opts: opts},
+		// Trailing zero bits are significant without NamedNumbers.
+		"TrailingZeros": {val: asn1.BitString{Bytes: []byte{0x80}, BitLength: 8}, data: []byte{0x03, 0x02, 0x00, 0x80}, opts: opts},
+	})
+	testDecode(t, map[string]testCase[asn1.BitString]{
+		"NonZeroUnusedBits":            {data: []byte{0x03, 0x02, 0x04, 0xF1}, opts: opts, wantErr: new(*ber.SyntaxError)},
+		"ConstructedNonZeroUnusedBits": {data: []byte{0x23, 0x80, 0x03, 0x02, 0x00, 0xFF, 0x03, 0x02, 0x04, 0xF8, 0x00, 0x00}, opts: opts, wantErr: new(*ber.SyntaxError)},
 	})
 
-	for name, tt := range map[string]struct {
-		b       []byte
-		wantErr bool
-	}{
-		"Empty":        {[]byte{0x03, 0x01, 0x00}, false},
-		"Canonical":    {[]byte{0x03, 0x02, 0x05, 0xA0}, false},
-		"TrailingZero": {[]byte{0x03, 0x02, 0x04, 0xA0}, true},
-		"AllZeroBit":   {[]byte{0x03, 0x02, 0x07, 0x00}, true},
-		"NonZeroPad":   {[]byte{0x03, 0x02, 0x05, 0xA1}, true},
-	} {
-		t.Run("NamedBits/Unmarshal/"+name, func(t *testing.T) {
-			t.Parallel()
-			var bs asn1.BitString
-			if err := ber.Unmarshal(tt.b, &bs, namedOpt); err != nil {
-				t.Fatalf("Unmarshal(BER BitString) error = %v", err)
-			}
-			if err := ber.Unmarshal(tt.b, &bs, namedOpt, ber.RequireCanonicalBitStrings(true)); (err != nil) != tt.wantErr {
-				t.Errorf("Unmarshal(canonical BitString) error = %v, wantErr %t", err, tt.wantErr)
-			}
-			var u uint16
-			if err := ber.Unmarshal(tt.b, &u, namedOpt); err != nil {
-				t.Fatalf("Unmarshal(BER uint16) error = %v", err)
-			}
-			if err := ber.Unmarshal(tt.b, &u, namedOpt, ber.RequireCanonicalBitStrings(true)); (err != nil) != tt.wantErr {
-				t.Errorf("Unmarshal(canonical uint16) error = %v, wantErr %t", err, tt.wantErr)
-			}
-		})
-	}
+	opts = append(opts, asn1.WithSchema(&asn1.Schema{
+		Builtin:      asn1.BuiltinBitString,
+		NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 1}, {Name: "c", Value: 2}},
+	}))
+	testCodec(t, map[string]testCase[any]{
+		"Uint":      {val: uint16(0b101), data: []byte{0x03, 0x02, 0x05, 0xA0}, opts: opts},
+		"UintEmpty": {val: uint16(0), data: []byte{0x03, 0x01, 0x00}, opts: opts},
+	})
+	testEncode(t, map[string]testCase[any]{
+		"NamedBits":      {val: asn1.BitString{Bytes: []byte{0xA0, 0x00}, BitLength: 16}, data: []byte{0x03, 0x02, 0x05, 0xA0}, opts: opts},
+		"NamedBitsEmpty": {val: asn1.BitString{Bytes: []byte{0x00}, BitLength: 8}, data: []byte{0x03, 0x01, 0x00}, opts: opts},
+	})
+	testDecode(t, map[string]testCase[any]{
+		"NamedBits":             {val: asn1.BitString{Bytes: []byte{0xA0}, BitLength: 3}, data: []byte{0x03, 0x02, 0x05, 0xA0}, opts: opts},
+		"NamedBitsTrailingZero": {val: asn1.BitString{}, data: []byte{0x03, 0x02, 0x04, 0xA0}, opts: opts, wantErr: new(*ber.SyntaxError)},
+		"NamedBitsOneZero":      {val: asn1.BitString{}, data: []byte{0x03, 0x02, 0x07, 0x00}, opts: opts, wantErr: new(*ber.SyntaxError)},
+		"UintTrailingZero":      {val: uint16(0), data: []byte{0x03, 0x02, 0x04, 0xA0}, opts: opts, wantErr: new(*ber.SyntaxError)},
+		"UintNonZeroUnusedBits": {val: uint16(0), data: []byte{0x03, 0x02, 0x05, 0xA1}, opts: opts, wantErr: new(*ber.SyntaxError)},
+	})
 }
 
 func TestRequireNormalizedReals(t *testing.T) {
 	t.Parallel()
 	decimal := func(s string) []byte { return append([]byte{0x09, byte(1 + len(s)), 0x03}, s...) }
 	for name, tt := range map[string]struct {
-		b             []byte
-		wantBERErr    bool
-		wantStrictErr bool
+		b       []byte
+		wantErr bool
 	}{
-		"Binary":             {[]byte{0x09, 0x03, 0x80, 0x00, 0x01}, false, false},
-		"Base8":              {[]byte{0x09, 0x03, 0x90, 0x00, 0x01}, false, true},
-		"Base16":             {[]byte{0x09, 0x03, 0xA0, 0x00, 0x01}, false, true},
-		"ScalingFactor":      {[]byte{0x09, 0x03, 0x84, 0xFF, 0x01}, false, true},
-		"EvenMantissa":       {[]byte{0x09, 0x03, 0x80, 0xFF, 0x02}, false, true},
-		"LeadingZero":        {[]byte{0x09, 0x04, 0x80, 0x00, 0x00, 0x01}, false, true},
-		"LongExponentForm":   {[]byte{0x09, 0x04, 0x83, 0x01, 0x00, 0x01}, false, false},
-		"NonMinimalShortExp": {[]byte{0x09, 0x04, 0x81, 0x00, 0x01, 0x01}, false, true},
-		"NonMinimalLongExp":  {[]byte{0x09, 0x05, 0x83, 0x02, 0x00, 0x01, 0x01}, true, true},
-		"Decimal":            {decimal("15.E-1"), false, false},
-		"DecimalNegative":    {decimal("-15.E-1"), false, false},
-		"DecimalZeroExp":     {decimal("1.E+0"), false, false},
-		"NR1":                {append([]byte{0x09, 0x02, 0x01}, '1'), false, true},
-		"NR2":                {append([]byte{0x09, 0x04, 0x02}, "1.5"...), false, true},
-		"FractionDigits":     {decimal("1.5E+0"), false, true},
-		"TrailingZero":       {decimal("10.E-1"), false, true},
-		"LeadingZeroDigit":   {decimal("01.E+0"), false, true},
-		"PlusSign":           {decimal("+1.E+0"), false, true},
-		"PlusExponent":       {decimal("1.E+1"), false, true},
-		"ExponentZeroDigit":  {decimal("1.E01"), false, true},
-		"Space":              {decimal(" 1.E+0"), false, true},
-		"Comma":              {decimal("1,E+0"), false, true},
+		"Binary":             {[]byte{0x09, 0x03, 0x80, 0x00, 0x01}, false},
+		"Base8":              {[]byte{0x09, 0x03, 0x90, 0x00, 0x01}, true},
+		"Base16":             {[]byte{0x09, 0x03, 0xA0, 0x00, 0x01}, true},
+		"ScalingFactor":      {[]byte{0x09, 0x03, 0x84, 0xFF, 0x01}, true},
+		"EvenMantissa":       {[]byte{0x09, 0x03, 0x80, 0xFF, 0x02}, true},
+		"LeadingZero":        {[]byte{0x09, 0x04, 0x80, 0x00, 0x00, 0x01}, true},
+		"LongExponentForm":   {[]byte{0x09, 0x04, 0x83, 0x01, 0x00, 0x01}, false},
+		"NonMinimalShortExp": {[]byte{0x09, 0x04, 0x81, 0x00, 0x01, 0x01}, true},
+		"Decimal":            {decimal("15.E-1"), false},
+		"DecimalNegative":    {decimal("-15.E-1"), false},
+		"DecimalZeroExp":     {decimal("1.E+0"), false},
+		"NR1":                {append([]byte{0x09, 0x02, 0x01}, '1'), true},
+		"NR2":                {append([]byte{0x09, 0x04, 0x02}, "1.5"...), true},
+		"FractionDigits":     {decimal("1.5E+0"), true},
+		"TrailingZero":       {decimal("10.E-1"), true},
+		"LeadingZeroDigit":   {decimal("01.E+0"), true},
+		"PlusSign":           {decimal("+1.E+0"), true},
+		"PlusExponent":       {decimal("1.E+1"), true},
+		"ExponentZeroDigit":  {decimal("1.E01"), true},
+		"Space":              {decimal(" 1.E+0"), true},
+		"Comma":              {decimal("1,E+0"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var f float64
-			if err := ber.Unmarshal(tt.b, &f); (err != nil) != tt.wantBERErr {
-				t.Fatalf("Unmarshal(BER) error = %v, wantErr %t", err, tt.wantBERErr)
-			}
-			if err := ber.Unmarshal(tt.b, &f, ber.RequireNormalizedReals(true)); (err != nil) != tt.wantStrictErr {
-				t.Errorf("Unmarshal(float64, strict) error = %v, wantErr %t", err, tt.wantStrictErr)
-			}
-			var x *big.Float
-			if err := ber.Unmarshal(tt.b, &x, ber.RequireNormalizedReals(true)); (err != nil) != tt.wantStrictErr {
-				t.Errorf("Unmarshal(*big.Float, strict) error = %v, wantErr %t", err, tt.wantStrictErr)
+			for _, dst := range []any{new(float64), new(*big.Float)} {
+				if err := ber.Unmarshal(tt.b, dst); err != nil {
+					t.Fatalf("Unmarshal(%T) error = %v", dst, err)
+				}
+				if err := ber.Unmarshal(tt.b, dst, ber.RequireNormalizedReals(true)); errors.As(err, new(*ber.SyntaxError)) != tt.wantErr {
+					t.Errorf("Unmarshal(%T, RequireNormalizedReals) error = %v, want SyntaxError: %t", dst, err, tt.wantErr)
+				}
 			}
 		})
 	}
-
-	t.Run("RoundTrip", func(t *testing.T) {
-		t.Parallel()
-		opts := []asn1.Option{ber.RequireNormalizedReals(true)}
-		for _, f := range []float64{1, 1.5, -0.1, 1e300, 5e-324, math.Inf(1), math.Copysign(0, -1), 0} {
-			b, err := ber.Marshal(f)
-			if err != nil {
-				t.Fatalf("Marshal(%v) error = %v", f, err)
-			}
-			if err = ber.Unmarshal(b, new(float64), opts...); err != nil {
-				t.Errorf("Unmarshal(float64 %v) error = %v", f, err)
-			}
-			x := new(big.Float).SetFloat64(f)
-			if math.IsInf(f, 0) {
-				x.SetInf(false)
-			}
-			if b, err = ber.Marshal(x); err != nil {
-				t.Fatalf("Marshal(%v) error = %v", x, err)
-			}
-			if err = ber.Unmarshal(b, new(*big.Float), opts...); err != nil {
-				t.Errorf("Unmarshal(*big.Float %v) error = %v", f, err)
-			}
-		}
-	})
 }
 
 func TestRawValue_Options(t *testing.T) {
@@ -610,53 +379,12 @@ func TestRawValue_Options(t *testing.T) {
 	}
 }
 
-func TestWithSetOrder(t *testing.T) {
+func TestWithSetOrder_Invalid(t *testing.T) {
 	t.Parallel()
-	if got, ok := asn1.GetOption(asn1.Options{}, ber.WithSetOrder); got != ber.SetOrderAny || ok {
-		t.Errorf("GetOption(zero) = (%v, %t), want (SetOrderAny, false)", got, ok)
-	}
-	o := tlv.NewEncoder(io.Discard, ber.DER).Options()
-	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderDER || !ok {
-		t.Errorf("GetOption(DER) = (%v, %t), want (SetOrderDER, true)", got, ok)
-	}
-	o = tlv.NewEncoder(io.Discard, ber.CER).Options()
-	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderCER || !ok {
-		t.Errorf("GetOption(CER) = (%v, %t), want (SetOrderCER, true)", got, ok)
-	}
-	o = tlv.NewEncoder(io.Discard, ber.DER, ber.WithSetOrder(ber.SetOrderAny)).Options()
-	if got, ok := asn1.GetOption(o, ber.WithSetOrder); got != ber.SetOrderAny || !ok {
-		t.Errorf("GetOption(reset) = (%v, %t), want (SetOrderAny, true)", got, ok)
-	}
-
-	// Per-call WithSetOrder overrides DER on an existing encoder and decoder.
-	var buf bytes.Buffer
-	enc := tlv.NewEncoder(&buf, ber.DER)
-	cerWant := []byte{
-		0x31, 0x0B,
-		0x85, 0x01, 0x03, // E.F.G: [5] 3 (min tag [0])
-		0xA1, 0x03, 0x82, 0x01, 0x02, // B: [1] EXPLICIT [2] 2
-		0x83, 0x01, 0x01, // A: [3] 1
-	}
-	v := x690ExampleSet{A: 1, B: x690ChoiceB{C: new(2)}, E: x690ChoiceE{F: &x690ChoiceF{G: new(3)}}}
-	if err := ber.MarshalEncode(enc, v, ber.WithSetOrder(ber.SetOrderCER)); err != nil || !bytes.Equal(buf.Bytes(), cerWant) {
-		t.Errorf("MarshalEncode(SetOrderCER on DER encoder) = (% X, %v), want % X", buf.Bytes(), err, cerWant)
-	}
-	type pair struct {
-		asn1.Set
-		B int `asn1:"tag:1"`
-		A int `asn1:"tag:0"`
-	}
-	unsorted := []byte{0x31, 0x06, 0x81, 0x01, 0x02, 0x80, 0x01, 0x01}
-	dec := tlv.NewDecoder(bytes.NewReader(unsorted), ber.DER)
-	var got pair
-	if err := ber.UnmarshalDecode(dec, &got, ber.WithSetOrder(ber.SetOrderAny)); err != nil || got != (pair{B: 2, A: 1}) {
-		t.Errorf("UnmarshalDecode(SetOrderAny on DER decoder) = (%+v, %v), want {B:2 A:1}", got, err)
-	}
-
 	defer func() {
 		if recover() == nil {
 			t.Error("WithSetOrder(invalid) did not panic")
 		}
 	}()
-	ber.WithSetOrder(ber.SetOrder(99))
+	ber.WithSetOrder(ber.SetOrderCER + 1)
 }

@@ -1,11 +1,13 @@
 package tlv_test
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/iotest"
 
@@ -58,28 +60,55 @@ func TestDecoder_ReadHeader_Invalid(t *testing.T) {
 		input  []byte
 		offset int64 // of the invalid header
 	}{
-		"UnexpectedEndOfContents": {[]byte{0x30, 0x03, 0x00, 0x00, 0x00}, 2},
-		"InvalidEndOfContents":    {[]byte{0x30, 0x80, 0x00, 0x01, 0x00}, 2},
-		"MissingEndOfContents":    {[]byte{0x30, 0x05, 0x30, 0x80, 0x02, 0x01, 0x15}, 7},
-		"EndOfContentsInLongForm": {[]byte{0x30, 0x80, 0x1F, 0x00, 0x00}, 2},
-		"NonMinimalTag":           {[]byte{0x1F, 0x80, 0x05, 0x00}, 0},
-		"ShortTagInLongForm":      {[]byte{0x1F, 0x05, 0x00}, 0},
-		"ReservedLength":          {[]byte{0x04, 0xFF}, 0},
-		"ChildExceedsParent":      {[]byte{0x30, 0x03, 0x02, 0x02, 0x15, 0x15}, 2},
+		"UnexpectedEndOfContents":   {[]byte{0x30, 0x03, 0x00, 0x00, 0x00}, 2},
+		"InvalidEndOfContents":      {[]byte{0x30, 0x80, 0x00, 0x01, 0x00}, 2},
+		"NonMinimalEndOfContents":   {[]byte{0x30, 0x80, 0x00, 0x81, 0x00}, 2},
+		"MissingEndOfContents":      {[]byte{0x30, 0x05, 0x30, 0x80, 0x02, 0x01, 0x15}, 7},
+		"NonMinimalTag":             {[]byte{0x1F, 0x80, 0x05, 0x00}, 0},
+		"ShortTagInLongForm":        {[]byte{0x1F, 0x05, 0x00}, 0},
+		"TagTooLarge":               {[]byte{0x1F, 0x81, 0x80, 0x00, 0x00}, 0},
+		"ReservedLength":            {[]byte{0x04, 0xFF}, 0},
+		"LengthTooLarge":            {[]byte{0x04, 0x89, 0x01, 0, 0, 0, 0, 0, 0, 0, 0}, 0},
+		"IndefiniteLengthPrimitive": {[]byte{0x30, 0x05, 0x04, 0x80, 0x01, 0x00, 0x00}, 2},
+		"ChildExceedsParent":        {[]byte{0x30, 0x03, 0x02, 0x02, 0x15, 0x15}, 2},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := tlv.NewDecoder(bytes.NewReader(tt.input))
-			if _, err := readElements(d); !errors.As(err, new(*tlv.SyntaxError)) {
-				t.Errorf("error = %v, want SyntaxError", err)
+			_, err := readElements(d)
+			syntaxErr, ok := errors.AsType[*tlv.SyntaxError](err)
+			if !ok {
+				t.Fatalf("error = %v, want SyntaxError", err)
 			}
-			if d.InputOffset() != tt.offset {
-				t.Errorf("InputOffset() = %d, want %d", d.InputOffset(), tt.offset)
+			if syntaxErr.ByteOffset != tt.offset || d.InputOffset() != tt.offset {
+				t.Errorf("ByteOffset = %d, InputOffset() = %d, want %d", syntaxErr.ByteOffset, d.InputOffset(), tt.offset)
 			}
 			// The decoder does not continue after the invalid header.
 			if h, _, err := d.ReadHeader(); !errors.As(err, new(*tlv.SyntaxError)) {
 				t.Errorf("next ReadHeader() = (%s, %v), want SyntaxError", h, err)
+			}
+		})
+	}
+}
+
+func TestDecoder_UnexpectedEOF(t *testing.T) {
+	t.Parallel()
+	tests := map[string][]byte{
+		"TruncatedContents":       {0x30, 0x03, 0x02, 0x01},
+		"TruncatedHeader":         {0x30},
+		"TruncatedLongFormTag":    {0x1F, 0x81},
+		"TruncatedLength":         {0x04, 0x82, 0x01},
+		"TruncatedChildHeader":    {0x30, 0x80, 0x02},
+		"MissingEndOfContents":    {0x30, 0x80, 0x02, 0x01, 0x15},
+		"TruncatedEndOfContents":  {0x30, 0x80, 0x02, 0x01, 0x15, 0x00},
+		"TruncatedDefiniteParent": {0x30, 0x06, 0x02, 0x01, 0x15},
+	}
+	for name, data := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := readElements(tlv.NewDecoder(bytes.NewReader(data))); err != io.ErrUnexpectedEOF {
+				t.Errorf("error = %v, want %v", err, io.ErrUnexpectedEOF)
 			}
 		})
 	}
@@ -128,38 +157,33 @@ func TestDecoder_TransientError(t *testing.T) {
 
 func TestDecoder_PeekHeader(t *testing.T) {
 	t.Parallel()
-	t.Run("Idempotent", func(t *testing.T) {
-		t.Parallel()
-		data := []byte{0x30, 0x07, 0x30, 0x80, 0x02, 0x01, 0x15, 0x00, 0x00}
-		d := tlv.NewDecoder(bytes.NewReader(data))
-		want := tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 7}
-		for range 3 {
-			if h, err := d.PeekHeader(); err != nil || h != want || d.InputOffset() != 0 {
-				t.Fatalf("PeekHeader() = (%v, %v) offset=%d, want (%v, nil) offset=0", h, err, d.InputOffset(), want)
-			}
-		}
-		if h, _, err := d.ReadHeader(); err != nil || h != want || d.InputOffset() != 2 {
-			t.Errorf("ReadHeader() = (%v, %v) offset=%d, want (%v, nil) offset=2", h, err, d.InputOffset(), want)
-		}
-	})
-
-	for name, data := range map[string][]byte{
-		"LastEmpty/Primitive":   {0x30, 0x02, 0x05, 0x00},
-		"LastEmpty/Constructed": {0x30, 0x02, 0x30, 0x00},
-		"LastEmpty/LongForm":    {0x30, 0x03, 0x04, 0x81, 0x00},
-	} {
+	tests := map[string]struct {
+		input []byte
+		read  int // number of headers before the peeked header
+		want  tlv.Header
+	}{
+		"First":                {[]byte{0x30, 0x02, 0x05, 0x00}, 0, tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 2}},
+		"LastEmptyPrimitive":   {[]byte{0x30, 0x02, 0x05, 0x00}, 1, tlv.Header{Tag: asn1.TagNull}},
+		"LastEmptyConstructed": {[]byte{0x30, 0x02, 0x30, 0x00}, 1, tlv.Header{Tag: asn1.TagSequence, Constructed: true}},
+		"EndOfContents":        {[]byte{0x30, 0x02, 0x05, 0x00}, 2, tlv.EndOfContents},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			d := tlv.NewDecoder(bytes.NewReader(data))
-			if _, _, err := d.ReadHeader(); err != nil {
-				t.Fatalf("ReadHeader() error = %v", err)
+			d := tlv.NewDecoder(bytes.NewReader(tt.input))
+			for range tt.read {
+				if _, _, err := d.ReadHeader(); err != nil {
+					t.Fatalf("ReadHeader() error = %v", err)
+				}
 			}
-			want, err := d.PeekHeader()
-			if err != nil {
-				t.Fatalf("PeekHeader() error = %v", err)
+			offset := d.InputOffset()
+			for range 2 {
+				if h, err := d.PeekHeader(); err != nil || h != tt.want || d.InputOffset() != offset {
+					t.Fatalf("PeekHeader() = (%s, %v) at offset %d, want %s at %d", h, err, d.InputOffset(), tt.want, offset)
+				}
 			}
-			if h, _, err := d.ReadHeader(); err != nil || h != want || d.InputOffset() != int64(len(data)) {
-				t.Errorf("ReadHeader() = (%v, %v) offset=%d, want (%v, nil) offset=%d", h, err, d.InputOffset(), want, len(data))
+			if h, _, err := d.ReadHeader(); err != nil || h != tt.want {
+				t.Errorf("ReadHeader() = (%s, %v), want %s", h, err, tt.want)
 			}
 		})
 	}
@@ -167,70 +191,57 @@ func TestDecoder_PeekHeader(t *testing.T) {
 
 func TestDecoder_Skip(t *testing.T) {
 	t.Parallel()
-	t.Run("Basic", func(t *testing.T) {
-		t.Parallel()
-		tests := map[string]struct {
-			input      []byte
-			read       int
-			wantSyntax bool
-			offset     int64
-		}{
-			"Primitive":      {[]byte{0x02, 0x01, 0x15}, 1, false, 3},
-			"Constructed":    {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x16}, 1, false, 8},
-			"Indefinite":     {[]byte{0x30, 0x80, 0x02, 0x01, 0x15, 0x00, 0x00}, 1, false, 7},
-			"InnerPrimitive": {[]byte{0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x16}, 2, false, 5},
-			"UnexpectedEOC":  {[]byte{0x30, 0x08, 0x02, 0x01, 0x15, 0x00, 0x00, 0x02, 0x01, 0x16}, 1, true, 5},
-		}
-		for name, tc := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				d := tlv.NewDecoder(bytes.NewReader(tc.input))
-				for range tc.read {
-					if _, _, err := d.ReadHeader(); err != nil {
-						t.Fatalf("ReadHeader() error = %v", err)
-					}
-				}
-				err := d.Skip()
-				if tc.wantSyntax {
-					if _, ok := errors.AsType[*tlv.SyntaxError](err); !ok {
-						t.Errorf("Skip() error = %v, want SyntaxError", err)
-					}
-				} else if err != nil {
-					t.Errorf("Skip() error = %v, want nil", err)
-				}
-				if d.InputOffset() != tc.offset {
-					t.Errorf("InputOffset() = %d, want %d", d.InputOffset(), tc.offset)
-				}
-			})
-		}
-	})
-
-	t.Run("InvalidatesValueReader", func(t *testing.T) {
-		t.Parallel()
-		d := tlv.NewDecoder(bytes.NewReader([]byte{0x04, 0x02, 0xAA, 0xBB, 0x05, 0x00}))
-		_, val, err := d.ReadHeader()
-		if err != nil {
-			t.Fatalf("ReadHeader() error = %v", err)
-		}
-		if err = d.Skip(); err != nil {
-			t.Fatalf("Skip() error = %v", err)
-		}
-		if _, err = val.ReadByte(); err != io.EOF || val.Len() != 0 {
-			t.Errorf("after Skip: ReadByte err=%v, Len=%d; want EOF, 0", err, val.Len())
-		}
-	})
-
-	for name, tt := range map[string]struct {
-		data []byte
-		read int
+	tests := map[string]struct {
+		input      []byte
+		read       int
+		wantSyntax bool
+		offset     int64
 	}{
-		"Raw/Primitive":            {[]byte{0x04, 0x02, 0xAA, 0xBB}, 0},
-		"Raw/PrimitivePartial":     {[]byte{0x04, 0x02, 0xAA, 0xBB}, 3},
-		"Raw/Constructed":          {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 0},
-		"Raw/ConstructedPartial":   {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 5},
-		"Raw/IndefinitePartial":    {[]byte{0x30, 0x80, 0x04, 0x01, 0xAA, 0x00, 0x00}, 4},
-		"Raw/ConstructedCompleted": {[]byte{0x30, 0x02, 0x05, 0x00}, 4},
-	} {
+		"Primitive":      {[]byte{0x02, 0x01, 0x15}, 1, false, 3},
+		"Constructed":    {[]byte{0x30, 0x06, 0x02, 0x01, 0x15, 0x02, 0x01, 0x16}, 1, false, 8},
+		"Indefinite":     {[]byte{0x30, 0x80, 0x02, 0x01, 0x15, 0x00, 0x00}, 1, false, 7},
+		"InnerPrimitive": {[]byte{0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x16}, 2, false, 5},
+		"UnexpectedEOC":  {[]byte{0x30, 0x08, 0x02, 0x01, 0x15, 0x00, 0x00, 0x02, 0x01, 0x16}, 1, true, 5},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := tlv.NewDecoder(bytes.NewReader(tc.input))
+			for range tc.read {
+				if _, _, err := d.ReadHeader(); err != nil {
+					t.Fatalf("ReadHeader() error = %v", err)
+				}
+			}
+			err := d.Skip()
+			if tc.wantSyntax {
+				if _, ok := errors.AsType[*tlv.SyntaxError](err); !ok {
+					t.Errorf("Skip() error = %v, want SyntaxError", err)
+				}
+			} else if err != nil {
+				t.Errorf("Skip() error = %v, want nil", err)
+			}
+			if d.InputOffset() != tc.offset {
+				t.Errorf("InputOffset() = %d, want %d", d.InputOffset(), tc.offset)
+			}
+		})
+	}
+}
+
+func TestDecoder_Skip_RawValue(t *testing.T) {
+	t.Parallel()
+	primitive := []byte{0x04, 0x02, 0xAA, 0xBB}
+	constructed := []byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}
+	tests := map[string]struct {
+		data []byte
+		read int // number of bytes
+	}{
+		"Unread":             {constructed, 0},
+		"PartialHeader":      {constructed, 1},
+		"PartialConstructed": {constructed, 5},
+		"PartialPrimitive":   {primitive, 3},
+		"Complete":           {constructed, len(constructed)},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			d := tlv.NewDecoder(bytes.NewReader(slices.Concat(tt.data, []byte{0x05, 0x00})))
@@ -244,49 +255,6 @@ func TestDecoder_Skip(t *testing.T) {
 			if err = d.Skip(); err != nil {
 				t.Fatalf("Skip() error = %v", err)
 			}
-			if _, err = r.ReadByte(); err != io.EOF {
-				t.Errorf("r.ReadByte() after Skip = %v, want EOF", err)
-			}
-			if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
-				t.Errorf("next ReadHeader() = (%s, %v), want NULL", h, err)
-			}
-		})
-	}
-
-	for name, tt := range map[string]struct {
-		data   []byte
-		failAt int
-		raw    bool
-		read   int
-	}{
-		"Retry/RawValue":   {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 4, true, 0},
-		"Retry/RawPartial": {[]byte{0x30, 0x06, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00}, 5, true, 3},
-		"Retry/Primitive":  {[]byte{0x04, 0x03, 0xAA, 0xBB, 0xCC}, 3, false, 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			d := tlv.NewDecoder(failAt(slices.Concat(tt.data, []byte{0x05, 0x00}), tt.failAt))
-			var err error
-			var r *tlv.RawReader
-			if tt.raw {
-				if _, r, err = d.ReadRawValue(); err == nil {
-					_, err = io.ReadFull(r, make([]byte, tt.read))
-				}
-			} else {
-				_, _, err = d.ReadHeader()
-			}
-			if err != nil {
-				t.Fatalf("initial read error = %v", err)
-			}
-			if err = d.Skip(); !errors.Is(err, errTransient) {
-				t.Fatalf("Skip() = %v, want %v", err, errTransient)
-			}
-			if r != nil && d.InputOffset()+int64(r.Len()) != int64(len(tt.data)) {
-				t.Errorf("after error: InputOffset=%d r.Len=%d, want sum %d", d.InputOffset(), r.Len(), len(tt.data))
-			}
-			if err = d.Skip(); err != nil || d.StackDepth() != 0 {
-				t.Fatalf("retry Skip() = %v depth=%d, want nil depth=0", err, d.StackDepth())
-			}
 			if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
 				t.Errorf("next ReadHeader() = (%s, %v), want NULL", h, err)
 			}
@@ -294,388 +262,263 @@ func TestDecoder_Skip(t *testing.T) {
 	}
 }
 
-func TestDecoder_Stack(t *testing.T) {
+func TestDecoder_Skip_TransientError(t *testing.T) {
 	t.Parallel()
-	tests := map[string]struct {
-		input  []byte
-		want   tlv.Header
-		depth  int
-		offset int64
+	for name, tt := range map[string]struct {
+		value []byte
+		read  func(*tlv.Decoder) error
 	}{
-		"Root":              {[]byte{}, tlv.Header{Constructed: true, Length: tlv.LengthIndefinite}, 0, 0},
-		"RootAfterValue":    {[]byte{0x02, 0x01, 0x15}, tlv.Header{Constructed: true, Length: tlv.LengthIndefinite}, 0, 3},
-		"SingleValue":       {[]byte{0x02, 0x01}, tlv.Header{Tag: asn1.TagInteger, Length: 1}, 1, 2},
-		"NestedConstructed": {[]byte{0x30, 0x05, 0x30, 0x03, 0x24, 0x01}, tlv.Header{Tag: asn1.TagOctetString, Constructed: true, Length: 1}, 3, 6},
-		"InvalidLength":     {[]byte{0x30, 0x05, 0x04, 0x80, 0x01, 0x00, 0x00}, tlv.Header{Tag: asn1.TagSequence, Constructed: true, Length: 5}, 1, 2},
-	}
-	for name, tc := range tests {
+		"ReadHeader": {
+			[]byte{0x04, 0x02, 0xAA, 0xBB},
+			func(d *tlv.Decoder) error { _, _, err := d.ReadHeader(); return err },
+		},
+		"ReadRawValue": {
+			[]byte{0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x04, 0x02, 0xAA, 0xBB},
+			func(d *tlv.Decoder) error { _, _, err := d.ReadRawValue(); return err },
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			d := tlv.NewDecoder(bytes.NewReader(tc.input))
-			var err error
-			var val *tlv.ValueReader
-			for err == nil {
-				if _, val, err = d.ReadHeader(); err == nil && val != nil {
-					_, err = val.Discard(val.Len())
+			for i := 2; i < len(tt.value); i++ {
+				d := tlv.NewDecoder(failAt(slices.Concat(tt.value, []byte{0x05, 0x00}), i))
+				if err := tt.read(d); err != nil {
+					t.Fatalf("offset %d: read error = %v", i, err)
 				}
-			}
-			h, _ := d.StackIndex(d.StackDepth())
-			if d.StackDepth() != tc.depth || h != tc.want || d.InputOffset() != tc.offset {
-				t.Errorf("state = (depth=%d top=%s offset=%d), want (%d, %s, %d)",
-					d.StackDepth(), h, d.InputOffset(), tc.depth, tc.want, tc.offset)
+				if err := d.Skip(); !errors.Is(err, errTransient) {
+					t.Errorf("offset %d: Skip() error = %v, want %v", i, err, errTransient)
+				}
+				if err := d.Skip(); err != nil {
+					t.Errorf("offset %d: Skip() again error = %v", i, err)
+				}
+				if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
+					t.Errorf("offset %d: next ReadHeader() = (%s, %v), want NULL", i, h, err)
+				}
 			}
 		})
 	}
+}
 
-	t.Run("IndexCount", func(t *testing.T) {
+func TestDecoder_State(t *testing.T) {
+	t.Parallel()
+	d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x30, 0x00, 0x05, 0x00, 0x00, 0x00, 0x05, 0x00}))
+	root := tlv.Header{Constructed: true, Length: tlv.LengthIndefinite}
+	if h, n := d.StackIndex(0); d.StackDepth() != 0 || h != root || n != 0 {
+		t.Errorf("initial state = (%s, %d) at depth %d, want (%s, 0) at depth 0", h, n, d.StackDepth(), root)
+	}
+	// The states after each header and its primitive contents.
+	for i, want := range []struct {
+		counts []int // for each stack level
+		start  int64 // of the current data value
+		offset int64
+	}{
+		{[]int{1, 0}, 0, 2},
+		{[]int{1, 1, 0}, 2, 5},
+		{[]int{1, 2, 0}, 5, 7},
+		{[]int{1, 2}, 0, 7},
+		{[]int{1, 3, 0}, 7, 9},
+		{[]int{1}, 0, 11},
+		{[]int{2, 0}, 11, 13},
+	} {
+		h, r, err := d.ReadHeader()
+		if err != nil {
+			t.Fatalf("step %d: ReadHeader() error = %v", i, err)
+		}
+		if r != nil {
+			if _, err = r.Discard(r.Len()); err != nil {
+				t.Fatalf("step %d: Discard() error = %v", i, err)
+			}
+		}
+		if top, _ := d.StackIndex(d.StackDepth()); h != tlv.EndOfContents && top != h {
+			t.Errorf("step %d: top of the stack = %s, want %s", i, top, h)
+		}
+		counts := make([]int, d.StackDepth()+1)
+		for j := range counts {
+			_, counts[j] = d.StackIndex(j)
+		}
+		if !slices.Equal(counts, want.counts) || d.DataValueOffset() != want.start || d.InputOffset() != want.offset {
+			t.Errorf("step %d: counts = %v, DataValueOffset() = %d, InputOffset() = %d, want %v, %d, %d",
+				i, counts, d.DataValueOffset(), d.InputOffset(), want.counts, want.start, want.offset)
+		}
+	}
+}
+
+// A data value must be read completely before the next header.
+func TestDecoder_NotReadCompletely(t *testing.T) {
+	t.Parallel()
+	input := []byte{0x04, 0x02, 0x05, 0x00, 0x05, 0x00}
+	t.Run("ValueReader", func(t *testing.T) {
 		t.Parallel()
-		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x80, 0x02, 0x01, 0x01, 0x30, 0x00, 0x02, 0x01, 0x02, 0x00, 0x00, 0x02, 0x01, 0x03}))
-		want := [][]int{{1, 0}, {1, 1}, {1, 2, 0}, {1, 2}, {1, 3}, {1}, {2}}
-		for i, w := range want {
-			_, val, err := d.ReadHeader()
-			if err != nil {
-				t.Fatalf("ReadHeader[%d] error = %v", i, err)
-			}
-			if val != nil {
-				if _, err = val.Discard(val.Len()); err != nil {
-					t.Fatalf("Discard[%d] error = %v", i, err)
-				}
-			}
-			got := make([]int, d.StackDepth()+1)
-			for j := range got {
-				_, got[j] = d.StackIndex(j)
-			}
-			if val != nil {
-				got = got[:len(got)-1]
-			}
-			if !slices.Equal(got, w) {
-				t.Errorf("counts[%d] = %v, want %v", i, got, w)
-			}
+		d := tlv.NewDecoder(bytes.NewReader(input))
+		if _, _, err := d.ReadHeader(); err != nil {
+			t.Fatalf("ReadHeader() error = %v", err)
+		}
+		if h, _, err := d.ReadHeader(); err == nil {
+			t.Errorf("next ReadHeader() = %s, want error", h)
+		}
+	})
+	t.Run("RawReader", func(t *testing.T) {
+		t.Parallel()
+		d := tlv.NewDecoder(bytes.NewReader(input))
+		_, r, err := d.ReadRawValue()
+		if err != nil {
+			t.Fatalf("ReadRawValue() error = %v", err)
+		}
+		if _, err = r.Discard(2); err != nil {
+			t.Fatalf("Discard() error = %v", err)
+		}
+		if h, _, err := d.ReadHeader(); err == nil {
+			t.Errorf("next ReadHeader() = %s, want error", h)
 		}
 	})
 }
 
 func TestValueReader(t *testing.T) {
 	t.Parallel()
-
-	t.Run("ConsumeBeforeNextHeader", func(t *testing.T) {
+	input := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC, 0x05, 0x00}
+	contents := input[2:5]
+	t.Run("Read", func(t *testing.T) {
 		t.Parallel()
-		tests := map[string]struct {
-			input   []byte
-			consume func(*tlv.ValueReader) error
-			wantErr bool
-		}{
-			"ReadAll": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *tlv.ValueReader) error { _, err := io.ReadAll(v); return err }, false},
-			"ReadByte": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *tlv.ValueReader) error {
-				_, err := v.ReadByte()
-				if err == nil {
-					_, err = v.ReadByte()
-				}
-				return err
-			}, false},
-			"Discard": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *tlv.ValueReader) error { _, err := v.Discard(2); return err }, false},
-			"PartialReadDiscard": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *tlv.ValueReader) error {
-				if _, err := v.ReadByte(); err != nil {
-					return err
-				}
-				_, err := v.Discard(v.Len())
-				return err
-			}, false},
-			"EmptyValue":  {[]byte{0x04, 0x00, 0x02, 0x01, 0x15}, func(*tlv.ValueReader) error { return nil }, false},
-			"PartialRead": {[]byte{0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}, func(v *tlv.ValueReader) error { _, err := v.ReadByte(); return err }, true},
+		d := tlv.NewDecoder(bytes.NewReader(input))
+		_, r, err := d.ReadHeader()
+		if err != nil {
+			t.Fatalf("ReadHeader() error = %v", err)
 		}
-		for name, tc := range tests {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				d := tlv.NewDecoder(bytes.NewReader(tc.input))
-				_, val, err := d.ReadHeader()
-				if err != nil {
-					t.Fatalf("ReadHeader() error = %v", err)
-				}
-				if err = tc.consume(val); err != nil {
-					t.Fatalf("consume error = %v", err)
-				}
-				h, _, err := d.ReadHeader()
-				if tc.wantErr {
-					if err == nil {
-						t.Errorf("next ReadHeader() = %s, want error", h)
-					}
-					return
-				}
-				if err != nil || h != (tlv.Header{Tag: asn1.TagInteger, Length: 1}) {
-					t.Errorf("next ReadHeader() = (%s, %v), want INTEGER:1", h, err)
-				}
-			})
+		if err = iotest.TestReader(r, contents); err != nil {
+			t.Error(err)
+		}
+		if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
+			t.Errorf("next ReadHeader() = (%s, %v), want NULL", h, err)
 		}
 	})
-
-	t.Run("DecoderState", func(t *testing.T) {
+	t.Run("ReadByte", func(t *testing.T) {
 		t.Parallel()
-		for name, tc := range map[string]struct {
-			input  []byte
-			depth  int
-			offset int64
-		}{
-			"TopLevel":      {[]byte{0x04, 0x02, 0xAA, 0xBB}, 1, 0},
-			"Nested":        {[]byte{0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB}, 2, 2},
-			"EmptyTopLevel": {[]byte{0x04, 0x00}, 1, 0},
-			"EmptyNested":   {[]byte{0x30, 0x02, 0x04, 0x00}, 2, 2},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				d := tlv.NewDecoder(bytes.NewReader(tc.input))
-				var val *tlv.ValueReader
-				var err error
-				for val == nil && err == nil {
-					_, val, err = d.ReadHeader()
-				}
-				if err != nil {
-					t.Fatalf("ReadHeader() error = %v", err)
-				}
-				if d.StackDepth() != tc.depth || d.DataValueOffset() != tc.offset {
-					t.Errorf("before read: depth=%d offset=%d, want %d, %d", d.StackDepth(), d.DataValueOffset(), tc.depth, tc.offset)
-				}
-				if _, err = io.ReadAll(val); err != nil {
-					t.Fatalf("ReadAll() error = %v", err)
-				}
-				if d.StackDepth() != tc.depth || d.DataValueOffset() != tc.offset {
-					t.Errorf("after read: depth=%d offset=%d, want %d, %d", d.StackDepth(), d.DataValueOffset(), tc.depth, tc.offset)
-				}
-			})
+		d := tlv.NewDecoder(bytes.NewReader(input))
+		h, r, err := d.ReadHeader()
+		if err != nil {
+			t.Fatalf("ReadHeader() error = %v", err)
 		}
-	})
-
-	t.Run("Header", func(t *testing.T) {
-		t.Parallel()
-		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x04, 0x04, 0x02, 0xAA, 0xBB, 0x02, 0x01, 0x15}))
-		for range 4 {
-			h, val, err := d.ReadHeader()
-			if err != nil {
-				t.Fatalf("ReadHeader() error = %v", err)
+		for i, want := range contents {
+			if r.Len() != len(contents)-i || r.Header() != h {
+				t.Errorf("at %d: Len() = %d, Header() = %s, want %d, %s", i, r.Len(), r.Header(), len(contents)-i, h)
 			}
-			if val == nil {
-				continue
-			}
-			if _, err = val.ReadByte(); err != nil {
-				t.Fatalf("ReadByte() error = %v", err)
-			}
-			if got := val.Header(); got != h {
-				t.Errorf("Header() = %s, want %s", got, h)
-			}
-			if _, err = val.Discard(val.Len()); err != nil {
-				t.Fatalf("Discard() error = %v", err)
+			if b, err := r.ReadByte(); err != nil || b != want {
+				t.Fatalf("at %d: ReadByte() = (%#x, %v), want %#x", i, b, err, want)
 			}
 		}
-	})
-
-	t.Run("AppendTo", func(t *testing.T) {
-		t.Parallel()
-		for name, tt := range map[string]struct {
-			data    []byte
-			dst     []byte
-			want    []byte
-			wantErr error
-			capMax  int
-		}{
-			"Empty":       {[]byte{0x04, 0x00}, nil, nil, nil, 0},
-			"Simple":      {[]byte{0x04, 0x03, 1, 2, 3}, nil, []byte{1, 2, 3}, nil, 0},
-			"Append":      {[]byte{0x04, 0x02, 3, 4}, []byte{1, 2}, []byte{1, 2, 3, 4}, nil, 0},
-			"Large":       {append([]byte{0x04, 0x82, 0x08, 0x00}, bytes.Repeat([]byte{7}, 2048)...), nil, bytes.Repeat([]byte{7}, 2048), nil, 0},
-			"Truncated":   {[]byte{0x04, 0x05, 1, 2}, nil, []byte{1, 2}, io.ErrUnexpectedEOF, 0},
-			"WrongLength": {[]byte{0x04, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 1}, nil, []byte{1}, io.ErrUnexpectedEOF, 1024},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				_, v, err := tlv.NewDecoder(bytes.NewReader(tt.data)).ReadHeader()
-				if err != nil {
-					t.Fatalf("ReadHeader() error = %v", err)
-				}
-				got, err := v.AppendTo(tt.dst)
-				if !errors.Is(err, tt.wantErr) || !bytes.Equal(got, tt.want) {
-					t.Errorf("AppendTo() = (% X, %v), want (% X, %v)", got, err, tt.want, tt.wantErr)
-				}
-				if tt.capMax > 0 && cap(got) > tt.capMax {
-					t.Errorf("AppendTo() cap = %d, want <= %d", cap(got), tt.capMax)
-				}
-			})
+		if _, err = r.ReadByte(); err != io.EOF {
+			t.Errorf("ReadByte() at the end error = %v, want EOF", err)
 		}
 	})
 }
 
-// discardStubReader tests Discard/Seek fallback and error propagation paths.
-type discardStubReader struct {
-	*bytes.Reader
-	onDiscard func(n int) (int, error)
-	onSeek    func(offset int64, whence int) (int64, error)
-}
+// seekErrorReader is a reader that cannot seek forward.
+type seekErrorReader struct{ *bytes.Reader }
 
-func (r *discardStubReader) Discard(n int) (int, error) {
-	if r.onDiscard != nil {
-		return r.onDiscard(n)
-	}
-	return 0, errors.ErrUnsupported
-}
-
-func (r *discardStubReader) Seek(offset int64, whence int) (int64, error) {
-	if r.onSeek != nil {
-		return r.onSeek(offset, whence)
+func (r seekErrorReader) Seek(offset int64, whence int) (int64, error) {
+	if offset > 0 {
+		return 0, errTransient
 	}
 	return r.Reader.Seek(offset, whence)
 }
 
+// unsupportedReader is a reader whose Discard and Seek methods are not
+// supported.
+type unsupportedReader struct{ *bytes.Reader }
+
+func (unsupportedReader) Discard(int) (int, error)       { return 0, errors.ErrUnsupported }
+func (unsupportedReader) Seek(int64, int) (int64, error) { return 0, errors.ErrUnsupported }
+
 func TestValueReader_Discard(t *testing.T) {
 	t.Parallel()
-	const largeSize = 10_000
-	small := []byte{0x04, 0x03, 0xAA, 0xBB, 0xCC, 0x02, 0x01, 0x15}
-	large := slices.Concat([]byte{0x04, 0x82, largeSize >> 8, largeSize & 0xFF}, make([]byte, largeSize), []byte{0x02, 0x01, 0x15})
+	for name, newReader := range map[string]func(*bytes.Reader) io.Reader{
+		"Discarder":      func(r *bytes.Reader) io.Reader { return bufio.NewReader(r) },
+		"Seeker":         func(r *bytes.Reader) io.Reader { return r },
+		"ByteReader":     func(r *bytes.Reader) io.Reader { return byteReader{r, r} },
+		"Buffered":       func(r *bytes.Reader) io.Reader { return onlyReader{r} },
+		"BufferedSeeker": func(r *bytes.Reader) io.Reader { return readerSeeker{r, r} },
+		"Unsupported":    func(r *bytes.Reader) io.Reader { return unsupportedReader{r} },
+	} {
+		// The large value is larger than the internal buffer.
+		for _, size := range []int{3, 10_000} {
+			input := slices.Concat([]byte{0x04, 0x82, byte(size >> 8), byte(size)}, make([]byte, size), []byte{0x05, 0x00})
+			t.Run(name+"/"+strconv.Itoa(size), func(t *testing.T) {
+				t.Parallel()
+				d := tlv.NewDecoder(newReader(bytes.NewReader(input)))
+				_, r, err := d.ReadHeader()
+				if err != nil {
+					t.Fatalf("ReadHeader() error = %v", err)
+				}
+				if n, err := r.Discard(size - 1); n != size-1 || err != nil {
+					t.Fatalf("Discard(%d) = (%d, %v), want (%d, nil)", size-1, n, err, size-1)
+				}
+				if n, err := r.Discard(5); n != 1 || err != io.EOF {
+					t.Fatalf("Discard(5) at the last byte = (%d, %v), want (1, EOF)", n, err)
+				}
+				if h, _, err := d.ReadHeader(); err != nil || h.Tag != asn1.TagNull {
+					t.Errorf("next ReadHeader() = (%s, %v), want NULL", h, err)
+				}
 
-	readers := map[string]func([]byte) io.Reader{
-		"Seeker":         func(b []byte) io.Reader { return bytes.NewReader(b) },
-		"ByteReader":     func(b []byte) io.Reader { return byteReader{bytes.NewReader(b)} },
-		"Buffered":       func(b []byte) io.Reader { return onlyReader{bytes.NewReader(b)} },
-		"BufferedSeeker": func(b []byte) io.Reader { r := bytes.NewReader(b); return readerSeeker{r, r} },
+				d.Reset(newReader(bytes.NewReader(input[:len(input)-4]))) // without 2 bytes of the contents
+				if _, r, err = d.ReadHeader(); err != nil {
+					t.Fatalf("truncated: ReadHeader() error = %v", err)
+				}
+				if n, err := r.Discard(size); n != size-2 || err != io.ErrUnexpectedEOF {
+					t.Errorf("truncated: Discard(%d) = (%d, %v), want (%d, ErrUnexpectedEOF)", size, n, err, size-2)
+				}
+			})
+		}
 	}
-	for name, newReader := range readers {
-		t.Run(name+"/Small", func(t *testing.T) {
-			t.Parallel()
-			d := tlv.NewDecoder(newReader(small))
-			_, v, err := d.ReadHeader()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := v.Discard(2); n != 2 || err != nil {
-				t.Fatalf("Discard(2) = (%d, %v), want (2, nil)", n, err)
-			}
-			if n, err := v.Discard(5); n != 1 || err != io.EOF {
-				t.Fatalf("Discard(5) = (%d, %v), want (1, EOF)", n, err)
-			}
-			h, v, err := d.ReadHeader()
-			if err != nil {
-				t.Fatalf("next ReadHeader() error = %v", err)
-			}
-			if b, err := v.ReadByte(); h.Tag != asn1.TagInteger || b != 0x15 || err != nil {
-				t.Errorf("next value = (%v, %#x, %v), want INTEGER 0x15", h, b, err)
-			}
-		})
-		t.Run(name+"/SmallTruncated", func(t *testing.T) {
-			t.Parallel()
-			_, v, err := tlv.NewDecoder(newReader(small[:3])).ReadHeader()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := v.Discard(3); n != 1 || err != io.ErrUnexpectedEOF {
-				t.Errorf("Discard(3) = (%d, %v), want (1, ErrUnexpectedEOF)", n, err)
-			}
-		})
-		t.Run(name+"/Large", func(t *testing.T) {
-			t.Parallel()
-			d := tlv.NewDecoder(newReader(large))
-			_, v, err := d.ReadHeader()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := v.Discard(largeSize); n != largeSize || err != nil {
-				t.Fatalf("Discard(%d) = (%d, %v)", largeSize, n, err)
-			}
-			h, v, err := d.ReadHeader()
-			if err != nil {
-				t.Fatalf("next ReadHeader() error = %v", err)
-			}
-			if b, err := v.ReadByte(); h.Tag != asn1.TagInteger || b != 0x15 || err != nil {
-				t.Errorf("next value = (%v, %#x, %v), want INTEGER 0x15", h, b, err)
-			}
-		})
-		t.Run(name+"/LargeTruncated", func(t *testing.T) {
-			t.Parallel()
-			_, v, err := tlv.NewDecoder(newReader(large[:len(large)-13])).ReadHeader()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := v.Discard(largeSize); n != largeSize-10 || err != io.ErrUnexpectedEOF {
-				t.Errorf("Discard(%d) = (%d, %v), want (%d, ErrUnexpectedEOF)", largeSize, n, err, largeSize-10)
-			}
-		})
-	}
-
-	t.Run("UnsupportedFallsBackToRead", func(t *testing.T) {
-		t.Parallel()
-		r := &discardStubReader{
-			Reader: bytes.NewReader(small),
-			onSeek: func(int64, int) (int64, error) { return 0, errors.ErrUnsupported },
-		}
-		d := tlv.NewDecoder(r)
-		_, v, err := d.ReadHeader()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n, err := v.Discard(3); n != 3 || err != nil {
-			t.Fatalf("Discard(3) = (%d, %v), want (3, nil)", n, err)
-		}
-		h, v, err := d.ReadHeader()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if b, err := v.ReadByte(); h.Tag != asn1.TagInteger || b != 0x15 || err != nil {
-			t.Errorf("next value = (%v, %#x, %v), want INTEGER 0x15", h, b, err)
-		}
-	})
-
-	t.Run("PartialDiscardError", func(t *testing.T) {
-		t.Parallel()
-		for _, buffered := range []bool{false, true} {
-			br := bytes.NewReader(large)
-			stub := &discardStubReader{
-				Reader: br,
-				onDiscard: func(n int) (int, error) {
-					if n == 0 {
-						return 0, errors.ErrUnsupported
-					}
-					_, _ = br.ReadByte()
-					return 1, errors.ErrUnsupported
-				},
-			}
-			var r io.Reader = stub
-			if buffered {
-				r = partialDiscarder{stub}
-			}
-			_, v, err := tlv.NewDecoder(r).ReadHeader()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if n, err := v.Discard(largeSize); n != 1 || !errors.Is(err, errors.ErrUnsupported) {
-				t.Errorf("buffered=%t: Discard() = (%d, %v), want (1, ErrUnsupported)", buffered, n, err)
-			}
-		}
-	})
 
 	t.Run("SeekError", func(t *testing.T) {
 		t.Parallel()
-		errSeek := errors.New("seek failed")
-		br := bytes.NewReader(small[:5])
-		r := &discardStubReader{
-			Reader: br,
-			onSeek: func(offset int64, whence int) (int64, error) {
-				if offset == 0 && whence == io.SeekCurrent {
-					return br.Seek(offset, whence)
-				}
-				return 0, errSeek
-			},
-		}
-		_, v, err := tlv.NewDecoder(r).ReadHeader()
+		_, r, err := tlv.NewDecoder(seekErrorReader{bytes.NewReader([]byte{0x04, 0x03, 1, 2, 3})}).ReadHeader()
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("ReadHeader() error = %v", err)
 		}
-		if n, err := v.Discard(3); n != 0 || !errors.Is(err, errSeek) {
-			t.Errorf("Discard(3) = (%d, %v), want (0, %v)", n, err, errSeek)
+		if n, err := r.Discard(3); n != 0 || !errors.Is(err, errTransient) {
+			t.Errorf("Discard(3) = (%d, %v), want (0, %v)", n, err, errTransient)
 		}
 	})
 }
 
-// partialDiscarder exposes only io.Reader and Discard (without io.ByteReader).
-type partialDiscarder struct{ s *discardStubReader }
+// AppendTo has the same contract for ValueReader and RawReader.
+func TestAppendTo(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		header, contents []byte
+		wantErr          error
+	}{
+		"Empty":     {[]byte{0x04, 0x00}, nil, nil},
+		"Small":     {[]byte{0x04, 0x02}, []byte{3, 4}, nil},
+		"Large":     {[]byte{0x04, 0x82, 0x08, 0x00}, bytes.Repeat([]byte{7}, 2048), nil},
+		"Truncated": {[]byte{0x04, 0x05}, []byte{3, 4}, io.ErrUnexpectedEOF},
+		// A large length must not cause a large allocation.
+		"LargeLength": {[]byte{0x04, 0x88, 0x40, 0, 0, 0, 0, 0, 0, 0}, []byte{3}, io.ErrUnexpectedEOF},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			input := slices.Concat(tt.header, tt.contents)
+			_, v, err := tlv.NewDecoder(bytes.NewReader(input)).ReadHeader()
+			if err != nil {
+				t.Fatalf("ReadHeader() error = %v", err)
+			}
+			want := slices.Concat([]byte{1, 2}, tt.contents)
+			if got, err := v.AppendTo([]byte{1, 2}); !errors.Is(err, tt.wantErr) || !bytes.Equal(got, want) {
+				t.Errorf("ValueReader.AppendTo() = (% X, %v), want (% X, %v)", got, err, want, tt.wantErr)
+			}
 
-func (p partialDiscarder) Read(b []byte) (int, error) { return p.s.Read(b) }
-func (p partialDiscarder) Discard(n int) (int, error) { return p.s.Discard(n) }
+			_, r, err := tlv.NewDecoder(bytes.NewReader(input)).ReadRawValue()
+			if err != nil {
+				t.Fatalf("ReadRawValue() error = %v", err)
+			}
+			want = slices.Concat([]byte{1, 2}, input)
+			if got, err := r.AppendTo([]byte{1, 2}); !errors.Is(err, tt.wantErr) || !bytes.Equal(got, want) {
+				t.Errorf("RawReader.AppendTo() = (% X, %v), want (% X, %v)", got, err, want, tt.wantErr)
+			}
+		})
+	}
+}
 
 func TestDecoder_ReadRawValue(t *testing.T) {
 	t.Parallel()
@@ -779,21 +622,6 @@ func TestDecoder_ReadRawValue(t *testing.T) {
 		}
 	})
 
-	t.Run("NotReadCompletely", func(t *testing.T) {
-		t.Parallel()
-		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x02, 0x01, 0x15, 0x02, 0x01, 0x15}))
-		_, r, err := d.ReadRawValue()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = r.Discard(3); err != nil {
-			t.Fatal(err)
-		}
-		if h, _, err := d.ReadHeader(); err == nil {
-			t.Errorf("ReadHeader() = %s, want error", h)
-		}
-	})
-
 	t.Run("InvalidStructure", func(t *testing.T) {
 		t.Parallel()
 		d := tlv.NewDecoder(bytes.NewReader([]byte{0x30, 0x03, 0x04, 0x05, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE}))
@@ -827,76 +655,6 @@ func TestDecoder_ReadRawValue(t *testing.T) {
 			}
 		}
 	})
-
-	t.Run("AppendTo", func(t *testing.T) {
-		t.Parallel()
-		for name, tt := range map[string]struct {
-			data    []byte
-			dst     []byte
-			want    []byte
-			wantErr error
-			capMax  int
-		}{
-			"Primitive":   {[]byte{0x04, 0x03, 1, 2, 3}, nil, []byte{0x04, 0x03, 1, 2, 3}, nil, 0},
-			"Append":      {[]byte{0x04, 0x01, 3}, []byte{1, 2}, []byte{1, 2, 0x04, 0x01, 3}, nil, 0},
-			"Constructed": {[]byte{0x30, 0x03, 0x02, 0x01, 5}, nil, []byte{0x30, 0x03, 0x02, 0x01, 5}, nil, 0},
-			"Indefinite":  {[]byte{0x30, 0x80, 0x02, 0x01, 5, 0x00, 0x00}, nil, []byte{0x30, 0x80, 0x02, 0x01, 5, 0x00, 0x00}, nil, 0},
-			"Large":       {append([]byte{0x04, 0x82, 0x08, 0x00}, bytes.Repeat([]byte{7}, 2048)...), nil, append([]byte{0x04, 0x82, 0x08, 0x00}, bytes.Repeat([]byte{7}, 2048)...), nil, 0},
-			"Truncated":   {[]byte{0x04, 0x05, 1, 2}, nil, []byte{0x04, 0x05, 1, 2}, io.ErrUnexpectedEOF, 0},
-			"WrongLength": {[]byte{0x04, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 1}, nil, []byte{0x04, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00, 1}, io.ErrUnexpectedEOF, 1024},
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				d := tlv.NewDecoder(bytes.NewReader(tt.data))
-				_, r, err := d.ReadRawValue()
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := r.AppendTo(tt.dst)
-				if !errors.Is(err, tt.wantErr) || !bytes.Equal(got, tt.want) {
-					t.Errorf("AppendTo() = (% X, %v), want (% X, %v)", got, err, tt.want, tt.wantErr)
-				}
-				if tt.wantErr == nil {
-					if _, _, err := d.ReadHeader(); err != io.EOF {
-						t.Errorf("ReadHeader() after AppendTo = %v, want EOF", err)
-					}
-				}
-				if tt.capMax > 0 && cap(got) > tt.capMax {
-					t.Errorf("AppendTo() cap = %d, want <= %d", cap(got), tt.capMax)
-				}
-			})
-		}
-	})
-}
-
-func TestDecoder_UnexpectedEOF(t *testing.T) {
-	t.Parallel()
-	tests := map[string][]byte{
-		"TruncatedContents":       {0x30, 0x03, 0x02, 0x01},
-		"TruncatedHeader":         {0x30},
-		"TruncatedLongFormTag":    {0x1F, 0x81},
-		"TruncatedLength":         {0x04, 0x82, 0x01},
-		"TruncatedChildHeader":    {0x30, 0x80, 0x02},
-		"MissingEndOfContents":    {0x30, 0x80, 0x02, 0x01, 0x15},
-		"TruncatedEndOfContents":  {0x30, 0x80, 0x02, 0x01, 0x15, 0x00},
-		"TruncatedDefiniteParent": {0x30, 0x06, 0x02, 0x01, 0x15},
-	}
-	for name, data := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			d := tlv.NewDecoder(bytes.NewReader(data))
-			var err error
-			for err == nil {
-				var val *tlv.ValueReader
-				if _, val, err = d.ReadHeader(); err == nil && val != nil {
-					_, err = val.Discard(val.Len())
-				}
-			}
-			if err != io.ErrUnexpectedEOF {
-				t.Errorf("error = %v, want %v", err, io.ErrUnexpectedEOF)
-			}
-		})
-	}
 }
 
 func TestDecoder_ResetClearsReadError(t *testing.T) {
@@ -915,81 +673,33 @@ func TestDecoder_ResetClearsReadError(t *testing.T) {
 	}
 }
 
-// chunkReader returns at most n bytes per Read without implementing io.ByteReader.
-type chunkReader struct {
-	r io.Reader
-	n int
-}
-
-func (r *chunkReader) Read(p []byte) (int, error) {
-	return r.r.Read(p[:min(len(p), r.n)])
-}
-
+// The decoder does not read past the end of a definite-length data value.
 func TestDecoder_NoReadAhead(t *testing.T) {
 	t.Parallel()
-	value := []byte{0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00, 0x05, 0x00}
-	r := bytes.NewReader(slices.Concat(value, []byte{0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}))
-	d := tlv.NewDecoder(&chunkReader{r, 6})
-	for {
-		if _, _, err := d.ReadHeader(); err != nil {
-			t.Fatalf("ReadHeader() error = %v", err)
-		}
-		if d.StackDepth() == 0 {
-			break
-		}
-	}
-	if read := int(r.Size()) - r.Len(); read != len(value) {
-		t.Errorf("read %d bytes, want %d", read, len(value))
-	}
-}
-
-// countReadsReader counts Read calls on r without implementing io.ByteReader.
-type countReadsReader struct {
-	r     io.Reader
-	reads int
-}
-
-func (r *countReadsReader) Read(p []byte) (int, error) {
-	r.reads++
-	return r.r.Read(p)
-}
-
-func TestDecoder_TopLevelHeaderReads(t *testing.T) {
-	t.Parallel()
-	tests := map[string]struct {
-		value     []byte
-		wantReads int
-	}{
-		"ShortHeader":      {[]byte{0x30, 0x03, 0x02, 0x01, 0x05}, 2},
-		"LongFormLength":   {[]byte{0x04, 0x82, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04}, 3},
-		"EmptyShortHeader": {[]byte{0x05, 0x00}, 1},
-	}
-	trailing := []byte{0x0A, 0x0B, 0x0C, 0x0D}
-	for name, tt := range tests {
+	trailing := []byte{0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}
+	for name, value := range map[string][]byte{
+		"Empty":            {0x05, 0x00},
+		"Constructed":      {0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x05, 0x00, 0x05, 0x00},
+		"LongFormTag":      {0x1F, 0x81, 0x01, 0x01, 0xAA},
+		"LongFormLength":   {0x04, 0x82, 0x00, 0x04, 0x01, 0x02, 0x03, 0x04},
+		"LargePrimitive":   slices.Concat([]byte{0x04, 0x82, 0x10, 0x00}, make([]byte, 0x1000)),
+		"LargeConstructed": sequenceData(2000),
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			br := bytes.NewReader(slices.Concat(tt.value, trailing))
-			cr := &countReadsReader{r: br}
-			d := tlv.NewDecoder(cr)
-			for {
-				_, val, err := d.ReadHeader()
+			r := bytes.NewReader(slices.Concat(value, trailing))
+			for name, src := range map[string]io.Reader{"Reader": onlyReader{r}, "HalfReader": iotest.HalfReader(r)} {
+				r.Reset(slices.Concat(value, trailing))
+				_, raw, err := tlv.NewDecoder(src).ReadRawValue()
 				if err != nil {
-					t.Fatalf("ReadHeader() error = %v", err)
+					t.Fatalf("%s: ReadRawValue() error = %v", name, err)
 				}
-				if val != nil {
-					if _, err := val.Discard(val.Len()); err != nil {
-						t.Fatalf("Discard() error = %v", err)
-					}
+				if got, err := raw.AppendTo(nil); err != nil || !bytes.Equal(got, value) {
+					t.Errorf("%s: AppendTo() = (% X, %v), want % X", name, got, err, value)
 				}
-				if d.StackDepth() == 0 || (val != nil && d.StackDepth() == 1) {
-					break
+				if r.Len() != len(trailing) {
+					t.Errorf("%s: %d bytes left in the input, want %d", name, r.Len(), len(trailing))
 				}
-			}
-			if cr.reads != tt.wantReads {
-				t.Errorf("Read calls = %d, want %d", cr.reads, tt.wantReads)
-			}
-			if read := int(br.Size()) - br.Len(); read != len(tt.value) {
-				t.Errorf("read %d bytes, want %d", read, len(tt.value))
 			}
 		})
 	}

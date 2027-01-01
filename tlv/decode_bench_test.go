@@ -200,7 +200,7 @@ func BenchmarkSkip(b *testing.B) {
 		f    func(*bytes.Reader) io.Reader
 	}{
 		{"Seeker", func(r *bytes.Reader) io.Reader { return r }},
-		{"ByteReader", func(r *bytes.Reader) io.Reader { return byteReader{r} }},
+		{"ByteReader", func(r *bytes.Reader) io.Reader { return byteReader{r, r} }},
 		{"Buffered", func(r *bytes.Reader) io.Reader { return onlyReader{r} }},
 		{"BufferedSeeker", func(r *bytes.Reader) io.Reader { return readerSeeker{r, r} }},
 		{"Bufio", func(r *bytes.Reader) io.Reader { return bufio.NewReader(r) }},

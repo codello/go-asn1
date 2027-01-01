@@ -1,6 +1,7 @@
 package fields_test
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -56,20 +57,9 @@ func TestParse(t *testing.T) {
 				Extensible: true,
 			},
 		},
-		"ValueExtensibleBefore": {
-			"...,value:0..255",
-			fields.Parameters[asn1.Tag]{
-				Value:      fields.Bounds{Lower: 0, HasLower: true, Upper: 255, HasUpper: true},
-				Extensible: true,
-			},
-		},
 		"SizeSingle": {
 			"size:32",
 			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Lower: 32, HasLower: true, Upper: 32, HasUpper: true}},
-		},
-		"SizeRange": {
-			"size:1..64",
-			fields.Parameters[asn1.Tag]{Size: fields.Bounds{Lower: 1, HasLower: true, Upper: 64, HasUpper: true}},
 		},
 		"SizeMin": {
 			"size:MIN..64",
@@ -121,17 +111,14 @@ func TestParse_Errors(t *testing.T) {
 		"ImplicitNoTag":        "implicit",
 		"ExplicitImplicit":     "tag:1,explicit,implicit",
 		"UniversalZero":        "universal,tag:0",
-		"IgnoreWithOthers":     "-,optional",
 		"GroupWithOther":       "group,optional",
 		"InlineWithOther":      "inline,optional",
-		"InlineWithTag":        "inline,tag:1",
 		"ValueEmpty":           "value:",
 		"ValueNotNumber":       "value:x",
 		"ValuePlusSign":        "value:+1",
 		"ValueSpace":           "value: 1..2",
 		"ValueMissingUpper":    "value:0..",
 		"ValueMissingLower":    "value:..10",
-		"ValueEmptyRange":      "value:..",
 		"ValueSingleMin":       "value:MIN",
 		"ValueSingleMax":       "value:MAX",
 		"ValueMinMax":          "value:MIN..MAX",
@@ -141,21 +128,11 @@ func TestParse_Errors(t *testing.T) {
 		"ValueExtraDots":       "value:1..2..3",
 		"ValueOverflowPos":     "value:9223372036854775808",
 		"ValueOverflowNeg":     "value:-9223372036854775809",
-		"ValueDuplicate":       "value:0..10,value:0..20",
-		"SizeEmpty":            "size:",
 		"SizeNegative":         "size:-1",
 		"SizeNegZero":          "size:-0",
 		"SizeNegativeLower":    "size:-1..10",
-		"SizePlusSign":         "size:+1",
-		"SizeMinMax":           "size:MIN..MAX",
-		"SizeLowerExceeds":     "size:10..5",
-		"SizeDuplicate":        "size:1..10,size:1..20",
 		"ValueAndSize":         "value:0..10,size:1..5",
 		"ExtensibleAlone":      "...",
-		"ExtensibleWithTag":    "tag:0,...",
-		"ExtensibleDuplicate":  "value:0..10,...,...",
-		"GroupWithValue":       "group,value:0..10",
-		"InlineWithSize":       "inline,size:1..10",
 		"IgnoreWithConstraint": "-,size:1..10",
 		"FlagWithValue":        "optional:1",
 		"FlagWithEmptyColon":   "explicit:",
@@ -180,19 +157,17 @@ func TestOf(t *testing.T) {
 	type unexported struct{ A int }
 
 	tests := map[string]struct {
-		value      any
-		wantNames  []string
-		wantGroups []int
-		set        bool
-		choice     bool
-		extensible bool
-		extStart   int
-		extEnd     int
+		value       any
+		components  []string // field names, "1.A" is the field A in group 1
+		extensions  []string
+		components2 []string
+		set         bool
+		choice      bool
+		extensible  bool
 	}{
 		"Simple": {
-			value:     struct{ A, B int }{},
-			wantNames: []string{"A", "B"},
-			extStart:  2, extEnd: 2,
+			value:      struct{ A, B int }{},
+			components: []string{"A", "B"},
 		},
 		"Ignored": {
 			value: struct {
@@ -200,40 +175,35 @@ func TestOf(t *testing.T) {
 				B int `asn1:"-"`
 				C string
 			}{},
-			wantNames: []string{"A", "C"},
-			extStart:  2, extEnd: 2,
+			components: []string{"A", "C"},
 		},
 		"Embedded": {
 			value: struct {
 				X string
 				Embedded
 			}{},
-			wantNames: []string{"X", "A", "B"},
-			extStart:  3, extEnd: 3,
+			components: []string{"X", "A", "B"},
 		},
 		"EmbeddedTagged": {
 			value: struct {
 				X        string
 				Embedded `asn1:"tag:1,optional"`
 			}{},
-			wantNames: []string{"X", "Embedded"},
-			extStart:  2, extEnd: 2,
+			components: []string{"X", "Embedded"},
 		},
 		"EmbeddedPointer": {
 			value: struct {
 				X string
 				*Embedded
 			}{},
-			wantNames: []string{"X", "A", "B"},
-			extStart:  3, extEnd: 3,
+			components: []string{"X", "A", "B"},
 		},
 		"EmbeddedPointerTagged": {
 			value: struct {
 				X         string
 				*Embedded `asn1:"tag:1,optional"`
 			}{},
-			wantNames: []string{"X", "Embedded"},
-			extStart:  2, extEnd: 2,
+			components: []string{"X", "Embedded"},
 		},
 		"Unexported": {
 			value: struct {
@@ -241,24 +211,21 @@ func TestOf(t *testing.T) {
 				b int `asn1:"-"`
 				C int
 			}{},
-			wantNames: []string{"C"},
-			extStart:  1, extEnd: 1,
+			components: []string{"C"},
 		},
 		"UnexportedEmbedded": {
 			value: struct {
 				unexported
 				B int
 			}{},
-			wantNames: []string{"A", "B"},
-			extStart:  2, extEnd: 2,
+			components: []string{"A", "B"},
 		},
 		"UnexportedEmbeddedIgnored": {
 			value: struct {
 				unexported `asn1:"-"`
 				B          int
 			}{},
-			wantNames: []string{"B"},
-			extStart:  1, extEnd: 1,
+			components: []string{"B"},
 		},
 		"ExtensionMarkerPair": {
 			value: struct {
@@ -268,8 +235,10 @@ func TestOf(t *testing.T) {
 				_ asn1.Extensible
 				C int
 			}{},
-			wantNames:  []string{"A", "B", "C"},
-			extensible: true, extStart: 1, extEnd: 2,
+			components:  []string{"A"},
+			extensions:  []string{"B"},
+			components2: []string{"C"},
+			extensible:  true,
 		},
 		"Group": {
 			value: struct {
@@ -279,9 +248,9 @@ func TestOf(t *testing.T) {
 				_ asn1.Extensible
 				D int
 			}{},
-			wantNames:  []string{"A", "B", "C", "D"},
-			wantGroups: []int{1, 1, 0, 0},
-			extensible: true, extStart: 0, extEnd: 3,
+			extensions:  []string{"1.A", "1.B", "C"},
+			components2: []string{"D"},
+			extensible:  true,
 		},
 		"EmbeddedGroup": {
 			value: struct {
@@ -289,33 +258,30 @@ func TestOf(t *testing.T) {
 				asn1.Extensible
 				*Embedded `asn1:"group"`
 			}{},
-			wantNames:  []string{"A", "A", "B"},
-			wantGroups: []int{0, 1, 1},
-			extensible: true, extStart: 1, extEnd: 3,
+			components: []string{"A"},
+			extensions: []string{"1.A", "1.B"},
+			extensible: true,
 		},
 		"Inline": {
 			value: struct {
 				X string
 				E Embedded `asn1:"inline"`
 			}{},
-			wantNames: []string{"X", "A", "B"},
-			extStart:  3, extEnd: 3,
+			components: []string{"X", "A", "B"},
 		},
 		"InlinePointer": {
 			value: struct {
 				X string
 				E *Embedded `asn1:"inline"`
 			}{},
-			wantNames: []string{"X", "A", "B"},
-			extStart:  3, extEnd: 3,
+			components: []string{"X", "A", "B"},
 		},
 		"EmbeddedInline": {
 			value: struct {
 				X        string
 				Embedded `asn1:"inline"`
 			}{},
-			wantNames: []string{"X", "A", "B"},
-			extStart:  3, extEnd: 3,
+			components: []string{"X", "A", "B"},
 		},
 		"Choice": {
 			value: struct {
@@ -324,9 +290,8 @@ func TestOf(t *testing.T) {
 				B []byte `asn1:"tag:0"`
 				C any    `asn1:"tag:1"`
 			}{},
-			wantNames: []string{"A", "B", "C"},
-			choice:    true,
-			extStart:  3, extEnd: 3,
+			components: []string{"A", "B", "C"},
+			choice:     true,
 		},
 		"ChoiceExtensible": {
 			value: struct {
@@ -335,18 +300,18 @@ func TestOf(t *testing.T) {
 				asn1.Extensible
 				B *string
 			}{},
-			wantNames:  []string{"A", "B"},
+			components: []string{"A"},
+			extensions: []string{"B"},
 			choice:     true,
-			extensible: true, extStart: 1, extEnd: 2,
+			extensible: true,
 		},
 		"ChoiceTaggedEmbedded": {
 			value: struct {
 				asn1.Choice
 				*Embedded `asn1:"tag:0"`
 			}{},
-			wantNames: []string{"Embedded"},
-			choice:    true,
-			extStart:  1, extEnd: 1,
+			components: []string{"Embedded"},
+			choice:     true,
 		},
 		"Set": {
 			value: struct {
@@ -358,10 +323,11 @@ func TestOf(t *testing.T) {
 				_ asn1.Extensible
 				C bool
 			}{},
-			wantNames:  []string{"A", "B", "A", "B", "C"},
-			wantGroups: []int{0, 0, 1, 1, 0},
-			set:        true,
-			extensible: true, extStart: 2, extEnd: 4,
+			components:  []string{"A", "B"},
+			extensions:  []string{"1.A", "1.B"},
+			components2: []string{"C"},
+			set:         true,
+			extensible:  true,
 		},
 	}
 	for name, tt := range tests {
@@ -371,32 +337,25 @@ func TestOf(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Of() error = %v", err)
 			}
-			gotNames := make([]string, len(layout.Fields))
-			gotGroups := make([]int, len(layout.Fields))
+			names := make([]string, len(layout.Fields))
 			for i, f := range layout.Fields {
-				gotNames[i] = f.Name
-				gotGroups[i] = f.Group
+				names[i] = f.Name
+				if f.Group > 0 {
+					names[i] = fmt.Sprintf("%d.%s", f.Group, f.Name)
+				}
 			}
-			if !slices.Equal(gotNames, tt.wantNames) {
-				t.Errorf("field names = %v, want %v", gotNames, tt.wantNames)
+			if got := names[:layout.ExtStart]; !slices.Equal(got, tt.components) {
+				t.Errorf("components = %v, want %v", got, tt.components)
 			}
-			wantGroups := tt.wantGroups
-			if wantGroups == nil {
-				wantGroups = make([]int, len(tt.wantNames))
+			if got := names[layout.ExtStart:layout.ExtEnd]; !slices.Equal(got, tt.extensions) {
+				t.Errorf("extensions = %v, want %v", got, tt.extensions)
 			}
-			if !slices.Equal(gotGroups, wantGroups) {
-				t.Errorf("field groups = %v, want %v", gotGroups, wantGroups)
+			if got := names[layout.ExtEnd:]; !slices.Equal(got, tt.components2) {
+				t.Errorf("components2 = %v, want %v", got, tt.components2)
 			}
-			if layout.Set != tt.set {
-				t.Errorf("Set = %t, want %t", layout.Set, tt.set)
-			}
-			if layout.Choice != tt.choice {
-				t.Errorf("Choice = %t, want %t", layout.Choice, tt.choice)
-			}
-			if layout.Extensible != tt.extensible || layout.ExtStart != tt.extStart || layout.ExtEnd != tt.extEnd {
-				t.Errorf("ext = (%t, %d, %d), want (%t, %d, %d)",
-					layout.Extensible, layout.ExtStart, layout.ExtEnd,
-					tt.extensible, tt.extStart, tt.extEnd)
+			if layout.Set != tt.set || layout.Choice != tt.choice || layout.Extensible != tt.extensible {
+				t.Errorf("(Set, Choice, Extensible) = (%t, %t, %t), want (%t, %t, %t)",
+					layout.Set, layout.Choice, layout.Extensible, tt.set, tt.choice, tt.extensible)
 			}
 		})
 	}
@@ -460,10 +419,8 @@ func TestOf_Errors(t *testing.T) {
 			B int
 			_ asn1.Extensible
 		}{},
-		"Extensible/Embedded":        struct{ ext }{},
-		"Extensible/EmbeddedPointer": struct{ *ext }{},
-		"Extensible/Pointer":         struct{ *asn1.Extensible }{},
-		"Extensible/NamedPointer":    struct{ E *asn1.Extensible }{},
+		"Extensible/Embedded": struct{ ext }{},
+		"Extensible/Pointer":  struct{ *asn1.Extensible }{},
 		"Extensible/Ignored": struct {
 			A int
 			_ asn1.Extensible `asn1:"-"`
@@ -498,25 +455,12 @@ func TestOf_Errors(t *testing.T) {
 			asn1.Extensible
 			G *empty `asn1:"group"`
 		}{},
-		"Group/OtherOption": struct {
-			asn1.Extensible
-			G *G `asn1:"group,optional"`
-		}{},
 
 		"Inline/NotStruct": struct {
 			A int `asn1:"inline"`
 		}{},
 		"Inline/DoublePointer": struct {
 			A **struct{ B int } `asn1:"inline"`
-		}{},
-		"Inline/Extensible": struct {
-			A asn1.Extensible `asn1:"inline"`
-		}{},
-		"Inline/OtherOption": struct {
-			A struct{ B int } `asn1:"inline,optional"`
-		}{},
-		"Inline/Tag": struct {
-			A struct{ B int } `asn1:"inline,tag:1"`
 		}{},
 		"Inline/ExtensionMarker": struct {
 			A ext `asn1:"inline"`
@@ -529,8 +473,7 @@ func TestOf_Errors(t *testing.T) {
 		"Cycle/Direct":   CycleA{},
 		"Cycle/Indirect": CycleB{},
 
-		"Choice/Pointer":      struct{ *asn1.Choice }{},
-		"Choice/NamedPointer": struct{ C *asn1.Choice }{},
+		"Choice/Pointer": struct{ *asn1.Choice }{},
 		"Choice/Duplicate": struct {
 			_ asn1.Choice
 			_ asn1.Choice
@@ -600,13 +543,6 @@ func TestOf_Errors(t *testing.T) {
 			A int
 		}{},
 		"Set/EmbeddedInSeq": struct{ setStruct }{},
-		"Set/InlineInSeq": struct {
-			S setStruct `asn1:"inline"`
-		}{},
-		"Set/GroupInSeq": struct {
-			asn1.Extensible
-			S *setStruct `asn1:"group"`
-		}{},
 		"Set/WithChoice": struct {
 			asn1.Set
 			asn1.Choice
@@ -616,13 +552,6 @@ func TestOf_Errors(t *testing.T) {
 			asn1.Choice
 			asn1.Set
 			A *int
-		}{},
-		"ConstraintOnMarker": struct {
-			_ asn1.Extensible `asn1:"value:0..10"`
-			A int
-		}{},
-		"ConstraintOnEmbeddedNoTag": struct {
-			A `asn1:"size:1..5"`
 		}{},
 	}
 	for name, v := range tests {

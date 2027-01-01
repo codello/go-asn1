@@ -16,7 +16,8 @@ import (
 // errTest is a sentinel error used across BER test cases.
 var errTest = errors.New("test error")
 
-// testCase describes a value of type T and its encoding.
+// testCase describes a value of type T and its encoding. If T is an interface
+// type, the dynamic type of val is the type to decode into.
 type testCase[T any] struct {
 	val     T
 	data    []byte
@@ -55,8 +56,8 @@ func testDecode[T any](t *testing.T, tests map[string]testCase[T]) {
 	for name, tc := range tests {
 		t.Run("Decode/"+name, func(t *testing.T) {
 			t.Parallel()
-			var got T
-			err := ber.Unmarshal(tc.data, &got, tc.opts...)
+			dst := reflect.New(reflect.TypeOf(tc.val))
+			err := ber.Unmarshal(tc.data, dst.Interface(), tc.opts...)
 			if tc.wantErr != nil {
 				if !errors.As(err, tc.wantErr) {
 					t.Errorf("Unmarshal() error = %v, want %T", err, tc.wantErr)
@@ -66,14 +67,15 @@ func testDecode[T any](t *testing.T, tests map[string]testCase[T]) {
 			if err != nil {
 				t.Fatalf("Unmarshal() error = %v", err)
 			}
+			got := dst.Elem().Interface()
 			var equal bool
 			switch want := any(tc.val).(type) {
 			case float64: // NaN and negative zero
-				equal = math.Float64bits(any(got).(float64)) == math.Float64bits(want)
+				equal = math.Float64bits(got.(float64)) == math.Float64bits(want)
 			case *big.Int:
-				equal = any(got).(*big.Int).Cmp(want) == 0
+				equal = got.(*big.Int).Cmp(want) == 0
 			case *big.Float:
-				got := any(got).(*big.Float)
+				got := got.(*big.Float)
 				equal = got.Cmp(want) == 0 && got.Signbit() == want.Signbit()
 			default:
 				equal = reflect.DeepEqual(got, tc.val)

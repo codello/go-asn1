@@ -1,9 +1,6 @@
 package ber_test
 
 import (
-	"bytes"
-	"errors"
-	"reflect"
 	"testing"
 
 	"codello.dev/asn1"
@@ -78,7 +75,7 @@ func TestSet_Order(t *testing.T) {
 	}
 	v := classSet{Priv: 5, Ctx1: 4, Ctx0: 3, App2: 2, Univ: 1}
 
-	berWant := []byte{
+	unsorted := []byte{
 		0x31, 0x0F,
 		0xC0, 0x01, 0x05, // [PRIVATE 0]
 		0x81, 0x01, 0x04, // [1]
@@ -104,43 +101,26 @@ func TestSet_Order(t *testing.T) {
 		0x00, 0x00,
 	}
 
-	// BER permits any component order on encode and decodes any order.
+	der, cer := []asn1.Option{ber.DER}, []asn1.Option{ber.CER}
+	testCodec(t, map[string]testCase[classSet]{
+		"DER": {val: v, data: derWant, opts: der},
+		"CER": {val: v, data: cerWant, opts: cer},
+	})
+	testDecode(t, map[string]testCase[classSet]{
+		"BERCanonical": {val: v, data: derWant},
+		"BERUnsorted":  {val: v, data: unsorted},
+		"DERUnsorted":  {data: unsorted, opts: der, wantErr: new(*ber.SyntaxError)},
+		"DERAnyOrder":  {val: v, data: unsorted, opts: []asn1.Option{ber.DER, ber.WithSetOrder(ber.SetOrderAny)}},
+	})
+
+	// BER permits any order, so only the result of decoding is checked.
 	got, err := ber.Marshal(v)
 	if err != nil {
-		t.Fatalf("BER Marshal() error = %v", err)
-	}
-	for name, data := range map[string][]byte{"Marshaled": got, "DeclOrder": berWant, "CanonicalOrder": derWant} {
-		var dst classSet
-		if err := ber.Unmarshal(data, &dst); err != nil || dst != v {
-			t.Errorf("BER Unmarshal(%s) = (%+v, %v), want %+v", name, dst, err, v)
-		}
-	}
-
-	// DER sorts by canonical tag order and rejects out-of-order input unless disabled.
-	got, err = ber.Marshal(v, ber.DER)
-	if err != nil || !bytes.Equal(got, derWant) {
-		t.Fatalf("DER Marshal() = (% X, %v), want % X", got, err, derWant)
+		t.Fatalf("Marshal() error = %v", err)
 	}
 	var dst classSet
-	if err := ber.Unmarshal(derWant, &dst, ber.DER); err != nil || dst != v {
-		t.Errorf("DER Unmarshal(canonical) = (%+v, %v), want %+v", dst, err, v)
-	}
-	if err := ber.Unmarshal(berWant, &dst, ber.DER); !errors.As(err, new(*ber.SyntaxError)) {
-		t.Errorf("DER Unmarshal(unsorted) error = %v, want SyntaxError", err)
-	}
-	dst = classSet{}
-	if err := ber.Unmarshal(berWant, &dst, ber.DER, ber.WithSetOrder(ber.SetOrderAny)); err != nil || dst != v {
-		t.Errorf("DER+SetOrderAny Unmarshal(unsorted) = (%+v, %v), want %+v", dst, err, v)
-	}
-
-	// CER sorts by canonical tag order as well.
-	got, err = ber.Marshal(v, ber.CER)
-	if err != nil || !bytes.Equal(got, cerWant) {
-		t.Fatalf("CER Marshal() = (% X, %v), want % X", got, err, cerWant)
-	}
-	dst = classSet{}
-	if err := ber.Unmarshal(cerWant, &dst, ber.CER); err != nil || dst != v {
-		t.Errorf("CER Unmarshal(canonical) = (%+v, %v), want %+v", dst, err, v)
+	if err := ber.Unmarshal(got, &dst); err != nil || dst != v {
+		t.Errorf("Unmarshal(Marshal()) = (%+v, %v), want %+v", dst, err, v)
 	}
 }
 
@@ -162,15 +142,6 @@ func TestSet_UntaggedChoiceOrder(t *testing.T) {
 		0x83, 0x01, 0x01, // A: [3] 1
 		0x85, 0x01, 0x03, // E.F.G: [5] 3
 	}
-	got, err := ber.Marshal(v, ber.DER)
-	if err != nil || !bytes.Equal(got, derWant) {
-		t.Fatalf("DER Marshal() = (% X, %v), want % X", got, err, derWant)
-	}
-	var dst x690ExampleSet
-	if err := ber.Unmarshal(derWant, &dst, ber.DER); err != nil || !reflect.DeepEqual(dst, v) {
-		t.Errorf("DER Unmarshal() = (%+v, %v), want %+v", dst, err, v)
-	}
-
 	// CER (9.3) orders by smallest possible tag: E (min [0]), B ([1]), A ([3]).
 	cerWant := []byte{
 		0x31, 0x80,
@@ -179,125 +150,75 @@ func TestSet_UntaggedChoiceOrder(t *testing.T) {
 		0x83, 0x01, 0x01, // A: [3] 1
 		0x00, 0x00,
 	}
-	got, err = ber.Marshal(v, ber.CER)
-	if err != nil || !bytes.Equal(got, cerWant) {
-		t.Fatalf("CER Marshal() = (% X, %v), want % X", got, err, cerWant)
-	}
-	dst = x690ExampleSet{}
-	if err := ber.Unmarshal(cerWant, &dst, ber.CER); err != nil || !reflect.DeepEqual(dst, v) {
-		t.Errorf("CER Unmarshal() = (%+v, %v), want %+v", dst, err, v)
-	}
+	testCodec(t, map[string]testCase[x690ExampleSet]{
+		"DER": {val: v, data: derWant, opts: []asn1.Option{ber.DER}},
+		"CER": {val: v, data: cerWant, opts: []asn1.Option{ber.CER}},
+	})
 
-	// Cross-check: DER rejects CER order ([5], [1], [3]) and CER rejects DER order ([1], [3], [5]).
 	cerDefinite := []byte{
 		0x31, 0x0B,
 		0x85, 0x01, 0x03,
 		0xA1, 0x03, 0x82, 0x01, 0x02,
 		0x83, 0x01, 0x01,
 	}
-	if err := ber.Unmarshal(cerDefinite, new(x690ExampleSet), ber.DER); !errors.As(err, new(*ber.SyntaxError)) {
-		t.Errorf("DER Unmarshal(CER order) error = %v, want SyntaxError", err)
-	}
-	if err := ber.Unmarshal(derWant, new(x690ExampleSet), ber.WithSetOrder(ber.SetOrderCER)); !errors.As(err, new(*ber.SyntaxError)) {
-		t.Errorf("CER Unmarshal(DER order) error = %v, want SyntaxError", err)
-	}
+	testDecode(t, map[string]testCase[x690ExampleSet]{
+		"CEROrderInDER": {data: cerDefinite, opts: []asn1.Option{ber.DER}, wantErr: new(*ber.SyntaxError)},
+		"DEROrderInCER": {data: derWant, opts: []asn1.Option{ber.WithSetOrder(ber.SetOrderCER)}, wantErr: new(*ber.SyntaxError)},
+	})
 }
 
-func TestSet_OptionalDefaultAndExtensions(t *testing.T) {
+func TestSet_Default(t *testing.T) {
 	t.Parallel()
-	t.Run("Default", func(t *testing.T) {
-		t.Parallel()
-		// Absent root and non-grouped extension defaults are omitted on encode and restored on decode;
-		// absent extension group stays nil.
-		v := setWithDefault{Flag: true, Num: 9, Ext: 7}
-		got, err := ber.Marshal(v, ber.DER)
-		want := []byte{0x31, 0x03, 0x80, 0x01, 0x09}
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("Marshal() = (% X, %v), want % X", got, err, want)
-		}
-		var dst setWithDefault
-		if err := ber.Unmarshal(want, &dst, ber.DER); err != nil || !reflect.DeepEqual(dst, v) {
-			t.Errorf("Unmarshal() = (%+v, %v), want %+v", dst, err, v)
-		}
-
-		// Present extension group populates its absent DEFAULT member.
-		withGrp := []byte{0x31, 0x06, 0x80, 0x01, 0x09, 0x8A, 0x01, 0x05}
-		dst = setWithDefault{}
-		wantGrp := setWithDefault{Flag: true, Num: 9, Ext: 7, Grp: &setExtGroupDefault{G1: 5, G2: 42}}
-		if err := ber.Unmarshal(withGrp, &dst, ber.DER); err != nil || !reflect.DeepEqual(dst, wantGrp) {
-			t.Errorf("Unmarshal(withGrp) = (%+v, %v), want %+v", dst, err, wantGrp)
-		}
+	der := []asn1.Option{ber.DER}
+	testCodec(t, map[string]testCase[setWithDefault]{
+		// The DEFAULT value of an absent extension addition group is not used.
+		"Absent": {val: setWithDefault{Flag: true, Num: 9, Ext: 7}, data: []byte{0x31, 0x03, 0x80, 0x01, 0x09}, opts: der},
+		"Group": {val: setWithDefault{Flag: true, Num: 9, Ext: 7, Grp: &setExtGroupDefault{G1: 5, G2: 42}},
+			data: []byte{0x31, 0x06, 0x80, 0x01, 0x09, 0x8A, 0x01, 0x05}, opts: der},
 	})
+}
 
-	t.Run("ExtensionsAndGroups", func(t *testing.T) {
-		t.Parallel()
-		type extGroup struct {
-			G1 int  `asn1:"tag:10"`
-			G2 *int `asn1:"tag:11,optional"`
-			G3 int  `asn1:"tag:12"`
-		}
-		type extSet struct {
-			asn1.Set
-			A int  `asn1:"tag:2"`
-			B *int `asn1:"tag:1,optional"`
-			_ asn1.Extensible
-			E *int      `asn1:"tag:5"`
-			G *extGroup `asn1:"group"`
-			_ asn1.Extensible
-			C int `asn1:"tag:3"`
-		}
+func TestSet_Extensible(t *testing.T) {
+	t.Parallel()
+	type extGroup struct {
+		G1 int  `asn1:"tag:10"`
+		G2 *int `asn1:"tag:11,optional"`
+		G3 int  `asn1:"tag:12"`
+	}
+	type extSet struct {
+		asn1.Set
+		A int  `asn1:"tag:2"`
+		B *int `asn1:"tag:1,optional"`
+		_ asn1.Extensible
+		E *int      `asn1:"tag:5"`
+		G *extGroup `asn1:"group"`
+		_ asn1.Extensible
+		C int `asn1:"tag:3"`
+	}
+	unknownLast := []byte{0x31, 0x0A, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04, 0x9F, 0x63, 0x01, 0xFF}
+	unknownFirst := []byte{0x31, 0x0A, 0x9F, 0x63, 0x01, 0xFF, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04}
+	der := []asn1.Option{ber.DER}
+	testDecode(t, map[string]testCase[extSet]{
+		"Interleaved": {
+			val: extSet{A: 2, E: new(5), G: &extGroup{G1: 1, G3: 3}, C: 4},
+			data: []byte{
+				0x31, 0x13,
+				0x8C, 0x01, 0x03, // G3 [12]
+				0x83, 0x01, 0x04, // C [3]
+				0x9F, 0x63, 0x01, 0xFF, // unknown [99]
+				0x8A, 0x01, 0x01, // G1 [10]
+				0x82, 0x01, 0x02, // A [2]
+				0x85, 0x01, 0x05, // E [5]
+			},
+		},
+		"OnlyRoot":         {val: extSet{A: 2, C: 4}, data: []byte{0x31, 0x06, 0x83, 0x01, 0x04, 0x82, 0x01, 0x02}},
+		"IncompleteGroup":  {data: []byte{0x31, 0x09, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04, 0x8A, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"DuplicateUnknown": {data: []byte{0x31, 0x0E, 0x82, 0x01, 0x02, 0x9F, 0x63, 0x01, 0x01, 0x83, 0x01, 0x04, 0x9F, 0x63, 0x01, 0x02}, wantErr: new(*ber.SyntaxError)},
 
-		// Interleaved root, extensions, group members, unknown extension [99], and root2.
-		wire := []byte{
-			0x31, 0x13,
-			0x8C, 0x01, 0x03, // G3 [12]
-			0x83, 0x01, 0x04, // C [3]
-			0x9F, 0x63, 0x01, 0xFF, // unknown [99]
-			0x8A, 0x01, 0x01, // G1 [10]
-			0x82, 0x01, 0x02, // A [2]
-			0x85, 0x01, 0x05, // E [5]
-		}
-		var dst extSet
-		if err := ber.Unmarshal(wire, &dst); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		want := extSet{A: 2, E: new(5), G: &extGroup{G1: 1, G3: 3}, C: 4}
-		if !reflect.DeepEqual(dst, want) {
-			t.Errorf("Unmarshal() = %+v, want %+v", dst, want)
-		}
-
-		// Absent extension group leaves pointer nil.
-		minimal := []byte{0x31, 0x06, 0x83, 0x01, 0x04, 0x82, 0x01, 0x02}
-		dst = extSet{}
-		if err := ber.Unmarshal(minimal, &dst); err != nil || dst.G != nil || dst.A != 2 || dst.C != 4 {
-			t.Errorf("Unmarshal(minimal) = (%+v, %v), want A=2 C=4 G=nil", dst, err)
-		}
-
-		// Incomplete extension group returns StructuralError.
-		incomplete := []byte{0x31, 0x09, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04, 0x8A, 0x01, 0x01}
-		if err := ber.Unmarshal(incomplete, new(extSet)); !errors.As(err, new(*ber.StructuralError)) {
-			t.Errorf("Unmarshal(incomplete group) error = %v, want StructuralError", err)
-		}
-
-		// Duplicate unknown extension tag is rejected in BER, CER, and DER.
-		dupUnknown := []byte{0x31, 0x0E, 0x82, 0x01, 0x02, 0x9F, 0x63, 0x01, 0x01, 0x83, 0x01, 0x04, 0x9F, 0x63, 0x01, 0x02}
-		if err := ber.Unmarshal(dupUnknown, new(extSet)); !errors.As(err, new(*ber.SyntaxError)) {
-			t.Errorf("Unmarshal(duplicate unknown ext) error = %v, want SyntaxError", err)
-		}
-
-		// DER enforces order on unknown extension tags; CER allows an unknown
-		// extension before a lower-tagged known component (it may be an untagged CHOICE).
-		derUnknownOrdered := []byte{0x31, 0x0A, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04, 0x9F, 0x63, 0x01, 0xFF}
-		if err := ber.Unmarshal(derUnknownOrdered, new(extSet), ber.DER); err != nil {
-			t.Errorf("DER Unmarshal(ordered unknown ext) error = %v", err)
-		}
-		derUnknownUnordered := []byte{0x31, 0x0A, 0x9F, 0x63, 0x01, 0xFF, 0x82, 0x01, 0x02, 0x83, 0x01, 0x04}
-		if err := ber.Unmarshal(derUnknownUnordered, new(extSet), ber.DER); !errors.As(err, new(*ber.SyntaxError)) {
-			t.Errorf("DER Unmarshal(unordered unknown ext) error = %v, want SyntaxError", err)
-		}
-		if err := ber.Unmarshal(derUnknownUnordered, new(extSet), ber.WithSetOrder(ber.SetOrderCER)); err != nil {
-			t.Errorf("CER Unmarshal(unknown ext before lower known tag) error = %v", err)
-		}
+		"DERUnknown":         {val: extSet{A: 2, C: 4}, data: unknownLast, opts: der},
+		"DERUnknownUnsorted": {data: unknownFirst, opts: der, wantErr: new(*ber.SyntaxError)},
+		// An unknown component can be an untagged CHOICE with a smaller tag.
+		"CERUnknown": {val: extSet{A: 2, C: 4}, data: unknownFirst, opts: []asn1.Option{ber.WithSetOrder(ber.SetOrderCER)}},
 	})
 }
 
@@ -308,22 +229,10 @@ func TestSet_Errors(t *testing.T) {
 		A int `asn1:"tag:0"`
 		B int `asn1:"tag:1"`
 	}
-
-	tests := map[string]struct {
-		data    []byte
-		wantErr any // target for errors.As
-	}{
-		"Primitive":     {[]byte{0x11, 0x00}, new(*ber.SyntaxError)},
-		"Duplicate":     {[]byte{0x31, 0x06, 0x80, 0x01, 0x01, 0x80, 0x01, 0x02}, new(*ber.SyntaxError)},
-		"Missing":       {[]byte{0x31, 0x03, 0x80, 0x01, 0x01}, new(*ber.StructuralError)},
-		"UnexpectedTag": {[]byte{0x31, 0x09, 0x80, 0x01, 0x01, 0x81, 0x01, 0x02, 0x82, 0x01, 0x03}, new(*ber.StructuralError)},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			if err := ber.Unmarshal(tt.data, new(simpleSet)); !errors.As(err, tt.wantErr) {
-				t.Errorf("Unmarshal() error = %v, want %T", err, tt.wantErr)
-			}
-		})
-	}
+	testDecode(t, map[string]testCase[simpleSet]{
+		"Primitive":     {data: []byte{0x11, 0x00}, wantErr: new(*ber.SyntaxError)},
+		"Duplicate":     {data: []byte{0x31, 0x06, 0x80, 0x01, 0x01, 0x80, 0x01, 0x02}, wantErr: new(*ber.SyntaxError)},
+		"Missing":       {data: []byte{0x31, 0x03, 0x80, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"UnexpectedTag": {data: []byte{0x31, 0x09, 0x80, 0x01, 0x01, 0x81, 0x01, 0x02, 0x82, 0x01, 0x03}, wantErr: new(*ber.StructuralError)},
+	})
 }

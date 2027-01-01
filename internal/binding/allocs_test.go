@@ -13,9 +13,6 @@ import (
 
 func assertZeroAllocs(t *testing.T, f func()) {
 	t.Helper()
-	if testing.CoverMode() != "" {
-		t.Skip("allocation assertions skipped with coverage enabled")
-	}
 	if n := testing.AllocsPerRun(100, f); n != 0 {
 		t.Errorf("allocs = %v, want 0", n)
 	}
@@ -23,6 +20,9 @@ func assertZeroAllocs(t *testing.T, f func()) {
 
 //nolint:paralleltest // testing.AllocsPerRun measures global heap allocations and cannot run in parallel.
 func TestAllocs(t *testing.T) {
+	if testing.CoverMode() != "" {
+		t.Skip("allocation assertions skipped with coverage enabled")
+	}
 	type S struct {
 		A int
 		B bool
@@ -32,9 +32,6 @@ func TestAllocs(t *testing.T) {
 
 	t.Run("BindEncode", func(t *testing.T) {
 		rv := reflect.ValueOf(&S{A: 1, B: true, C: "x"})
-		if _, err := c.BindEncode(rv, options.TypeOptions{}); err != nil {
-			t.Fatal(err)
-		}
 		assertZeroAllocs(t, func() {
 			if _, err := c.BindEncode(rv, options.TypeOptions{}); err != nil {
 				t.Fatal(err)
@@ -45,9 +42,6 @@ func TestAllocs(t *testing.T) {
 	t.Run("BindDecode", func(t *testing.T) {
 		var s S
 		rv := reflect.ValueOf(&s)
-		if _, _, err := c.BindDecode(rv, options.TypeOptions{}); err != nil {
-			t.Fatal(err)
-		}
 		assertZeroAllocs(t, func() {
 			if _, _, err := c.BindDecode(rv, options.TypeOptions{}); err != nil {
 				t.Fatal(err)

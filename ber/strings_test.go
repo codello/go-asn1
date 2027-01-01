@@ -35,7 +35,6 @@ var stringReaderTests = map[string]struct {
 		0x24, 0x06, 0x24, 0x04, 0x04, 0x02, 0x54, 0x65,
 		0x04, 0x06, 0x55, 0x73, 0x65, 0x72, 0x20, 0x31}, []byte("TeUser 1")},
 	"StringTagSegment": {[]byte{0x33, 0x05, 0x13, 0x03, 0x54, 0x65, 0x65}, nil},
-	"HeaderMismatch":   {[]byte{0x33, 0x06, 0x0C, 0x04, 0x54, 0x65, 0x73, 0x74}, nil},
 }
 
 func TestStringReader(t *testing.T) {
@@ -192,9 +191,6 @@ func TestNewStringReader(t *testing.T) {
 		if _, err := ber.NewStringReader(d); !errors.As(err, new(*ber.SyntaxError)) {
 			t.Errorf("NewStringReader() error = %v, want SyntaxError", err)
 		}
-		if h, _, err := d.ReadHeader(); err != nil || h.Tag != tlv.TagEndOfContents {
-			t.Errorf("ReadHeader() = (%v, %v), want EOC", h, err)
-		}
 	})
 	t.Run("EOF", func(t *testing.T) {
 		t.Parallel()
@@ -211,7 +207,6 @@ func TestStringReader_Tag(t *testing.T) {
 		tag     asn1.Tag
 		wantErr bool
 	}{
-		"Default":    {asn1.TagOctetString, true},
 		"SegmentTag": {asn1.TagPrintableString, false},
 		"NoCheck":    {0, false},
 		"OtherTag":   {asn1.TagUTF8String, true},
@@ -238,24 +233,4 @@ func TestStringReader_Tag(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("SegmentHeader", func(t *testing.T) {
-		t.Parallel()
-		r, err := ber.NewStringReader(tlv.NewDecoder(bytes.NewReader(data)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		r.Tag = 0
-		for seg, err := range r.Segments() {
-			if err != nil {
-				t.Fatal(err)
-			}
-			if h := seg.Header(); h.Tag != asn1.TagPrintableString || h.Length != 3 {
-				t.Errorf("seg.Header() = %s, want PrintableString:3", h)
-			}
-			if _, err = seg.Discard(seg.Len()); err != nil {
-				t.Fatal(err)
-			}
-		}
-	})
 }

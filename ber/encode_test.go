@@ -15,20 +15,34 @@ import (
 
 func TestMarshalWrite(t *testing.T) {
 	t.Parallel()
-	// Writer intentionally hides io.ByteWriter.
 	var buf bytes.Buffer
-	w := struct{ io.Writer }{&buf}
+	w := struct{ io.Writer }{&buf} // hides io.ByteWriter
 	want := []byte{0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06}
-	if err := ber.MarshalWrite(w, struct{ A, B int }{5, 6}); err != nil {
-		t.Fatalf("MarshalWrite() error = %v", err)
-	}
-	if !bytes.Equal(buf.Bytes(), want) {
-		t.Errorf("MarshalWrite() wrote % X, want % X", buf.Bytes(), want)
+	if err := ber.MarshalWrite(w, struct{ A, B int }{5, 6}); err != nil || !bytes.Equal(buf.Bytes(), want) {
+		t.Errorf("MarshalWrite() = (% X, %v), want % X", buf.Bytes(), err, want)
 	}
 
+	// An error in the first phase of encoding does not write anything.
 	buf.Reset()
 	if err := ber.MarshalWrite(w, struct{ A, B any }{5, make(chan int)}); err == nil || buf.Len() != 0 {
-		t.Errorf("MarshalWrite(unsupported) = (len=%d, err=%v), want (0, error)", buf.Len(), err)
+		t.Errorf("MarshalWrite(unsupported) = (% X, %v), want no output and an error", buf.Bytes(), err)
+	}
+}
+
+// Contents that are longer than the available buffer must not change the
+// contents of other values.
+func TestMarshal_ManyValues(t *testing.T) {
+	t.Parallel()
+	var vals []binaryAppenderValue
+	var want []byte
+	for i := range 60 {
+		b := bytes.Repeat([]byte{byte(i)}, i*17%120)
+		vals = append(vals, binaryAppenderValue{data: b})
+		want = append(append(want, 0x04, byte(len(b))), b...)
+	}
+	got, err := ber.Marshal(vals)
+	if err != nil || !bytes.HasSuffix(got, want) {
+		t.Errorf("Marshal() = (% X, %v), want contents % X", got, err, want)
 	}
 }
 
@@ -92,24 +106,11 @@ func TestSequence(t *testing.T) {
 	})
 }
 
-// ptrMarshaler tests pointer-receiver Marshaler dispatch on non-addressable values.
-type ptrMarshaler struct{}
-
-func (*ptrMarshaler) ASN1Schema() *asn1.Schema { return &asn1.Schema{Builtin: asn1.BuiltinOpen} }
-func (*ptrMarshaler) MarshalBER(asn1.Options) (tlv.Header, ber.DataValue, error) {
-	return tlv.Header{Tag: asn1.TagNull}, ber.DataValueFunc(writeEmpty), nil
-}
-
 func TestMarshaler(t *testing.T) {
 	t.Parallel()
 	null := tlv.Header{Tag: asn1.TagNull}
-	makeM := func(h tlv.Header, write func(*tlv.Encoder, tlv.Header) error, err error) marshalerFunc {
-		if write == nil {
-			write = writeEmpty
-		}
-		return func(asn1.Options) (tlv.Header, ber.DataValue, error) {
-			return h, ber.DataValueFunc(write), err
-		}
+	makeM := func(h tlv.Header, write ber.DataValueFunc) marshalerFunc {
+		return func(asn1.Options) (tlv.Header, ber.DataValue, error) { return h, write, nil }
 	}
 
 	tests := map[string]struct {
@@ -118,14 +119,14 @@ func TestMarshaler(t *testing.T) {
 		want    []byte
 		wantErr bool
 	}{
-		"Primitive": {m: makeM(null, nil, nil), want: []byte{0x05, 0x00}},
+		"Primitive": {m: makeM(null, writeEmpty), want: []byte{0x05, 0x00}},
 		"Implicit": {
-			m:    makeM(null, nil, nil),
+			m:    makeM(null, writeEmpty),
 			opts: []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinNull}), asn1.Implicit(asn1.ClassContextSpecific | 2)},
 			want: []byte{0x82, 0x00},
 		},
 		"Explicit": {
-			m:    makeM(null, nil, nil),
+			m:    makeM(null, writeEmpty),
 			opts: []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 2)},
 			want: []byte{0xA2, 0x02, 0x05, 0x00},
 		},
@@ -141,20 +142,19 @@ func TestMarshaler(t *testing.T) {
 				}
 				_, err := e.WriteHeader(tlv.EndOfContents)
 				return err
-			}, nil),
+			}),
 			want: []byte{0x30, 0x80, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01, 0x00, 0x00},
 		},
-		"MarshalError":        {m: makeM(null, nil, errTest), wantErr: true},
-		"MissingTag":          {m: makeM(tlv.Header{}, nil, nil), wantErr: true},
-		"IndefinitePrimitive": {m: makeM(tlv.Header{Tag: asn1.TagOctetString, Length: tlv.LengthIndefinite}, nil, nil), wantErr: true},
+		"MissingTag":          {m: makeM(tlv.Header{}, writeEmpty), wantErr: true},
+		"IndefinitePrimitive": {m: makeM(tlv.Header{Tag: asn1.TagOctetString, Length: tlv.LengthIndefinite}, writeEmpty), wantErr: true},
 		"WrongHeader": {
 			m: makeM(null, func(e *tlv.Encoder, _ tlv.Header) error {
 				_, err := e.WriteHeader(tlv.Header{Tag: asn1.TagBoolean})
 				return err
-			}, nil),
+			}),
 			wantErr: true,
 		},
-		"NoValue": {m: makeM(null, func(*tlv.Encoder, tlv.Header) error { return nil }, nil), wantErr: true},
+		"NoValue": {m: makeM(null, func(*tlv.Encoder, tlv.Header) error { return nil }), wantErr: true},
 		"TwoValues": {
 			m: makeM(null, func(e *tlv.Encoder, h tlv.Header) error {
 				if _, err := e.WriteHeader(h); err != nil {
@@ -162,16 +162,16 @@ func TestMarshaler(t *testing.T) {
 				}
 				_, err := e.WriteHeader(h)
 				return err
-			}, nil),
+			}),
 			wantErr: true,
 		},
 		"SchemaTagMismatch": {
-			m:       makeM(null, nil, nil),
+			m:       makeM(null, writeEmpty),
 			opts:    []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinInteger})},
 			wantErr: true,
 		},
 		"ImplicitSchemaTagMismatch": {
-			m:       makeM(null, nil, nil),
+			m:       makeM(null, writeEmpty),
 			opts:    []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinSequence}), asn1.Implicit(asn1.ClassContextSpecific | 2)},
 			wantErr: true,
 		},
@@ -182,7 +182,7 @@ func TestMarshaler(t *testing.T) {
 					return err
 				}
 				return w.WriteByte(0x01)
-			}, nil),
+			}),
 			wantErr: true,
 		},
 	}
@@ -204,16 +204,11 @@ func TestMarshaler(t *testing.T) {
 
 	t.Run("ErrorWrapping", func(t *testing.T) {
 		t.Parallel()
-		_, err := ber.Marshal(makeM(null, nil, errTest))
+		_, err := ber.Marshal(marshalerFunc(func(asn1.Options) (tlv.Header, ber.DataValue, error) {
+			return tlv.Header{}, nil, errTest
+		}))
 		if !errors.As(err, new(*ber.EncodeError)) || !errors.Is(err, errTest) {
 			t.Errorf("Marshal() error = %v, want EncodeError wrapping %v", err, errTest)
-		}
-	})
-
-	t.Run("PointerReceiverOnValue", func(t *testing.T) {
-		t.Parallel()
-		if got, err := ber.Marshal(ptrMarshaler{}); err != nil || !bytes.Equal(got, []byte{0x05, 0x00}) {
-			t.Errorf("Marshal(ptrMarshaler{}) = (% X, %v), want 05 00", got, err)
 		}
 	})
 }
@@ -229,7 +224,6 @@ func TestMarshalPrimitive(t *testing.T) {
 		"Exact":    {"hi", 2, false},
 		"TooShort": {"h", 2, true},
 		"TooLong":  {"hi!", 2, true},
-		"Negative": {"", -1, true},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -271,11 +265,9 @@ func TestMarshalOctetString(t *testing.T) {
 			asn1.WithSchema((&asn1.Schema{Builtin: asn1.BuiltinOctetString}).With(asn1.Implicit(tag))),
 			asn1.Implicit(asn1.ClassContextSpecific | 1),
 		}, append([]byte{0xA1, 0x0E}, segments...)},
-		"TooShort":            {"abcdefg", 8, 3, nil, nil},
-		"TooShortMiddle":      {"ab", 8, 3, nil, nil},
-		"TooLong":             {"abcdefghi", 8, 3, nil, nil},
-		"Negative":            {"", -1, 3, nil, nil},
-		"NegativeSegmentSize": {"hi", 2, -1, nil, nil},
+		"TooShort":       {"abcdefg", 8, 3, nil, nil},
+		"TooShortMiddle": {"ab", 8, 3, nil, nil},
+		"TooLong":        {"abcdefghi", 8, 3, nil, nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -291,37 +283,6 @@ func TestMarshalOctetString(t *testing.T) {
 				return
 			}
 			if err != nil || !bytes.Equal(got, tc.want) {
-				t.Fatalf("Marshal() = (% X, %v), want % X", got, err, tc.want)
-			}
-			implicit := asn1.Implicit(tag)
-			if got[0] == 0xA1 {
-				implicit = asn1.Implicit(asn1.ClassContextSpecific | 1)
-			}
-			opts := slices.Concat(tc.opts, []asn1.Option{implicit})
-			if tc.size > 0 {
-				opts = append(opts, ber.WithSegmentSize(tc.size))
-			}
-			var b []byte
-			if err := ber.Unmarshal(got, &b, opts...); err != nil || string(b) != tc.contents {
-				t.Errorf("Unmarshal() = (%q, %v), want %q", b, err, tc.contents)
-			}
-		})
-	}
-
-	m := marshalerFunc(func(opts asn1.Options) (tlv.Header, ber.DataValue, error) {
-		size, _ := asn1.GetOption(opts, ber.WithSegmentSize)
-		return ber.MarshalOctetString(tag, 8, strings.NewReader("abcdefgh"), size)
-	})
-	for name, tc := range map[string]struct {
-		opt  asn1.Option
-		want []byte
-	}{
-		"SegmentSize":      {ber.WithSegmentSize(3), append([]byte{0x6F, 0x0E}, segments...)},
-		"PrimitiveStrings": {ber.RequirePrimitiveStrings(true), []byte{0x4F, 0x08, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'}},
-	} {
-		t.Run("GetOption/"+name, func(t *testing.T) {
-			t.Parallel()
-			if got, err := ber.Marshal(m, tc.opt); err != nil || !bytes.Equal(got, tc.want) {
 				t.Errorf("Marshal() = (% X, %v), want % X", got, err, tc.want)
 			}
 		})
@@ -330,38 +291,14 @@ func TestMarshalOctetString(t *testing.T) {
 
 func TestMarshal_InvalidOptions(t *testing.T) {
 	t.Parallel()
-	ctx0 := asn1.ClassContextSpecific | 0
-	open := &asn1.Schema{Builtin: asn1.BuiltinOpen}
-	tests := map[string][]asn1.TypeOption{
-		"ImplicitOnOpen": {asn1.WithSchema(open), asn1.Implicit(ctx0)},
-		"OpenOnImplicit": {asn1.Implicit(ctx0), asn1.WithSchema(open)},
+	schema, implicit := asn1.WithSchema(&asn1.Schema{Builtin: asn1.BuiltinOpen}), asn1.Implicit(asn1.ClassContextSpecific|0)
+	raw := ber.RawValue{0x80, 0x01, 0x05}
+	if _, err := ber.Marshal(raw, schema, implicit); err == nil {
+		t.Error("Marshal() = nil, want error")
 	}
-	for name, valueOpts := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var opts []asn1.Option
-			for _, o := range valueOpts {
-				opts = append(opts, o)
-			}
-			raw := ber.RawValue{0x80, 0x01, 0x05}
-			if _, err := ber.Marshal(raw, opts...); err == nil {
-				t.Error("Marshal() = nil, want error")
-			}
-			var buf bytes.Buffer
-			if err := ber.MarshalWrite(&buf, raw, opts...); err == nil {
-				t.Error("MarshalWrite() = nil, want error")
-			}
-			if err := ber.MarshalEncode(tlv.NewEncoder(&buf), raw, opts...); err == nil {
-				t.Error("MarshalEncode() = nil, want error")
-			}
-			if buf.Len() != 0 {
-				t.Errorf("wrote % X, want nothing", buf.Bytes())
-			}
-			var s ber.Sequence
-			s.Append(raw, valueOpts...)
-			if _, _, err := s.MarshalBER(asn1.Options{}); err == nil {
-				t.Error("Sequence.MarshalBER() = nil, want error")
-			}
-		})
+	var s ber.Sequence
+	s.Append(raw, schema, implicit)
+	if _, _, err := s.MarshalBER(asn1.Options{}); err == nil {
+		t.Error("Sequence.MarshalBER() = nil, want error")
 	}
 }

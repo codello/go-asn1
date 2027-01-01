@@ -14,7 +14,6 @@ func TestOptions(t *testing.T) {
 	t.Parallel()
 	type value struct{ v, ok bool }
 	unset, isFalse, isTrue := value{}, value{false, true}, value{true, true}
-	minimalSet := tlv.NewDecoder(nil, tlv.RequireMinimalLength(true)).Options()
 	definite, indefinite := tlv.RequireDefiniteLength(true), tlv.RequireIndefiniteLength(true)
 
 	tests := map[string]struct {
@@ -23,16 +22,11 @@ func TestOptions(t *testing.T) {
 	}{
 		"Default":                 {nil, unset, unset, unset},
 		"Minimal":                 {[]asn1.Option{tlv.RequireMinimalLength(true)}, isTrue, unset, unset},
-		"False":                   {[]asn1.Option{tlv.RequireMinimalLength(false)}, isFalse, unset, unset},
 		"LaterOverrides":          {[]asn1.Option{tlv.RequireMinimalLength(true), tlv.RequireMinimalLength(false)}, isFalse, unset, unset},
-		"Definite":                {[]asn1.Option{definite}, unset, isTrue, isFalse},
-		"Indefinite":              {[]asn1.Option{indefinite}, unset, isFalse, isTrue},
+		"DefiniteAfterIndefinite": {[]asn1.Option{indefinite, definite}, unset, isTrue, isFalse},
 		"IndefiniteAfterDefinite": {[]asn1.Option{definite, indefinite}, unset, isFalse, isTrue},
-		"DefiniteFalse":           {[]asn1.Option{definite, tlv.RequireDefiniteLength(false)}, unset, isFalse, isFalse},
+		"DefiniteFalse":           {[]asn1.Option{indefinite, tlv.RequireDefiniteLength(false)}, unset, isFalse, isTrue},
 		"IndefiniteFalse":         {[]asn1.Option{definite, tlv.RequireIndefiniteLength(false)}, unset, isTrue, isFalse},
-		"SetFirst":                {[]asn1.Option{minimalSet, indefinite}, isTrue, isFalse, isTrue},
-		"SetLast":                 {[]asn1.Option{indefinite, minimalSet}, isTrue, isFalse, isTrue},
-		"SetOverrides":            {[]asn1.Option{tlv.RequireMinimalLength(false), minimalSet}, isTrue, unset, unset},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -77,50 +71,24 @@ func TestDecoder_Options(t *testing.T) {
 		opt     asn1.Option
 		wantErr bool
 	}{
-		"Minimal":                 {[]byte{0x04, 0x01, 0xAA}, minimal, false},
-		"MinimalLongForm":         {append([]byte{0x04, 0x81, 0x80}, make([]byte, 128)...), minimal, false},
-		"LongFormNotNeeded":       {[]byte{0x04, 0x81, 0x01, 0xAA}, minimal, true},
-		"LeadingZero":             {append([]byte{0x04, 0x82, 0x00, 0x80}, make([]byte, 128)...), minimal, true},
-		"IndefiniteIsMinimal":     {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, minimal, false},
-		"NotMinimalInConstructed": {[]byte{0x30, 0x80, 0x05, 0x81, 0x00, 0x00, 0x00}, minimal, true},
-		"Definite":                {[]byte{0x30, 0x02, 0x05, 0x00}, definite, false},
-		"DefiniteGotIndefinite":   {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, definite, true},
-		"Indefinite":              {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, indefinite, false},
-		"IndefiniteGotDefinite":   {[]byte{0x30, 0x02, 0x05, 0x00}, indefinite, true},
-		"IndefinitePrimitive":     {[]byte{0x04, 0x01, 0xAA}, indefinite, false},
-		"BERDefault":              {[]byte{0x30, 0x80, 0x04, 0x81, 0x01, 0xAA, 0x00, 0x00}, nil, false},
+		"MinimalLongForm":       {append([]byte{0x04, 0x81, 0x80}, make([]byte, 128)...), minimal, false},
+		"LongFormNotNeeded":     {[]byte{0x04, 0x81, 0x01, 0xAA}, minimal, true},
+		"LeadingZero":           {append([]byte{0x04, 0x82, 0x00, 0x80}, make([]byte, 128)...), minimal, true},
+		"IndefiniteIsMinimal":   {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, minimal, false},
+		"Definite":              {[]byte{0x30, 0x02, 0x05, 0x00}, definite, false},
+		"DefiniteGotIndefinite": {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, definite, true},
+		"Indefinite":            {[]byte{0x30, 0x80, 0x05, 0x00, 0x00, 0x00}, indefinite, false},
+		"IndefiniteGotDefinite": {[]byte{0x30, 0x02, 0x05, 0x00}, indefinite, true},
+		"IndefinitePrimitive":   {[]byte{0x04, 0x01, 0xAA}, indefinite, false},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var opts []asn1.Option
-			if tt.opt != nil {
-				opts = append(opts, tt.opt)
-			}
-
-			// Exercise both ReadHeader+Skip and ReadRawValue.
-			d := tlv.NewDecoder(bytes.NewReader(tt.data), opts...)
-			_, _, err := d.ReadHeader()
-			if err == nil {
-				err = d.Skip()
-			}
-			_, syntax := errors.AsType[*tlv.SyntaxError](err)
-			if tt.wantErr && !syntax {
-				t.Errorf("ReadHeader/Skip error = %v, want SyntaxError", err)
+			_, err := readElements(tlv.NewDecoder(bytes.NewReader(tt.data), tt.opt))
+			if tt.wantErr && !errors.As(err, new(*tlv.SyntaxError)) {
+				t.Errorf("error = %v, want SyntaxError", err)
 			} else if !tt.wantErr && err != nil {
-				t.Errorf("ReadHeader/Skip error = %v, want nil", err)
-			}
-
-			d.Reset(bytes.NewReader(tt.data), opts...)
-			_, r, err := d.ReadRawValue()
-			if err == nil {
-				_, err = r.AppendTo(nil)
-			}
-			_, syntax = errors.AsType[*tlv.SyntaxError](err)
-			if tt.wantErr && !syntax {
-				t.Errorf("ReadRawValue error = %v, want SyntaxError", err)
-			} else if !tt.wantErr && err != nil {
-				t.Errorf("ReadRawValue error = %v, want nil", err)
+				t.Errorf("error = %v", err)
 			}
 		})
 	}

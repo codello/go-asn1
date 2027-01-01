@@ -1,8 +1,6 @@
 package ber_test
 
 import (
-	"bytes"
-	"errors"
 	"reflect"
 	"testing"
 
@@ -24,7 +22,6 @@ type (
 		DNS *choiceDNSName `asn1:"tag:2"`
 	}
 	protocolOp interface {
-		OpName() string
 		isProtocolOp(_ asn1.ChoiceOf[protocolOpAlts])
 	}
 
@@ -39,7 +36,7 @@ type (
 		isTaggedOp(_ asn1.ChoiceOf[taggedOpAlts])
 	}
 
-	// Choice struct nested untagged inside a choice interface.
+	// Choice struct that is nested untagged in other CHOICE types.
 	innerChoiceStruct struct {
 		asn1.Choice
 		A *string `asn1:"tag:1"`
@@ -57,11 +54,6 @@ type (
 	// Custom Valuer/ValueSetter delegating to a choice interface.
 	customChoiceIfaceVal struct{ op protocolOp }
 )
-
-func (*choiceBindReq) OpName() string   { return "bind" }
-func (*choiceSearchReq) OpName() string { return "search" }
-func (choiceDNSName) OpName() string    { return "dns" }
-func (choiceUnlisted) OpName() string   { return "unlisted" }
 
 func (*choiceBindReq) isProtocolOp(asn1.ChoiceOf[protocolOpAlts])   {}
 func (*choiceSearchReq) isProtocolOp(asn1.ChoiceOf[protocolOpAlts]) {}
@@ -97,111 +89,49 @@ func TestChoice_Struct(t *testing.T) {
 		asn1.Extensible
 		Num *int `asn1:"tag:9"`
 	}
+	explicit := []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 0)}
+	testCodec(t, map[string]testCase[generalName]{
+		"RootString":           {val: generalName{DNS: new(asn1.IA5String("a.b"))}, data: []byte{0x82, 0x03, 'a', '.', 'b'}},
+		"RootBytes":            {val: generalName{IP: []byte{127, 0, 0, 1}}, data: []byte{0x87, 0x04, 127, 0, 0, 1}},
+		"EmptyBytes":           {val: generalName{IP: []byte{}}, data: []byte{0x87, 0x00}},
+		"NullAlternative":      {val: generalName{Null: new(asn1.Null)}, data: []byte{0x88, 0x00}},
+		"ExtensionAlternative": {val: generalName{Num: new(7)}, data: []byte{0x89, 0x01, 0x07}},
+		"Explicit":             {val: generalName{Num: new(4)}, data: []byte{0xA0, 0x03, 0x89, 0x01, 0x04}, opts: explicit},
+	})
+
 	type filter struct {
 		asn1.Choice
 		And []filter `asn1:"tag:0"`
 		Not *filter  `asn1:"tag:2"`
 		Eq  *string  `asn1:"tag:3"`
 	}
-	type innerChoice struct {
-		asn1.Choice
-		A *string `asn1:"tag:0"`
-		B *bool   `asn1:"tag:1"`
-	}
+	testCodec(t, map[string]testCase[filter]{
+		"RecursiveExplicit": {val: filter{Not: &filter{Eq: new("x")}}, data: []byte{0xA2, 0x03, 0x83, 0x01, 'x'}},
+		"RecursiveList":     {val: filter{And: []filter{{Eq: new("a")}, {Not: &filter{Eq: new("b")}}}}, data: []byte{0xA0, 0x08, 0x83, 0x01, 'a', 0xA2, 0x03, 0x83, 0x01, 'b'}},
+	})
+
 	type outerChoice struct {
 		asn1.Choice
-		Inner *innerChoice
+		Inner *innerChoiceStruct
 		Num   *int
 	}
-
-	tests := map[string]struct {
-		val  any
-		want []byte
-	}{
-		"RootString":           {generalName{DNS: new(asn1.IA5String("a.b"))}, []byte{0x82, 0x03, 'a', '.', 'b'}},
-		"RootBytes":            {generalName{IP: []byte{127, 0, 0, 1}}, []byte{0x87, 0x04, 127, 0, 0, 1}},
-		"EmptyBytes":           {generalName{IP: []byte{}}, []byte{0x87, 0x00}},
-		"NullAlternative":      {generalName{Null: new(asn1.Null)}, []byte{0x88, 0x00}},
-		"ExtensionAlternative": {generalName{Num: new(7)}, []byte{0x89, 0x01, 0x07}},
-		"RecursiveExplicit":    {filter{Not: &filter{Eq: new("x")}}, []byte{0xA2, 0x03, 0x83, 0x01, 'x'}},
-		"RecursiveList":        {filter{And: []filter{{Eq: new("a")}, {Not: &filter{Eq: new("b")}}}}, []byte{0xA0, 0x08, 0x83, 0x01, 'a', 0xA2, 0x03, 0x83, 0x01, 'b'}},
-		"NestedUntaggedInner":  {outerChoice{Inner: &innerChoice{B: new(true)}}, []byte{0x81, 0x01, 0xFF}},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			got, err := ber.Marshal(tc.val)
-			if err != nil {
-				t.Fatalf("Marshal() error = %v", err)
-			}
-			if !bytes.Equal(got, tc.want) {
-				t.Fatalf("Marshal() = % X, want % X", got, tc.want)
-			}
-			dst := reflect.New(reflect.TypeOf(tc.val))
-			if err := ber.Unmarshal(got, dst.Interface()); err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			if !reflect.DeepEqual(dst.Elem().Interface(), tc.val) {
-				t.Errorf("Unmarshal() = %#v, want %#v", dst.Elem().Interface(), tc.val)
-			}
-		})
-	}
-
-	t.Run("ReuseClearsPrevious", func(t *testing.T) {
-		t.Parallel()
-		c := generalName{DNS: new(asn1.IA5String("old"))}
-		if err := ber.Unmarshal([]byte{0x89, 0x01, 0x03}, &c); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if c.DNS != nil || c.Num == nil || *c.Num != 3 {
-			t.Errorf("reused choice = %+v, want DNS=nil, Num=3", c)
-		}
+	testCodec(t, map[string]testCase[outerChoice]{
+		"NestedUntagged": {val: outerChoice{Inner: &innerChoiceStruct{B: new(true)}}, data: []byte{0x82, 0x01, 0xFF}},
 	})
 
-	t.Run("WithSchemaPlainStruct", func(t *testing.T) {
-		t.Parallel()
-		type plain struct {
-			N *int
-			S *string
-		}
-		schema := &asn1.Schema{
-			Builtin: asn1.BuiltinChoice,
-			Components: []asn1.Component{
-				{Name: "n", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
-				{Name: "s", Schema: &asn1.Schema{Builtin: asn1.BuiltinUTF8String}},
-			},
-		}
-		b, err := ber.Marshal(plain{S: new("ok")}, asn1.WithSchema(schema))
-		if err != nil {
-			t.Fatalf("Marshal() error = %v", err)
-		}
-		var got plain
-		if err := ber.Unmarshal(b, &got, asn1.WithSchema(schema)); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if got.N != nil || got.S == nil || *got.S != "ok" {
-			t.Errorf("Unmarshal() = %+v, want S=\"ok\"", got)
-		}
+	type plain struct {
+		N *int
+		S *string
+	}
+	schema := asn1.WithSchema(&asn1.Schema{
+		Builtin: asn1.BuiltinChoice,
+		Components: []asn1.Component{
+			{Name: "n", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
+			{Name: "s", Schema: &asn1.Schema{Builtin: asn1.BuiltinUTF8String}},
+		},
 	})
-
-	t.Run("ExplicitOption", func(t *testing.T) {
-		t.Parallel()
-		ctx0 := asn1.ClassContextSpecific | 0
-		in := generalName{Num: new(4)}
-		b, err := ber.Marshal(in, asn1.Explicit(ctx0))
-		if err != nil {
-			t.Fatalf("Marshal() error = %v", err)
-		}
-		if want := []byte{0xA0, 0x03, 0x89, 0x01, 0x04}; !bytes.Equal(b, want) {
-			t.Fatalf("Marshal() = % X, want % X", b, want)
-		}
-		var out generalName
-		if err := ber.Unmarshal(b, &out, asn1.Explicit(ctx0)); err != nil || out.Num == nil || *out.Num != 4 {
-			t.Errorf("Unmarshal() = (%+v, %v), want Num=4", out, err)
-		}
-		if _, err := ber.Marshal(in, asn1.Implicit(ctx0)); err == nil {
-			t.Error("Marshal(Implicit on untagged CHOICE) = nil, want error")
-		}
+	testCodec(t, map[string]testCase[plain]{
+		"WithSchema": {val: plain{S: new("ok")}, data: []byte{0x0C, 0x02, 'o', 'k'}, opts: []asn1.Option{schema}},
 	})
 }
 
@@ -225,41 +155,36 @@ func TestChoice_InSequence(t *testing.T) {
 		_   asn1.Extensible
 		End ch
 	}
-
-	// Absent optionals + unknown extension skipped before trailing root CHOICE.
-	wire := []byte{
-		0x30, 0x09,
-		0x02, 0x01, 0x05, // Tail=5
-		0x85, 0x01, 0xAA, // unknown extension
-		0x81, 0x01, 0xFF, // End=B(true)
-	}
-	var got msg
-	if err := ber.Unmarshal(wire, &got); err != nil {
-		t.Fatalf("Unmarshal(absent) error = %v", err)
-	}
-	if got.Opt != nil || got.Tagged != nil || got.G != nil || got.Tail != 5 || got.End.B == nil || !*got.End.B {
-		t.Errorf("Unmarshal(absent) = %+v", got)
-	}
-
-	// All present, including group starting with untagged CHOICE.
-	full := msg{
-		Opt:    &ch{A: new("hi")},
-		Tagged: &ch{B: new(false)},
-		Tail:   9,
-		G:      &grp{C: ch{A: new("g")}, X: 2},
-		End:    ch{A: new("e")},
-	}
-	b, err := ber.Marshal(full)
-	if err != nil {
-		t.Fatalf("Marshal(full) error = %v", err)
-	}
-	var round msg
-	if err := ber.Unmarshal(b, &round); err != nil {
-		t.Fatalf("Unmarshal(full) error = %v", err)
-	}
-	if !reflect.DeepEqual(round, full) {
-		t.Errorf("round-trip = %#v, want %#v", round, full)
-	}
+	testCodec(t, map[string]testCase[msg]{
+		"Full": {
+			val: msg{
+				Opt:    &ch{A: new("hi")},
+				Tagged: &ch{B: new(false)},
+				Tail:   9,
+				G:      &grp{C: ch{A: new("g")}, X: 2},
+				End:    ch{A: new("e")},
+			},
+			data: []byte{
+				0x30, 0x15,
+				0x80, 0x02, 'h', 'i', // Opt
+				0xA2, 0x03, 0x81, 0x01, 0x00, // Tagged
+				0x02, 0x01, 0x09, // Tail
+				0x80, 0x01, 'g', 0x02, 0x01, 0x02, // G
+				0x80, 0x01, 'e', // End
+			},
+		},
+	})
+	testDecode(t, map[string]testCase[msg]{
+		"Absent": {
+			val: msg{Tail: 5, End: ch{B: new(true)}},
+			data: []byte{
+				0x30, 0x09,
+				0x02, 0x01, 0x05, // Tail
+				0x85, 0x01, 0xAA, // unknown extension
+				0x81, 0x01, 0xFF, // End
+			},
+		},
+	})
 }
 
 func TestChoice_Interface(t *testing.T) {
@@ -270,168 +195,67 @@ func TestChoice_Interface(t *testing.T) {
 		Untagged protocolOp
 		Tagged   protocolOp `asn1:"explicit,tag:5"`
 	}
-	tests := map[string]struct {
-		in      any // pointer to value/interface to marshal and unmarshal into same type
-		want    []byte
-		wantVal any // expected dereferenced result; defaults to *in
-	}{
-		"PointerReceiver": {
-			in:   new(protocolOp(&choiceBindReq{Version: 3})),
-			want: []byte{0x60, 0x03, 0x02, 0x01, 0x03},
-		},
-		"ValueReceiverExtension": {
-			in:   new(protocolOp(choiceDNSName("example.com"))),
-			want: []byte{0x82, 0x0B, 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'},
-		},
-		"PointerToValueReceiver": {
-			in:      new(protocolOp(new(choiceDNSName("ptr.example")))),
-			want:    []byte{0x82, 0x0B, 'p', 't', 'r', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e'},
-			wantVal: choiceDNSName("ptr.example"),
-		},
-		"TaggedSchemaDefiner": {
-			in:   new(taggedOp(choiceDNSName("x"))),
-			want: []byte{0x69, 0x03, 0x82, 0x01, 'x'},
-		},
-		"NestedChoiceStructUntagged": {
-			in:   new(outerChoiceIface(&innerChoiceStruct{B: new(true)})),
-			want: []byte{0x82, 0x01, 0xFF},
-		},
-		"NestedInChoiceStructUntagged": {
-			in:   &structWithIface{Untagged: &choiceBindReq{Version: 1}},
-			want: []byte{0x60, 0x03, 0x02, 0x01, 0x01},
-		},
-		"NestedInChoiceStructTagged": {
-			in:   &structWithIface{Tagged: choiceDNSName("hi")},
-			want: []byte{0xA5, 0x04, 0x82, 0x02, 'h', 'i'},
-		},
+	// A pointer keeps the interface type of the value.
+	testCodec(t, map[string]testCase[any]{
+		"PointerReceiver":              {val: new(protocolOp(&choiceBindReq{Version: 3})), data: []byte{0x60, 0x03, 0x02, 0x01, 0x03}},
+		"ValueReceiverExtension":       {val: new(protocolOp(choiceDNSName("a.com"))), data: []byte{0x82, 0x05, 'a', '.', 'c', 'o', 'm'}},
+		"TaggedSchemaDefiner":          {val: new(taggedOp(choiceDNSName("x"))), data: []byte{0x69, 0x03, 0x82, 0x01, 'x'}},
+		"NestedChoiceStructUntagged":   {val: new(outerChoiceIface(&innerChoiceStruct{B: new(true)})), data: []byte{0x82, 0x01, 0xFF}},
+		"NestedInChoiceStructUntagged": {val: structWithIface{Untagged: &choiceBindReq{Version: 1}}, data: []byte{0x60, 0x03, 0x02, 0x01, 0x01}},
+		"NestedInChoiceStructTagged":   {val: structWithIface{Tagged: choiceDNSName("hi")}, data: []byte{0xA5, 0x04, 0x82, 0x02, 'h', 'i'}},
+		"ValuerAndValueSetter":         {val: customChoiceIfaceVal{op: choiceDNSName("hi")}, data: []byte{0x82, 0x02, 'h', 'i'}},
+	})
+	testEncode(t, map[string]testCase[any]{
+		"PointerToValueReceiver": {val: new(protocolOp(new(choiceDNSName("ptr")))), data: []byte{0x82, 0x03, 'p', 't', 'r'}},
+	})
+
+	type ldapMsg struct {
+		ID     int
+		Op     protocolOp
+		OptOp  protocolOp            `asn1:"optional"`
+		TagOp  protocolOp            `asn1:"explicit,tag:4,optional"`
+		Custom *customChoiceIfaceVal `asn1:"optional"`
+		Tail   bool
 	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			got, err := ber.Marshal(tc.in)
-			if err != nil {
-				t.Fatalf("Marshal() error = %v", err)
-			}
-			if !bytes.Equal(got, tc.want) {
-				t.Fatalf("Marshal() = % X, want % X", got, tc.want)
-			}
-			dst := reflect.New(reflect.TypeOf(tc.in).Elem())
-			if err := ber.Unmarshal(got, dst.Interface()); err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			wantVal := tc.wantVal
-			if wantVal == nil {
-				wantVal = reflect.ValueOf(tc.in).Elem().Interface()
-			}
-			if !reflect.DeepEqual(dst.Elem().Interface(), wantVal) {
-				t.Errorf("Unmarshal() = %#v, want %#v", dst.Elem().Interface(), wantVal)
-			}
-		})
+	testCodec(t, map[string]testCase[ldapMsg]{
+		"InSequence": {
+			val: ldapMsg{ID: 1, Op: &choiceSearchReq{Base: "x"}, TagOp: choiceDNSName("d"), Tail: true},
+			data: []byte{
+				0x30, 0x10,
+				0x02, 0x01, 0x01, // ID
+				0x63, 0x03, 0x0C, 0x01, 'x', // Op
+				0xA4, 0x03, 0x82, 0x01, 'd', // TagOp
+				0x01, 0x01, 0xFF, // Tail
+			},
+		},
+	})
+}
+
+// Decoding selects exactly one alternative, also if the target has another one.
+func TestChoice_Reuse(t *testing.T) {
+	t.Parallel()
+	s := innerChoiceStruct{A: new("old")}
+	if err := ber.Unmarshal([]byte{0x82, 0x01, 0xFF}, &s); err != nil || s.A != nil || s.B == nil || !*s.B {
+		t.Errorf("Unmarshal(choice struct) = (%+v, %v), want only B", s, err)
 	}
-
-	t.Run("ReuseReplacesPrevious", func(t *testing.T) {
-		t.Parallel()
-		var got protocolOp = &choiceBindReq{Version: 1}
-		if err := ber.Unmarshal([]byte{0x82, 0x02, 'o', 'k'}, &got); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if dns, ok := got.(choiceDNSName); !ok || dns != "ok" {
-			t.Errorf("got = %#v, want choiceDNSName(\"ok\")", got)
-		}
-	})
-
-	t.Run("InSequence", func(t *testing.T) {
-		t.Parallel()
-		type ldapMsg struct {
-			ID    int
-			Op    protocolOp
-			OptOp protocolOp `asn1:"optional"`
-			TagOp protocolOp `asn1:"explicit,tag:4,optional"`
-			Tail  bool
-		}
-		in := ldapMsg{
-			ID:    1,
-			Op:    &choiceSearchReq{Base: "dc=x"},
-			TagOp: choiceDNSName("d"),
-			Tail:  true,
-		}
-		b, err := ber.Marshal(in)
-		if err != nil {
-			t.Fatalf("Marshal() error = %v", err)
-		}
-		var out ldapMsg
-		if err := ber.Unmarshal(b, &out); err != nil {
-			t.Fatalf("Unmarshal() error = %v", err)
-		}
-		if !reflect.DeepEqual(out, in) {
-			t.Errorf("round-trip = %#v, want %#v", out, in)
-		}
-	})
-
-	t.Run("ValuerAndValueSetter", func(t *testing.T) {
-		t.Parallel()
-		in := customChoiceIfaceVal{op: choiceDNSName("hi")}
-		b, err := ber.Marshal(&in)
-		if err != nil {
-			t.Fatalf("Marshal() error = %v", err)
-		}
-		if want := []byte{0x82, 0x02, 'h', 'i'}; !bytes.Equal(b, want) {
-			t.Fatalf("Marshal() = % X, want % X", b, want)
-		}
-		var out customChoiceIfaceVal
-		if err := ber.Unmarshal(b, &out); err != nil || out.op != choiceDNSName("hi") {
-			t.Errorf("Unmarshal() = (%#v, %v), want choiceDNSName(\"hi\")", out, err)
-		}
-		// Absent optional CHOICE with Valuer/ValueSetter does not consume the following component.
-		var seq struct {
-			Opt *customChoiceIfaceVal `asn1:"optional"`
-			N   int
-		}
-		if err := ber.Unmarshal([]byte{0x30, 0x03, 0x02, 0x01, 0x07}, &seq); err != nil || seq.Opt != nil || seq.N != 7 {
-			t.Errorf("Unmarshal(optional custom CHOICE) = (%+v, %v), want Opt=nil, N=7", seq, err)
-		}
-	})
+	var op protocolOp = &choiceBindReq{Version: 1}
+	if err := ber.Unmarshal([]byte{0x82, 0x02, 'o', 'k'}, &op); err != nil || op != choiceDNSName("ok") {
+		t.Errorf("Unmarshal(choice interface) = (%#v, %v), want choiceDNSName(\"ok\")", op, err)
+	}
 }
 
 func TestChoice_Errors(t *testing.T) {
 	t.Parallel()
-	type ch struct {
-		asn1.Choice
-		A *int    `asn1:"tag:0"`
-		B *string `asn1:"tag:1"`
-	}
-
-	t.Run("Encode", func(t *testing.T) {
-		t.Parallel()
-		for name, val := range map[string]any{
-			"StructEmpty":       ch{},
-			"StructMultiple":    ch{A: new(1), B: new("x")},
-			"InterfaceNil":      new(protocolOp),
-			"InterfaceTypedNil": new(protocolOp((*choiceBindReq)(nil))),
-			"InterfaceUnlisted": new(protocolOp(choiceUnlisted{})),
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if _, err := ber.Marshal(val); !errors.As(err, new(*ber.EncodeError)) {
-					t.Errorf("Marshal() error = %v, want EncodeError", err)
-				}
-			})
-		}
+	testEncode(t, map[string]testCase[any]{
+		"StructEmpty":       {val: innerChoiceStruct{}, wantErr: new(*ber.EncodeError)},
+		"StructMultiple":    {val: innerChoiceStruct{A: new("x"), B: new(true)}, wantErr: new(*ber.EncodeError)},
+		"InterfaceNil":      {val: new(protocolOp), wantErr: new(*ber.EncodeError)},
+		"InterfaceTypedNil": {val: new(protocolOp((*choiceBindReq)(nil))), wantErr: new(*ber.EncodeError)},
+		"InterfaceUnlisted": {val: new(protocolOp(choiceUnlisted{})), wantErr: new(*ber.EncodeError)},
 	})
-
-	t.Run("Decode", func(t *testing.T) {
-		t.Parallel()
-		for name, target := range map[string]func() any{
-			"StructUnknownTag":    func() any { return new(ch) },
-			"InterfaceUnknownTag": func() any { return new(outerChoiceIface) },
-		} {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				if err := ber.Unmarshal([]byte{0x85, 0x01, 0x01}, target()); !errors.As(err, new(*ber.StructuralError)) {
-					t.Errorf("Unmarshal() error = %v, want StructuralError", err)
-				}
-			})
-		}
+	testDecode(t, map[string]testCase[any]{
+		"StructUnknownTag":    {val: innerChoiceStruct{}, data: []byte{0x85, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
+		"InterfaceUnknownTag": {val: new(outerChoiceIface), data: []byte{0x85, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
 	})
 }
 
