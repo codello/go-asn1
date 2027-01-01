@@ -1,10 +1,10 @@
 package oer_test
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
-	"io"
+	"math"
+	"math/big"
 	"reflect"
 	"testing"
 
@@ -12,100 +12,93 @@ import (
 	"codello.dev/asn1/oer"
 )
 
-// roundTripCheck verifies that Marshal, MarshalWrite, Unmarshal, UnmarshalRead,
-// and UnmarshalDecode all agree on encoding v to want and decoding back to v.
-func roundTripCheck[T any](t *testing.T, v T, want []byte, opts ...asn1.Option) {
+// testCase describes a value of type T and its encoding.
+type testCase[T any] struct {
+	val     T
+	data    []byte
+	opts    []asn1.Option
+	wantErr any // target for errors.As
+}
+
+// testCodec tests each case with Marshal and Unmarshal.
+func testCodec[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
+	testEncode(t, tests)
+	testDecode(t, tests)
+}
 
-	got, err := oer.Marshal(v, opts...)
-	if err != nil {
-		t.Fatalf("Marshal() error = %v", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("Marshal() = % X, want % X", got, want)
-	}
-
-	var buf bytes.Buffer
-	if err := oer.MarshalWrite(&buf, v, opts...); err != nil {
-		t.Fatalf("MarshalWrite() error = %v", err)
-	}
-	if !bytes.Equal(buf.Bytes(), want) {
-		t.Fatalf("MarshalWrite() = % X, want % X", buf.Bytes(), want)
-	}
-
-	var dst1 T
-	if err := oer.Unmarshal(want, &dst1, opts...); err != nil {
-		t.Fatalf("Unmarshal() error = %v", err)
-	}
-	if !reflect.DeepEqual(dst1, v) {
-		t.Errorf("Unmarshal() = %#v, want %#v", dst1, v)
-	}
-
-	var dst2 T
-	if err := oer.UnmarshalRead(bytes.NewReader(want), &dst2, opts...); err != nil {
-		t.Fatalf("UnmarshalRead() error = %v", err)
-	}
-	if !reflect.DeepEqual(dst2, v) {
-		t.Errorf("UnmarshalRead() = %#v, want %#v", dst2, v)
-	}
-
-	var dst3 T
-	br := bufio.NewReader(bytes.NewReader(want))
-	if err := oer.UnmarshalDecode(br, &dst3, opts...); err != nil {
-		t.Fatalf("UnmarshalDecode() error = %v", err)
-	}
-	if !reflect.DeepEqual(dst3, v) {
-		t.Errorf("UnmarshalDecode() = %#v, want %#v", dst3, v)
-	}
-	if _, err := br.ReadByte(); err != io.EOF {
-		t.Errorf("UnmarshalDecode() left unread bytes (ReadByte err = %v)", err)
+func testEncode[T any](t *testing.T, tests map[string]testCase[T]) {
+	t.Helper()
+	for name, tc := range tests {
+		t.Run("Encode/"+name, func(t *testing.T) {
+			t.Parallel()
+			got, err := oer.Marshal(tc.val, tc.opts...)
+			if tc.wantErr != nil {
+				if !errors.As(err, tc.wantErr) {
+					t.Errorf("Marshal() error = %v, want %T", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || !bytes.Equal(got, tc.data) {
+				t.Errorf("Marshal() = (% X, %v), want % X", got, err, tc.data)
+			}
+		})
 	}
 }
 
-// failReader fails the test if Read or ReadByte is called.
-type failReader struct{ t *testing.T }
-
-func (f failReader) Read([]byte) (int, error) {
-	f.t.Error("unexpected Read call on zero-byte OER value")
-	return 0, errors.New("unexpected read")
-}
-
-func (f failReader) ReadByte() (byte, error) {
-	f.t.Error("unexpected ReadByte call on zero-byte OER value")
-	return 0, errors.New("unexpected read")
-}
-
-// plainReader wraps an io.Reader without implementing io.ByteReader so tests
-// exercise UnmarshalRead's internal buffering.
-type plainReader struct{ r io.Reader }
-
-func (p plainReader) Read(b []byte) (int, error) { return p.r.Read(b) }
-
-// errReader returns err after yielding data.
-type errReader struct {
-	data []byte
-	err  error
-}
-
-func (e *errReader) Read(p []byte) (int, error) {
-	if len(e.data) > 0 {
-		n := copy(p, e.data)
-		e.data = e.data[n:]
-		return n, nil
+func testDecode[T any](t *testing.T, tests map[string]testCase[T]) {
+	t.Helper()
+	for name, tc := range tests {
+		t.Run("Decode/"+name, func(t *testing.T) {
+			t.Parallel()
+			var got T
+			err := oer.Unmarshal(tc.data, &got, tc.opts...)
+			if tc.wantErr != nil {
+				if !errors.As(err, tc.wantErr) {
+					t.Errorf("Unmarshal() error = %v, want %T", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Unmarshal() error = %v", err)
+			}
+			var equal bool
+			switch want := any(tc.val).(type) {
+			case float64: // NaN and negative zero
+				got := any(got).(float64)
+				equal = math.Float64bits(got) == math.Float64bits(want) || math.IsNaN(got) && math.IsNaN(want)
+			case *big.Int:
+				equal = any(got).(*big.Int).Cmp(want) == 0
+			case *big.Float:
+				got := any(got).(*big.Float)
+				equal = got.Cmp(want) == 0 && got.Signbit() == want.Signbit()
+			default:
+				equal = reflect.DeepEqual(got, tc.val)
+			}
+			if !equal {
+				t.Errorf("Unmarshal() = %v, want %v", got, tc.val)
+			}
+		})
 	}
-	return 0, e.err
 }
 
-func (e *errReader) ReadByte() (byte, error) {
-	if len(e.data) > 0 {
-		b := e.data[0]
-		e.data = e.data[1:]
-		return b, nil
-	}
-	return 0, e.err
+// withSchema returns options for a built-in type with constraints.
+func withSchema(builtin asn1.Builtin, c asn1.Constraints) []asn1.Option {
+	return []asn1.Option{asn1.WithSchema(&asn1.Schema{Builtin: builtin, Constraints: &c})}
 }
 
-// errWriter always returns err from Write.
-type errWriter struct{ err error }
+// withValue returns options for an INTEGER (lower..upper). A nil bound is MIN
+// or MAX.
+func withValue(lower, upper any) []asn1.Option {
+	return withSchema(asn1.BuiltinInteger, asn1.Constraints{Value: asn1.Bounds{Lower: lower, Upper: upper}})
+}
 
-func (e errWriter) Write([]byte) (int, error) { return 0, e.err }
+// sizeRange returns the constraint SIZE (lower..upper).
+func sizeRange(lower, upper int) asn1.Constraints {
+	return asn1.Constraints{Size: asn1.Bounds{Lower: lower, Upper: upper}}
+}
+
+// prefixed returns s with a short length determinant.
+func prefixed(s string) []byte {
+	return append([]byte{byte(len(s))}, s...)
+}

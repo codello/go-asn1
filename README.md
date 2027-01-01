@@ -14,9 +14,10 @@ Specific encoding rules are implemented in the sub-packages of this module.
 - [x] Basic Encoding Rules (BER) — `codello.dev/asn1/ber` ([Rec. ITU-T X.690])
 - [x] Canonical Encoding Rules (CER) — `codello.dev/asn1/cer` ([Rec. ITU-T X.690])
 - [x] Distinguished Encoding Rules (DER) — `codello.dev/asn1/der` ([Rec. ITU-T X.690])
+- [x] Octet Encoding Rules (OER) — `codello.dev/asn1/oer` ([Rec. ITU-T X.696])
+- [x] Canonical Octet Encoding Rules (COER) — `codello.dev/asn1/coer` ([Rec. ITU-T X.696])
 - [ ] Packed Encoding Rules (PER) ([Rec. ITU-T X.691])
 - [ ] XML Encoding Rules (XER) ([Rec. ITU-T X.693])
-- [ ] Octet Encoding Rules (OER) ([Rec. ITU-T X.696])
 - [ ] JSON Encoding Rules (JER) ([Rec. ITU-T X.697])
 
 [Rec. ITU-T X.690]: https://www.itu.int/rec/T-REC-X.690

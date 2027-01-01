@@ -162,7 +162,7 @@ func (e *encodeState) encodeValuer(b binding.Binding[*oerCodec], dv reflect.Valu
 // encodeStruct encodes a SEQUENCE or SET struct value dv (Rec. ITU-T X.696,
 // sections 16 and 18).
 func (e *encodeState) encodeStruct(b binding.Binding[*oerCodec], dv reflect.Value) error {
-	// SETcomponents are already sorted in canonical tag order by the binding.
+	// SET components are already sorted in canonical tag order by the binding.
 	if !b.Schema.Extensible || len(b.Extensions) == 0 {
 		return e.encodeComponents(dv, b.Components, b.Components2, b.Schema.Extensible, false)
 	}

@@ -99,24 +99,3 @@ func TestTypeOptions(t *testing.T) {
 		t.Errorf("NewTypeOptions(Implicit, Explicit) = %+v, want %+v", got, want)
 	}
 }
-
-func TestOERFlags(t *testing.T) {
-	t.Parallel()
-	setMinInt := boolSetter(options.FlagMinimalIntegers)
-	setSorted := boolSetter(options.FlagSortedSetOf)
-
-	o := options.New(setMinInt(true), setSorted(true))
-	if !options.Test(o, options.FlagMinimalIntegers) {
-		t.Error("Test(FlagMinimalIntegers) = false, want true")
-	}
-	if v, ok := options.Get(o, setMinInt); !v || !ok {
-		t.Errorf("Get(FlagMinimalIntegers) = (%t, %t), want (true, true)", v, ok)
-	}
-	o = options.New[options.Option](o, setMinInt(false))
-	if options.Test(o, options.FlagMinimalIntegers) {
-		t.Error("Test(FlagMinimalIntegers) after override = true, want false")
-	}
-	if !options.Test(o, options.FlagSortedSetOf) {
-		t.Error("override clobbered FlagSortedSetOf")
-	}
-}

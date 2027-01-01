@@ -357,7 +357,8 @@ func TestBindScalar_Conversions(t *testing.T) {
 			name: "big.Float",
 			typ:  reflect.TypeFor[big.Float](),
 			kind: binding.KindBigFloat,
-			good: []binding.Value{binding.Float64Value(3.5), binding.BigFloatValue(big.NewFloat(2.5))},
+			// A value does not keep the precision of the previous value.
+			good: []binding.Value{binding.BigFloatValue(new(big.Float).SetPrec(1)), binding.Float64Value(3.5), binding.BigFloatValue(big.NewFloat(2.5))},
 			bad:  []binding.Value{binding.Float64Value(math.NaN())},
 		},
 	}

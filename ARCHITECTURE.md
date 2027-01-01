@@ -112,7 +112,7 @@ and invoking value-level extension hooks (`asn1.Valuer`, `asn1.ValueSetter`, `as
 ### 4. Encoding Rule Layer
 
 Encoding rules translate between schemas, Go values, and wire bytes.
-Encoding rules are implemented in subpackages (currently `ber`, `cer`, and `der`, with room for rules such as `oer`, `per`, `jer`, or `xer`).
+Encoding rules are implemented in subpackages (currently `ber`, `cer`, `der`, `oer`, and `coer`, with room for rules such as `per`, `jer`, or `xer`).
 
 An encoding rule often separates naturally into two sub-layers:
 a low-level, schema-independent wire serialization package that works directly on the wire format
@@ -130,8 +130,8 @@ The following areas are a good fit for this project in general.
 However, they are not immediate priorities.
 Each comes with real design complexity and should be designed carefully if pursued:
 
-- **Additional encoding rules (OER, PER, JER, XER)**:
-  OER and PER use X.680 constraints directly in their wire layout (including bit-level packing in PER).
+- **Additional encoding rules (PER, JER, XER)**:
+  PER uses X.680 constraints directly in its wire layout (including bit-level packing).
   JER and XER map ASN.1 semantics onto JSON and XML, where ASN.1 rules differ in subtle ways from standard Go JSON/XML serialization.
 - **Code generation**:
   Generating Go types and schemas (or specialized codecs) from ASN.1 notation fits naturally on top of the schema layer,

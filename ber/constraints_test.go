@@ -109,10 +109,10 @@ func TestConstraints_StructTag(t *testing.T) {
 	testCodec(t, map[string]testCase[packet]{
 		"Valid": {val: packet{3}, data: []byte{0x30, 0x03, 0x02, 0x01, 0x03}},
 	})
-	testMarshal(t, map[string]testCase[packet]{
+	testEncode(t, map[string]testCase[packet]{
 		"Invalid": {val: packet{4}, wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[packet]{
+	testDecode(t, map[string]testCase[packet]{
 		"Invalid": {data: []byte{0x30, 0x03, 0x02, 0x01, 0x04}, wantErr: new(*ber.StructuralError)},
 	})
 }
@@ -165,7 +165,7 @@ func TestConstraints_RealBase(t *testing.T) {
 		Exponent: asn1.Bounds{Lower: -2, Upper: 2},
 	})}
 	binary := []byte{0x09, 0x03, 0x80, 0xFF, 0x03}
-	testUnmarshal(t, map[string]testCase[float64]{
+	testDecode(t, map[string]testCase[float64]{
 		"BinaryForBase10": {data: binary, opts: base10, wantErr: new(*ber.StructuralError)},
 		"DecimalForBase2": {data: nr3("15.E-1"), opts: base2, wantErr: new(*ber.StructuralError)},
 		"BinaryMantissa":  {data: binary, opts: smallMantissa, val: 1.5},

@@ -27,14 +27,14 @@ type testCase[T any] struct {
 // testCodec tests each case with Marshal and Unmarshal.
 func testCodec[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
-	testMarshal(t, tests)
-	testUnmarshal(t, tests)
+	testEncode(t, tests)
+	testDecode(t, tests)
 }
 
-func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
+func testEncode[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
 	for name, tc := range tests {
-		t.Run("Marshal/"+name, func(t *testing.T) {
+		t.Run("Encode/"+name, func(t *testing.T) {
 			t.Parallel()
 			got, err := ber.Marshal(tc.val, tc.opts...)
 			if tc.wantErr != nil {
@@ -50,10 +50,10 @@ func testMarshal[T any](t *testing.T, tests map[string]testCase[T]) {
 	}
 }
 
-func testUnmarshal[T any](t *testing.T, tests map[string]testCase[T]) {
+func testDecode[T any](t *testing.T, tests map[string]testCase[T]) {
 	t.Helper()
 	for name, tc := range tests {
-		t.Run("Unmarshal/"+name, func(t *testing.T) {
+		t.Run("Decode/"+name, func(t *testing.T) {
 			t.Parallel()
 			var got T
 			err := ber.Unmarshal(tc.data, &got, tc.opts...)

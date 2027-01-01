@@ -27,7 +27,7 @@ func TestBoolCodec(t *testing.T) {
 		"True":  {val: true, data: []byte{0x01, 0x01, 0xff}},
 		"False": {val: false, data: []byte{0x01, 0x01, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[bool]{
+	testDecode(t, map[string]testCase[bool]{
 		"AnyTrue": {data: []byte{0x01, 0x01, 0xfa}, val: true},
 		"Empty":   {data: []byte{0x01, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"TooLong": {data: []byte{0x01, 0x02, 0xff, 0xff}, wantErr: new(*ber.SyntaxError)},
@@ -55,7 +55,7 @@ func TestIntCodec(t *testing.T) {
 		"MaxInt":        {val: math.MaxInt64, data: []byte{0x02, 0x08, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
 		"MinInt":        {val: math.MinInt64, data: []byte{0x02, 0x08, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[int]{
+	testDecode(t, map[string]testCase[int]{
 		"Empty":              {data: []byte{0x02, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"NonMinimalPositive": {data: []byte{0x02, 0x02, 0x00, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"NonMinimalNegative": {data: []byte{0x02, 0x02, 0xFF, 0xF2}, wantErr: new(*ber.SyntaxError)},
@@ -64,7 +64,7 @@ func TestIntCodec(t *testing.T) {
 		"Uint":      {val: 827372, data: []byte{0x02, 0x03, 0x0C, 0x9F, 0xEC}},
 		"LargeUint": {val: math.MaxUint64 - math.MaxInt, data: []byte{0x02, 0x09, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[uint16]{
+	testDecode(t, map[string]testCase[uint16]{
 		"TooLargeUint16": {data: []byte{0x02, 0x03, 0x02, 0x15, 0x51}, wantErr: new(*ber.StructuralError)},
 		"NonMinimalUint": {data: []byte{0x02, 0x03, 0x00, 0x00, 0x80}, wantErr: new(*ber.SyntaxError)},
 		"SignedUint":     {data: []byte{0x02, 0x02, 0xFF, 0x51}, wantErr: new(*ber.StructuralError)},
@@ -89,7 +89,7 @@ func TestBigIntCodec(t *testing.T) {
 		"Neg129":   {val: big.NewInt(-129), data: []byte{0x02, 0x02, 0xFF, 0x7F}},
 		"Neg256":   {val: big.NewInt(-256), data: []byte{0x02, 0x02, 0xFF, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[*big.Int]{
+	testDecode(t, map[string]testCase[*big.Int]{
 		"Empty":      {data: []byte{0x02, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"NonMinimal": {data: []byte{0x02, 0x02, 0x00, 0x00}, wantErr: new(*ber.SyntaxError)},
 	})
@@ -104,7 +104,7 @@ func TestBitStringCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.BitString]{
 		"FullByte": {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}, data: []byte{0x03, 0x02, 0x00, 0xF1}},
 	})
-	testMarshal(t, map[string]testCase[asn1.BitString]{
+	testEncode(t, map[string]testCase[asn1.BitString]{
 		"HalfByte":       {val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 4}, data: []byte{0x03, 0x02, 0x04, 0xF0}},
 		"PartialByte":    {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
 		"ExtraBytes":     {val: asn1.BitString{Bytes: []byte{0xF1, 0xFF, 0xFF}, BitLength: 9}, data: []byte{0x03, 0x03, 0x07, 0xF1, 0x80}},
@@ -112,7 +112,7 @@ func TestBitStringCodec(t *testing.T) {
 		"LongZeroTail":   {val: asn1.BitString{Bytes: []byte{0x80, 0, 0, 0, 0, 0, 0, 0, 0}, BitLength: 72}, data: []byte{0x03, 0x0A, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}},
 		"NegativeLength": {val: asn1.BitString{BitLength: -1}, wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.BitString]{
+	testDecode(t, map[string]testCase[asn1.BitString]{
 		"SingleByte":  {data: []byte{0x03, 0x02, 0x00, 0xF1}, val: asn1.BitString{Bytes: []byte{0xF1}, BitLength: 8}},
 		"HalfByte":    {data: []byte{0x03, 0x02, 0x04, 0xF1}, val: asn1.BitString{Bytes: []byte{0xF0}, BitLength: 4}},
 		"PartialByte": {data: []byte{0x03, 0x03, 0x07, 0xF1, 0x8F}, val: asn1.BitString{Bytes: []byte{0xF1, 0x80}, BitLength: 9}},
@@ -134,7 +134,7 @@ func TestBitStringCodec(t *testing.T) {
 			"Bits0And8": {val: 1<<0 | 1<<8, data: []byte{0x03, 0x03, 0x00, 0x80, 0x80}, opts: bsOpts},
 			"Zero":      {val: 0, data: []byte{0x03, 0x03, 0x00, 0x00, 0x00}, opts: bsOpts},
 		})
-		testUnmarshal(t, map[string]testCase[uint16]{
+		testDecode(t, map[string]testCase[uint16]{
 			"Empty":         {data: []byte{0x03, 0x01, 0x00}, val: 0, opts: bsOpts},
 			"Short":         {data: []byte{0x03, 0x02, 0x05, 0xA0}, val: 0b101, opts: bsOpts},
 			"DirtyPadding":  {data: []byte{0x03, 0x02, 0x07, 0xFF}, val: 1, opts: bsOpts},
@@ -152,7 +152,7 @@ func TestBitStringCodec(t *testing.T) {
 		testCodec(t, map[string]testCase[uint16]{
 			"Size": {val: 1, data: []byte{0x03, 0x03, 0x00, 0x80, 0x00}, opts: size(16, 16)},
 		})
-		testUnmarshal(t, map[string]testCase[uint16]{
+		testDecode(t, map[string]testCase[uint16]{
 			"SizeOver64":  {data: []byte{0x03, 0x0A, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}, val: 1, opts: size(72, 72)},
 			"SizeTooLong": {data: []byte{0x03, 0x03, 0x00, 0x80, 0x00}, wantErr: new(*ber.StructuralError), opts: size(1, 8)},
 		})
@@ -221,11 +221,11 @@ func (v binaryAppenderValue) AppendBinary(b []byte) ([]byte, error) {
 
 func TestBinaryCodec(t *testing.T) {
 	t.Parallel()
-	testMarshal(t, map[string]testCase[*binaryValue]{
+	testEncode(t, map[string]testCase[*binaryValue]{
 		"Simple":  {val: &binaryValue{5}, data: []byte{0x04, 0x02, 0x00, 0x05}},
 		"Simple2": {val: &binaryValue{1024}, data: []byte{0x04, 0x02, 0x04, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[*binaryValue]{
+	testDecode(t, map[string]testCase[*binaryValue]{
 		"Simple":    {data: []byte{0x04, 0x02, 0x00, 0x05}, val: &binaryValue{5}},
 		"ShortData": {data: []byte{0x04, 0x01, 0x00}, wantErr: new(*ber.StructuralError)},
 		"Constructed": {data: []byte{0x24, 0x06,
@@ -235,7 +235,7 @@ func TestBinaryCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[netip.Addr]{
 		"IPv4": {val: netip.MustParseAddr("192.0.2.1"), data: []byte{0x04, 0x04, 192, 0, 2, 1}},
 	})
-	testMarshal(t, map[string]testCase[binaryAppenderValue]{
+	testEncode(t, map[string]testCase[binaryAppenderValue]{
 		"AppendOnly": {val: binaryAppenderValue{data: []byte{0xDE, 0xAD}}, data: []byte{0x04, 0x02, 0xDE, 0xAD}},
 		"AppendLarge": {
 			val:  binaryAppenderValue{data: bytes.Repeat([]byte{'a'}, 80)},
@@ -256,7 +256,7 @@ func TestBytesCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[[]byte]{
 		"ByteSlice": {val: []byte{0x01, 0x02}, data: []byte{0x04, 0x02, 0x01, 0x02}},
 	})
-	testUnmarshal(t, map[string]testCase[[]byte]{
+	testDecode(t, map[string]testCase[[]byte]{
 		"Constructed": {data: []byte{0x24, 0x06,
 			0x04, 0x01, 0x01,
 			0x04, 0x01, 0x02}, val: []byte{0x01, 0x02}},
@@ -264,7 +264,7 @@ func TestBytesCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[[2]byte]{
 		"ByteArray": {val: [2]byte{0x01, 0x02}, data: []byte{0x04, 0x02, 0x01, 0x02}},
 	})
-	testUnmarshal(t, map[string]testCase[[2]byte]{
+	testDecode(t, map[string]testCase[[2]byte]{
 		"ShortArray": {data: []byte{0x04, 0x03, 0x01, 0x02, 0x03}, wantErr: new(*ber.StructuralError)},
 		"ShortData":  {data: []byte{0x04, 0x01, 0x01}, wantErr: new(*ber.StructuralError)},
 	})
@@ -273,7 +273,7 @@ func TestBytesCodec(t *testing.T) {
 		"String":      {val: "\x00\xffa", data: []byte{0x04, 0x03, 0x00, 0xFF, 'a'}, opts: []asn1.Option{octetOpt}},
 		"StringEmpty": {val: "", data: []byte{0x04, 0x00}, opts: []asn1.Option{octetOpt}},
 	})
-	testUnmarshal(t, map[string]testCase[string]{
+	testDecode(t, map[string]testCase[string]{
 		"StringConstructed": {data: []byte{0x24, 0x06,
 			0x04, 0x01, 'a',
 			0x04, 0x01, 'b'}, val: "ab", opts: []asn1.Option{octetOpt}},
@@ -309,7 +309,7 @@ func TestNullCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.Null]{
 		"Null": {val: asn1.Null{}, data: []byte{0x05, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.Null]{
+	testDecode(t, map[string]testCase[asn1.Null]{
 		"ContentBytes": {data: []byte{0x05, 0x01, 0x01}, wantErr: new(*ber.SyntaxError)},
 		"Constructed":  {data: []byte{0x25, 0x00}, wantErr: new(*ber.SyntaxError)},
 	})
@@ -327,14 +327,14 @@ func TestObjectIdentifierCodec(t *testing.T) {
 		"MaxArc":  {val: asn1.ObjectIdentifier{1, 39}, data: []byte{0x06, 0x01, 0x4f}},
 		"Joint":   {val: asn1.ObjectIdentifier{2, 999}, data: []byte{0x06, 0x02, 0x88, 0x37}},
 	})
-	testMarshal(t, map[string]testCase[asn1.ObjectIdentifier]{
+	testEncode(t, map[string]testCase[asn1.ObjectIdentifier]{
 		"TooShort":  {val: asn1.ObjectIdentifier{1}, wantErr: new(*ber.EncodeError)},
 		"TooLarge1": {val: asn1.ObjectIdentifier{3, 2}, wantErr: new(*ber.EncodeError)},
 		"TooLarge2": {val: asn1.ObjectIdentifier{1, 42}, wantErr: new(*ber.EncodeError)},
 		"TooLarge3": {val: asn1.ObjectIdentifier{1, 40}, wantErr: new(*ber.EncodeError)},
 		"TooLarge4": {val: asn1.ObjectIdentifier{2, math.MaxUint - 10}, wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.ObjectIdentifier]{
+	testDecode(t, map[string]testCase[asn1.ObjectIdentifier]{
 		"TooShort":          {data: []byte{0x06, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"IncompleteInteger": {data: []byte{0x06, 0x02, 0x86, 0xf7}, wantErr: new(*ber.SyntaxError)},
 		"NonMinimal":        {data: []byte{0x06, 0x03, 0x2a, 0x80, 0x01}, wantErr: new(*ber.SyntaxError)},
@@ -373,10 +373,10 @@ func TestFloatCodec(t *testing.T) {
 		"LargestSubnormal": {val: math.Float64frombits(1<<52 - 1),
 			data: []byte{0x09, 0x0A, 0x81, 0xFB, 0xCE, 0x0F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}},
 	})
-	testMarshal(t, map[string]testCase[float64]{
+	testEncode(t, map[string]testCase[float64]{
 		"NaN": {data: []byte{0x09, 0x01, 0x42}, val: math.NaN()},
 	})
-	testUnmarshal(t, map[string]testCase[float64]{
+	testDecode(t, map[string]testCase[float64]{
 		"NonMinimal":        {data: []byte{0x09, 0x03, 0x80, 0x00, 0x0A}, val: 10},
 		"DecimalNR1":        {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: -57},
 		"DecimalNR1Invalid": {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: new(*ber.SyntaxError)},
@@ -417,7 +417,7 @@ func TestFloatCodec(t *testing.T) {
 		"RoundEven": {data: []byte{0x09, 0x09, 0x80, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, val: 0x1p53},
 		"RoundUp":   {data: []byte{0x09, 0x09, 0x80, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03}, val: 0x1p53 + 4},
 	})
-	testUnmarshal(t, map[string]testCase[float32]{
+	testDecode(t, map[string]testCase[float32]{
 		"BinaryOverflow":  {data: []byte{0x09, 0x04, 0x81, 0x01, 0x00, 0x01}, wantErr: new(*ber.StructuralError)},
 		"DecimalOverflow": {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E+300")...), wantErr: new(*ber.StructuralError)},
 		"Underflow":       {data: append([]byte{0x09, 0x07, 0x03}, []byte("1E-300")...), val: 0},
@@ -526,7 +526,7 @@ func TestBigFloatCodec(t *testing.T) {
 		"LongExponent": {val: new(big.Float).SetMantExp(big.NewFloat(1), 1<<24),
 			data: []byte{0x09, 0x07, 0x83, 0x04, 0x01, 0x00, 0x00, 0x00, 0x01}},
 	})
-	testUnmarshal(t, map[string]testCase[*big.Float]{
+	testDecode(t, map[string]testCase[*big.Float]{
 		"DecimalNR1":        {data: append([]byte{0x09, 0x07, 0x01}, []byte("   -57")...), val: big.NewFloat(-57)},
 		"DecimalNR1Invalid": {data: append([]byte{0x09, 0x09, 0x01}, []byte("   -57.5")...), wantErr: new(*ber.SyntaxError)},
 		"DecimalNR2":        {data: append([]byte{0x09, 0x06, 0x02}, []byte("+57.5")...), val: big.NewFloat(57.5)},
@@ -565,10 +565,10 @@ func TestEnumeratedCodec(t *testing.T) {
 		"Positive": {val: testEnum(5), data: []byte{0x0A, 0x01, 0x05}},
 		"Negative": {val: testEnum(-2), data: []byte{0x0A, 0x01, 0xFE}},
 	})
-	testMarshal(t, map[string]testCase[testEnum]{
+	testEncode(t, map[string]testCase[testEnum]{
 		"Invalid": {val: testEnum(-258), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[testEnum]{
+	testDecode(t, map[string]testCase[testEnum]{
 		"Integer": {data: []byte{0x02, 0x01, 0x05}, wantErr: new(*ber.StructuralError)},
 		"Invalid": {data: []byte{0x0A, 0x01, 0x0B}, wantErr: new(*ber.StructuralError)},
 	})
@@ -584,10 +584,10 @@ func TestUTF8StringCodec(t *testing.T) {
 		"Simple":        {val: "Hello", data: []byte{0x0C, 0x05, 0x48, 0x65, 0x6C, 0x6C, 0x6F}},
 		"MultiByteRune": {val: "Ä", data: []byte{0x0C, 0x02, 0xC3, 0x84}},
 	})
-	testMarshal(t, map[string]testCase[asn1.UTF8String]{
+	testEncode(t, map[string]testCase[asn1.UTF8String]{
 		"Invalid": {val: "\xc3\x28", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.UTF8String]{
+	testDecode(t, map[string]testCase[asn1.UTF8String]{
 		"Constructed": {data: []byte{0x2C, 0x09,
 			0x04, 0x02, 0x48, 0x65,
 			0x04, 0x03, 0x6C, 0x6C, 0x6F}, val: "Hello"},
@@ -608,10 +608,10 @@ func TestRelativeOIDCodec(t *testing.T) {
 		"Simple": {val: asn1.RelativeOID{8571, 3, 2}, data: []byte{0x0D, 0x04, 0xC2, 0x7B, 0x03, 0x02}},
 		"Single": {val: asn1.RelativeOID{5}, data: []byte{0x0D, 0x01, 0x05}},
 	})
-	testMarshal(t, map[string]testCase[asn1.RelativeOID]{
+	testEncode(t, map[string]testCase[asn1.RelativeOID]{
 		"Empty": {val: asn1.RelativeOID{}, wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.RelativeOID]{
+	testDecode(t, map[string]testCase[asn1.RelativeOID]{
 		"Empty":             {data: []byte{0x0D, 0x00}, wantErr: new(*ber.SyntaxError)},
 		"IncompleteInteger": {data: []byte{0x0D, 0x02, 0x86, 0xf7}, wantErr: new(*ber.SyntaxError)},
 	})
@@ -632,11 +632,11 @@ func TestTimeCodec(t *testing.T) {
 		"LargeYear":     {val: asn1.Time(time.Date(12345, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("+12345-01-02T03:04:05Z", 0x0E)},
 		"NegativeLarge": {val: asn1.Time(time.Date(-12345, 1, 2, 3, 4, 5, 0, time.UTC)), data: timeData("-12345-01-02T03:04:05Z", 0x0E)},
 	})
-	testMarshal(t, map[string]testCase[asn1.Time]{
+	testEncode(t, map[string]testCase[asn1.Time]{
 		"TimeLocal":     {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.Local)), data: timeData("2014-03-12T13:31:42", 0x0E)},
 		"SecondsOffset": {val: asn1.Time(time.Date(2014, 3, 12, 13, 31, 42, 0, time.FixedZone("", 20))), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.Time]{
+	testDecode(t, map[string]testCase[asn1.Time]{
 		"Date":           {data: timeData("2014-03-12", 0x0E), val: asn1.Time(time.Date(2014, 3, 12, 0, 0, 0, 0, asn1.LocalTime))},
 		"LargeDate":      {data: timeData("+11985-04-12", 0x0E), val: asn1.Time(time.Date(11985, 4, 12, 0, 0, 0, 0, asn1.LocalTime))},
 		"OrdinalDate":    {data: timeData("1985-102", 0x0E), val: asn1.Time(time.Date(1985, 4, 12, 0, 0, 0, 0, asn1.LocalTime))},
@@ -682,10 +682,10 @@ func TestSetCodec(t *testing.T) {
 			0x02, 0x01, 0x02,
 			0x02, 0x01, 0x02}},
 	})
-	testMarshal(t, map[string]testCase[asn1.SetOf[int]]{
+	testEncode(t, map[string]testCase[asn1.SetOf[int]]{
 		"Nil": {val: nil, data: []byte{0x31, 0x00}},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.SetOf[int]]{
+	testDecode(t, map[string]testCase[asn1.SetOf[int]]{
 		"SequenceTag": {data: []byte{0x30, 0x03, 0x02, 0x01, 0x02}, wantErr: new(*ber.StructuralError)},
 	})
 }
@@ -700,10 +700,10 @@ func TestNumericStringCodec(t *testing.T) {
 		"Simple": {val: "12345", data: []byte{0x12, 0x05, 0x31, 0x32, 0x33, 0x34, 0x35}},
 		"Space":  {val: "123 56", data: []byte{0x12, 0x06, 0x31, 0x32, 0x33, 0x20, 0x35, 0x36}},
 	})
-	testMarshal(t, map[string]testCase[asn1.NumericString]{
+	testEncode(t, map[string]testCase[asn1.NumericString]{
 		"Invalid": {val: "Hello", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.NumericString]{
+	testDecode(t, map[string]testCase[asn1.NumericString]{
 		"Constructed": {data: []byte{0x32, 0x0A,
 			0x04, 0x03, 0x31, 0x32, 0x33,
 			0x04, 0x03, 0x34, 0x35, 0x36}, val: "123456"},
@@ -721,10 +721,10 @@ func TestPrintableStringCodec(t *testing.T) {
 		"Simple": {val: "Hello World", data: []byte{0x13, 0x0B, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20, 0x57, 0x6F, 0x72, 0x6C, 0x64}},
 		"Mixed":  {val: "123 (ABC)", data: []byte{0x13, 0x09, 0x31, 0x32, 0x33, 0x20, 0x28, 0x41, 0x42, 0x43, 0x29}},
 	})
-	testMarshal(t, map[string]testCase[asn1.PrintableString]{
+	testEncode(t, map[string]testCase[asn1.PrintableString]{
 		"Invalid": {val: "foo@bar", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.PrintableString]{
+	testDecode(t, map[string]testCase[asn1.PrintableString]{
 		"Constructed": {data: []byte{0x33, 0x0F,
 			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
 			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
@@ -743,10 +743,10 @@ func TestIA5StringCodec(t *testing.T) {
 		"Mixed":   {val: "123 (ABC)", data: []byte{0x16, 0x09, 0x31, 0x32, 0x33, 0x20, 0x28, 0x41, 0x42, 0x43, 0x29}},
 		"Special": {val: "foo@bar!", data: []byte{0x16, 0x08, 0x66, 0x6F, 0x6F, 0x40, 0x62, 0x61, 0x72, 0x21}},
 	})
-	testMarshal(t, map[string]testCase[asn1.IA5String]{
+	testEncode(t, map[string]testCase[asn1.IA5String]{
 		"Invalid": {val: "Hällo", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.IA5String]{
+	testDecode(t, map[string]testCase[asn1.IA5String]{
 		"Constructed": {data: []byte{0x36, 0x0F,
 			0x04, 0x06, 0x48, 0x65, 0x6C, 0x6C, 0x6F, 0x20,
 			0x04, 0x05, 0x57, 0x6F, 0x72, 0x6C, 0x64}, val: "Hello World"},
@@ -765,12 +765,12 @@ func TestUTCTimeCodec(t *testing.T) {
 		"Post2000": {val: asn1.UTCTime(time.Date(2045, 04, 15, 20, 30, 0, 0, time.UTC)), data: []byte{0x17, 0x0D, 0x34, 0x35, 0x30, 0x34, 0x31, 0x35, 0x32, 0x30, 0x33, 0x30, 0x30, 0x30, 0x5A}},
 		"Offset":   {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", -(5*3600+30*60)))), data: timeData("960415203000-0530", 0x17)},
 	})
-	testMarshal(t, map[string]testCase[asn1.UTCTime]{
+	testEncode(t, map[string]testCase[asn1.UTCTime]{
 		"SecondsOffset": {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", 20))), wantErr: new(*ber.EncodeError)},
 		"LocalTime":     {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 		"Fraction":      {val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 1, time.UTC)), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.UTCTime]{
+	testDecode(t, map[string]testCase[asn1.UTCTime]{
 		"NoSeconds": {data: append([]byte{0x17, 0x0B}, []byte("9604152030Z")...), val: asn1.UTCTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.UTC))},
 		"Constructed": {data: []byte{0x37, 0x0F, // 9604152 + 030Z
 			0x04, 0x07, 0x39, 0x36, 0x30, 0x34, 0x31, 0x35, 0x32,
@@ -796,11 +796,11 @@ func TestGeneralizedTimeCodec(t *testing.T) {
 		"UTC":       {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.UTC)), data: timeData("19851106210627.3Z", 0x18)},
 		"Offset":    {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600))), data: timeData("19851106210627.3-0500", 0x18)},
 	})
-	testMarshal(t, map[string]testCase[asn1.GeneralizedTime]{
+	testEncode(t, map[string]testCase[asn1.GeneralizedTime]{
 		"TimeLocal":     {val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.Local)), data: timeData("19851106210627.3", 0x18)},
 		"SecondsOffset": {val: asn1.GeneralizedTime(time.Date(1996, 04, 15, 20, 30, 0, 0, time.FixedZone("", 20))), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.GeneralizedTime]{
+	testDecode(t, map[string]testCase[asn1.GeneralizedTime]{
 		"PartialMinutes": {data: append([]byte{0x18, 0x10}, []byte("198511062106.456")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 360000000, asn1.LocalTime))},
 		"PartialHours":   {data: append([]byte{0x18, 0x15}, []byte("1985110621.14159-0800")...), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 8, 29, 724000000, time.FixedZone("", -8*3600)))},
 		"OffsetHours":    {data: timeData("19851106210627.3-05", 0x18), val: asn1.GeneralizedTime(time.Date(1985, 11, 06, 21, 06, 27, 300000000, time.FixedZone("", -5*3600)))},
@@ -825,10 +825,10 @@ func TestVisibleStringCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.VisibleString]{
 		"Simple": {val: "FTAM PCI", data: []byte{0x1A, 0x08, 0x46, 0x54, 0x41, 0x4D, 0x20, 0x50, 0x43, 0x49}},
 	})
-	testMarshal(t, map[string]testCase[asn1.VisibleString]{
+	testEncode(t, map[string]testCase[asn1.VisibleString]{
 		"NonVisible": {val: "Hello\nWorld", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.VisibleString]{
+	testDecode(t, map[string]testCase[asn1.VisibleString]{
 		"Constructed": {data: []byte{0x3A, 0x0C,
 			0x04, 0x05, 0x46, 0x54, 0x41, 0x4D, 0x20,
 			0x04, 0x03, 0x50, 0x43, 0x49}, val: "FTAM PCI"},
@@ -845,7 +845,7 @@ func TestUniversalStringCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.UniversalString]{
 		"SingleRune": {val: "\U000102C8", data: []byte{0x1C, 0x04, 0x00, 0x01, 0x02, 0xC8}},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.UniversalString]{
+	testDecode(t, map[string]testCase[asn1.UniversalString]{
 		"Constructed": {data: []byte{0x3C, 0x0C,
 			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8,
 			0x04, 0x04, 0x00, 0x01, 0x02, 0xC8}, val: "\U000102C8\U000102C8"},
@@ -864,10 +864,10 @@ func TestBMPStringCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.BMPString]{
 		"SingleRune": {val: "\u0391", data: []byte{0x1E, 0x02, 0x03, 0x91}},
 	})
-	testMarshal(t, map[string]testCase[asn1.BMPString]{
+	testEncode(t, map[string]testCase[asn1.BMPString]{
 		"NonCharacter": {val: "\uFFFE", wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.BMPString]{
+	testDecode(t, map[string]testCase[asn1.BMPString]{
 		"Constructed": {data: []byte{0x3E, 0x08,
 			0x04, 0x02, 0x03, 0x91,
 			0x04, 0x02, 0x03, 0x91}, val: "\u0391\u0391"},
@@ -888,12 +888,12 @@ func TestDateCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.Date]{
 		"Simple": {val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, asn1.LocalTime)), data: timeData("20140523", 0x1F, 0x1F)},
 	})
-	testMarshal(t, map[string]testCase[asn1.Date]{
+	testEncode(t, map[string]testCase[asn1.Date]{
 		"IgnoreLocation": {val: asn1.Date(time.Date(2014, 5, 23, 0, 0, 0, 0, time.FixedZone("", 3600))), data: timeData("20140523", 0x1F, 0x1F)},
 		"WithTime":       {val: asn1.Date(time.Date(2014, 5, 23, 5, 2, 1, 5, time.UTC)), wantErr: new(*ber.EncodeError)},
 		"Proleptic":      {val: asn1.Date(time.Date(1500, 5, 23, 0, 0, 0, 0, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.Date]{
+	testDecode(t, map[string]testCase[asn1.Date]{
 		"Extended":   {data: timeData("2014-05-23", 0x1F, 0x1F), wantErr: new(*ber.SyntaxError)},
 		"Proleptic":  {data: timeData("15000523", 0x1F, 0x1F), wantErr: new(*ber.SyntaxError)},
 		"InvalidDay": {data: timeData("20140231", 0x1F, 0x1F), wantErr: new(*ber.SyntaxError)},
@@ -909,12 +909,12 @@ func TestTimeOfDayCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.TimeOfDay]{
 		"Simple": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, asn1.LocalTime)), data: timeData("151203", 0x1F, 0x20)},
 	})
-	testMarshal(t, map[string]testCase[asn1.TimeOfDay]{
+	testEncode(t, map[string]testCase[asn1.TimeOfDay]{
 		"IgnoreLocation": {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 0, time.UTC)), data: timeData("151203", 0x1F, 0x20)},
 		"IgnoreDate":     {val: asn1.TimeOfDay(time.Date(2015, 5, 12, 15, 12, 3, 0, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 		"Fraction":       {val: asn1.TimeOfDay(time.Date(1, 1, 1, 15, 12, 3, 5, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.TimeOfDay]{
+	testDecode(t, map[string]testCase[asn1.TimeOfDay]{
 		"Extended":       {data: timeData("15:12:03", 0x1F, 0x20), wantErr: new(*ber.SyntaxError)},
 		"EndOfDay":       {data: timeData("240000", 0x1F, 0x20), wantErr: new(*ber.SyntaxError)},
 		"Fraction":       {data: timeData("151203.5", 0x1F, 0x20), wantErr: new(*ber.SyntaxError)},
@@ -931,13 +931,13 @@ func TestDateTimeCodec(t *testing.T) {
 	testCodec(t, map[string]testCase[asn1.DateTime]{
 		"Simple": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, asn1.LocalTime)), data: timeData("20190829151203", 0x1F, 0x21)},
 	})
-	testMarshal(t, map[string]testCase[asn1.DateTime]{
+	testEncode(t, map[string]testCase[asn1.DateTime]{
 		"IgnoreLocation": {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.FixedZone("", 3600))), data: timeData("20190829151203", 0x1F, 0x21)},
 		"TimeLocal":      {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 0, time.Local)), data: timeData("20190829151203", 0x1F, 0x21)},
 		"Fraction":       {val: asn1.DateTime(time.Date(2019, 8, 29, 15, 12, 3, 5, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 		"Proleptic":      {val: asn1.DateTime(time.Date(1500, 8, 29, 15, 12, 3, 0, asn1.LocalTime)), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.DateTime]{
+	testDecode(t, map[string]testCase[asn1.DateTime]{
 		"EndOfDay": {data: timeData("20190829240000", 0x1F, 0x21), val: asn1.DateTime(time.Date(2019, 8, 30, 0, 0, 0, 0, asn1.LocalTime))},
 
 		"Extended":       {data: timeData("2019-08-29T15:12:03", 0x1F, 0x21), wantErr: new(*ber.SyntaxError)},
@@ -963,10 +963,10 @@ func TestDurationCodec(t *testing.T) {
 		"PartialSeconds": {val: asn1.Duration(2*time.Hour + 15*time.Second + 15*time.Millisecond), data: timeData("T2H15.015S", 0x1F, 0x22)},
 		"MaxDuration":    {val: asn1.Duration(math.MaxInt64), data: timeData("T2562047H47M16.854775807S", 0x1F, 0x22)},
 	})
-	testMarshal(t, map[string]testCase[asn1.Duration]{
+	testEncode(t, map[string]testCase[asn1.Duration]{
 		"Negative": {val: asn1.Duration(-time.Hour), wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[asn1.Duration]{
+	testDecode(t, map[string]testCase[asn1.Duration]{
 		"UnitOverflow": {data: timeData("T2H62M120S", 0x1F, 0x22), val: asn1.Duration(2*time.Hour + 62*time.Minute + 120*time.Second)},
 		"Comma":        {data: timeData("T1,5S", 0x1F, 0x22), val: asn1.Duration(1500 * time.Millisecond)},
 		"HourFraction": {data: timeData("T0.5H", 0x1F, 0x22), val: asn1.Duration(30 * time.Minute)},
@@ -1036,14 +1036,14 @@ func TestRawValue(t *testing.T) {
 			data: []byte{0x66, 0x80, 0x30, 0x80, 0x02, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00}},
 		"Explicit": {val: ber.RawValue{0x02, 0x01, 0x05}, opts: []asn1.Option{asn1.Explicit(asn1.ClassContextSpecific | 1)}, data: []byte{0xA1, 0x03, 0x02, 0x01, 0x05}},
 	})
-	testMarshal(t, map[string]testCase[ber.RawValue]{
+	testEncode(t, map[string]testCase[ber.RawValue]{
 		"Nil":           {val: nil, wantErr: new(*ber.EncodeError)},
 		"Truncated":     {val: ber.RawValue{0x04, 0x03, 0x01}, wantErr: new(*ber.EncodeError)},
 		"TrailingData":  {val: ber.RawValue{0x04, 0x01, 0x01, 0x00}, wantErr: new(*ber.EncodeError)},
 		"InvalidChild":  {val: ber.RawValue{0x66, 0x02, 0x01, 0x02}, wantErr: new(*ber.EncodeError)},
 		"EndOfContents": {val: ber.RawValue{0x00, 0x00}, wantErr: new(*ber.EncodeError)},
 	})
-	testUnmarshal(t, map[string]testCase[ber.RawValue]{
+	testDecode(t, map[string]testCase[ber.RawValue]{
 		"InvalidConstructed": {data: []byte{0x66, 0x02, 0x01, 0x02}, wantErr: new(*tlv.SyntaxError)},
 	})
 	t.Run("ImplicitWithSchema", func(t *testing.T) {
