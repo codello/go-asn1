@@ -103,7 +103,7 @@ func TestAllocs(t *testing.T) {
 		}
 		assertZeroAllocs(t, func() {
 			_ = bnd.MatchesTag(asn1.ClassContextSpecific | 2)
-			_ = bnd.MinAcceptedTag()
+			_ = bnd.MinOuterTag(true)
 		})
 	})
 }

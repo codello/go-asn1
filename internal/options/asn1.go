@@ -1,13 +1,5 @@
 package options
 
-// Flags of the asn1 package.
-const (
-	FlagReserved           Flag = 1 << iota // the LSB stores the value of a flag
-	FlagASN1SkipValidation                  // skip Validator.ASN1Validate calls
-
-	asn1FlagsEnd // the first flag of the next area
-)
-
 // A TypeOption is an [Option] that modifies a single ASN.1 type. It does not
 // change an [Options] set.
 type TypeOption interface {

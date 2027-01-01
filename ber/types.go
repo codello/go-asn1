@@ -375,7 +375,7 @@ func planBitString(p *encodePlan, b binding.Binding[*berCodec], val binding.Valu
 	} else {
 		s = val.BitString()
 	}
-	if len(b.Schema.NamedNumbers) > 0 && options.Test(p.opts, options.FlagBERCanonicalBitStrings) {
+	if len(b.Schema.NamedNumbers) > 0 && options.Test(p.opts, options.FlagCanonicalBitStrings) {
 		s = s.Trim()
 	}
 	bitLen := s.BitLength
@@ -417,7 +417,7 @@ func decodeBitString(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Valu
 	}
 	sr.Tag = asn1.TagBitString
 	tag := sr.Header().Tag
-	canonical := options.Test(d.Options(), options.FlagBERCanonicalBitStrings)
+	canonical := options.Test(d.Options(), options.FlagCanonicalBitStrings)
 	namedBits := len(b.Schema.NamedNumbers) > 0
 	isUint := b.Type.Kind() >= reflect.Uint && b.Type.Kind() <= reflect.Uint64
 
@@ -639,7 +639,7 @@ func decodeReal(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Value, in
 	if h.Constructed {
 		return binding.Value{}, 0, &SyntaxError{Tag: tag, Err: errConstructed}
 	}
-	normalized := options.Test(d.Options(), options.FlagBERNormalizedReals)
+	normalized := options.Test(d.Options(), options.FlagNormalizedReals)
 	if b.Kind == binding.KindBigFloat {
 		if r.Len() == 0 {
 			return binding.BigFloatValue(new(big.Float)), 0, nil
@@ -1397,7 +1397,7 @@ func decodeSubidentifier(r *tlv.ValueReader) (uint, error) {
 
 // planTime plans the BER encoding of an ASN.1 time value for builtin.
 func planTime(p *encodePlan, dv reflect.Value, builtin asn1.Builtin, t time.Time, tag asn1.Tag) error {
-	if (builtin == asn1.BuiltinUTCTime || builtin == asn1.BuiltinGeneralizedTime) && options.Test(p.opts, options.FlagBERCanonicalTimes) {
+	if (builtin == asn1.BuiltinUTCTime || builtin == asn1.BuiltinGeneralizedTime) && options.Test(p.opts, options.FlagCanonicalTimes) {
 		if loc := t.Location(); loc == time.Local || loc == asn1.LocalTime {
 			return &EncodeError{dv, errors.New("local time without time zone")}
 		}
@@ -1485,7 +1485,7 @@ func decodeTime(d *tlv.Decoder, builtin asn1.Builtin) (binding.Value, error) {
 	if !ok {
 		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid " + name)}
 	}
-	if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(typ, s) {
+	if options.Test(d.Options(), options.FlagCanonicalTimes) && !isCanonicalTime(typ, s) {
 		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New(name + " is not in canonical form")}
 	}
 	return binding.TimeValue(t), nil
@@ -1948,7 +1948,7 @@ func decodeDuration(d *tlv.Decoder) (binding.Value, error) {
 	if !ok {
 		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid DURATION")}
 	}
-	if options.Test(d.Options(), options.FlagBERCanonicalTimes) && !isCanonicalTime(asn1.TagDuration, s) {
+	if options.Test(d.Options(), options.FlagCanonicalTimes) && !isCanonicalTime(asn1.TagDuration, s) {
 		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("DURATION is not in canonical form")}
 	}
 	return binding.DurationValue(val), nil

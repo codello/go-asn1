@@ -97,9 +97,9 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
-// implements reports whether t or *t implements the interface I. needAddr
+// Implements reports whether t or *t implements the interface I. needAddr
 // reports whether only *t implements I.
-func implements[I any](t reflect.Type) (needAddr, ok bool) {
+func Implements[I any](t reflect.Type) (needAddr, ok bool) {
 	iface := reflect.TypeFor[I]()
 	switch {
 	case t.Implements(iface):
@@ -110,11 +110,11 @@ func implements[I any](t reflect.Type) (needAddr, ok bool) {
 	return false, false
 }
 
-// receiver returns the receiver for a method call on v. If v is an addressable
+// Receiver returns the receiver for a method call on v. If v is an addressable
 // concrete value, it returns a pointer to v to avoid boxing a copy onto the
 // heap. If needAddr is true and v is not addressable, it returns a pointer to a
 // copy of v.
-func receiver(v reflect.Value, needAddr bool) any {
+func Receiver(v reflect.Value, needAddr bool) any {
 	if v.CanAddr() && v.Kind() != reflect.Interface && v.Kind() != reflect.Pointer {
 		return v.Addr().Interface()
 	}
@@ -144,22 +144,22 @@ func addressable(v reflect.Value) reflect.Value {
 	return c
 }
 
-// valueOf returns the value of v as a T. The underlying type of v must be the
+// ValueOf returns the value of v as a T. The underlying type of v must be the
 // underlying type of T. This avoids an allocation when v is addressable.
-func valueOf[T any](v reflect.Value) T {
+func ValueOf[T any](v reflect.Value) T {
 	if v.CanAddr() {
 		return *(*T)(v.Addr().UnsafePointer())
 	}
 	if x, ok := reflect.TypeAssert[T](v); ok {
 		return x
 	}
-	return *pointerTo[T](v)
+	return *PointerTo[T](v)
 }
 
-// pointerTo returns a pointer to the value of v as a T. If v is not
+// PointerTo returns a pointer to the value of v as a T. If v is not
 // addressable, the pointer points to a copy. The underlying type of v must be
 // the underlying type of T.
-func pointerTo[T any](v reflect.Value) *T {
+func PointerTo[T any](v reflect.Value) *T {
 	return (*T)(addressable(v).Addr().UnsafePointer())
 }
 

@@ -259,7 +259,7 @@ flush:
 
 // convertHeader returns h, converted to satisfy the options of e.
 func (e *Encoder) convertHeader(h Header) Header {
-	if options.Test(e.opt, options.FlagTLVIndefiniteLength) && h.Constructed {
+	if options.Test(e.opt, options.FlagIndefiniteLength) && h.Constructed {
 		h.Length = LengthIndefinite
 	}
 	return h
@@ -289,7 +289,7 @@ func (e *Encoder) writeHeader(h Header) error {
 	if !h.Constructed && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length primitive data value")
 	}
-	if options.Test(e.opt, options.FlagTLVDefiniteLength) && h.Length == LengthIndefinite {
+	if options.Test(e.opt, options.FlagDefiniteLength) && h.Length == LengthIndefinite {
 		return errors.New("indefinite-length data value")
 	}
 	size := HeaderSize(h)

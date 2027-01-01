@@ -124,7 +124,7 @@ func copyValue(dst *Encoder, src *Decoder, buf *[]byte) error {
 // as [Encoder.WriteHeader], but the encoding of the length in b does not need
 // to be minimal.
 func (e *Encoder) writeEncodedHeader(h Header, b []byte) (*ValueWriter, error) {
-	notMinimal := options.Test(e.opt, options.FlagTLVMinimalLength) && len(b) != HeaderSize(h)
+	notMinimal := options.Test(e.opt, options.FlagMinimalLength) && len(b) != HeaderSize(h)
 	switch {
 	case notMinimal && e.curr.length != LengthIndefinite:
 		// A shorter header changes the length of the definite-length data

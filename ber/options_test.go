@@ -628,18 +628,25 @@ func TestWithSetOrder(t *testing.T) {
 		t.Errorf("GetOption(reset) = (%v, %t), want (SetOrderAny, true)", got, ok)
 	}
 
-	// Per-call SetOrderAny overrides DER on an existing encoder and decoder.
+	// Per-call WithSetOrder overrides DER on an existing encoder and decoder.
+	var buf bytes.Buffer
+	enc := tlv.NewEncoder(&buf, ber.DER)
+	cerWant := []byte{
+		0x31, 0x0B,
+		0x85, 0x01, 0x03, // E.F.G: [5] 3 (min tag [0])
+		0xA1, 0x03, 0x82, 0x01, 0x02, // B: [1] EXPLICIT [2] 2
+		0x83, 0x01, 0x01, // A: [3] 1
+	}
+	v := x690ExampleSet{A: 1, B: x690ChoiceB{C: new(2)}, E: x690ChoiceE{F: &x690ChoiceF{G: new(3)}}}
+	if err := ber.MarshalEncode(enc, v, ber.WithSetOrder(ber.SetOrderCER)); err != nil || !bytes.Equal(buf.Bytes(), cerWant) {
+		t.Errorf("MarshalEncode(SetOrderCER on DER encoder) = (% X, %v), want % X", buf.Bytes(), err, cerWant)
+	}
 	type pair struct {
 		asn1.Set
 		B int `asn1:"tag:1"`
 		A int `asn1:"tag:0"`
 	}
 	unsorted := []byte{0x31, 0x06, 0x81, 0x01, 0x02, 0x80, 0x01, 0x01}
-	var buf bytes.Buffer
-	enc := tlv.NewEncoder(&buf, ber.DER)
-	if err := ber.MarshalEncode(enc, pair{B: 2, A: 1}, ber.WithSetOrder(ber.SetOrderAny)); err != nil || !bytes.Equal(buf.Bytes(), unsorted) {
-		t.Errorf("MarshalEncode(SetOrderAny on DER encoder) = (% X, %v), want % X", buf.Bytes(), err, unsorted)
-	}
 	dec := tlv.NewDecoder(bytes.NewReader(unsorted), ber.DER)
 	var got pair
 	if err := ber.UnmarshalDecode(dec, &got, ber.WithSetOrder(ber.SetOrderAny)); err != nil || got != (pair{B: 2, A: 1}) {

@@ -97,6 +97,54 @@ func (b Binding[C]) RealBase() int {
 	return b.constraints.raw.Base
 }
 
+// ValueBounds returns the compiled non-extensible effective value bounds of b.
+// Either bound is nil when unconstrained. Callers must not modify the returned
+// values.
+func (b Binding[C]) ValueBounds() (lower, upper *big.Int) {
+	if b.constraints == nil {
+		return nil, nil
+	}
+	return b.constraints.value.lower, b.constraints.value.upper
+}
+
+// SizeBounds returns the non-extensible effective size bounds of b. lower is 0
+// when unconstrained. bounded reports whether upper is a finite upper bound.
+func (b Binding[C]) SizeBounds() (lower, upper int, bounded bool) {
+	if b.constraints == nil {
+		return 0, math.MaxInt, false
+	}
+	bounded = b.constraints.raw != nil && b.constraints.raw.EffectiveSize().Upper != nil
+	return b.constraints.minSize, b.constraints.maxSize, bounded
+}
+
+// FixedSize returns the fixed size bound of b's constraints. If the size is not
+// fixed to a single number, it returns 0 and false.
+func (b Binding[C]) FixedSize() (n int, ok bool) {
+	lower, upper, bounded := b.SizeBounds()
+	if !bounded || lower != upper {
+		return 0, false
+	}
+	return lower, true
+}
+
+// MantissaBounds returns the compiled REAL mantissa bounds of b. Either bound
+// is nil when unconstrained. Callers must not modify the returned values.
+func (b Binding[C]) MantissaBounds() (lower, upper *big.Int) {
+	if b.constraints == nil {
+		return nil, nil
+	}
+	return b.constraints.mantissa.lower, b.constraints.mantissa.upper
+}
+
+// ExponentBounds returns the compiled REAL exponent bounds of b. Either bound
+// is nil when unconstrained. Callers must not modify the returned values.
+func (b Binding[C]) ExponentBounds() (lower, upper *big.Int) {
+	if b.constraints == nil {
+		return nil, nil
+	}
+	return b.constraints.exponent.lower, b.constraints.exponent.upper
+}
+
 // compileConstraints builds a compiledConstraints for s and raw. raw must be
 // valid for s.Builtin. It returns nil when raw is nil and s is not a closed
 // ENUMERATED with NamedNumbers.

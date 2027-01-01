@@ -103,12 +103,12 @@ func TestSet_Order(t *testing.T) {
 		0x00, 0x00,
 	}
 
-	// BER encodes in declaration order and decodes any order.
+	// BER permits any component order on encode and decodes any order.
 	got, err := ber.Marshal(v)
-	if err != nil || !bytes.Equal(got, berWant) {
-		t.Fatalf("BER Marshal() = (% X, %v), want % X", got, err, berWant)
+	if err != nil {
+		t.Fatalf("BER Marshal() error = %v", err)
 	}
-	for name, data := range map[string][]byte{"DeclOrder": berWant, "CanonicalOrder": derWant} {
+	for name, data := range map[string][]byte{"Marshaled": got, "DeclOrder": berWant, "CanonicalOrder": derWant} {
 		var dst classSet
 		if err := ber.Unmarshal(data, &dst); err != nil || dst != v {
 			t.Errorf("BER Unmarshal(%s) = (%+v, %v), want %+v", name, dst, err, v)

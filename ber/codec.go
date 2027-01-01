@@ -43,7 +43,7 @@ var (
 	// rawValueCodec is the [berCodec] for [RawValue].
 	rawValueCodec = &berCodec{
 		marshal: func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
-			rv := valueOf[RawValue](v)
+			rv := binding.ValueOf[RawValue](v)
 			var h tlv.Header
 			var err error
 			h.Tag, h.Constructed, h.Length, err = tlvinternal.ValidateRawValue(rv, p.opts)
@@ -61,7 +61,7 @@ var (
 			if err != nil {
 				return err
 			}
-			rv := pointerTo[RawValue](v)
+			rv := binding.PointerTo[RawValue](v)
 			b, err := r.AppendTo((*rv)[:0])
 			if err != nil {
 				return err
@@ -83,11 +83,11 @@ func makeCustomCodec(t reflect.Type) (codec *berCodec, encode, decode bool) {
 		return rawValueCodec, true, true
 	}
 	var c berCodec
-	if needAddr, ok := implements[Marshaler](t); ok {
+	if needAddr, ok := binding.Implements[Marshaler](t); ok {
 		c.marshal = makeMarshalerFunc(needAddr)
 		encode = true
 	}
-	if needAddr, ok := implements[Unmarshaler](t); ok {
+	if needAddr, ok := binding.Implements[Unmarshaler](t); ok {
 		c.unmarshal = makeUnmarshalerFunc(t, needAddr)
 		decode = true
 	}
@@ -101,7 +101,7 @@ func makeCustomCodec(t reflect.Type) (codec *berCodec, encode, decode bool) {
 // [Marshaler].
 func makeMarshalerFunc(needAddr bool) func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
 	return func(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) error {
-		h, w, err := receiver(v, needAddr).(Marshaler).MarshalBER(p.opts)
+		h, w, err := binding.Receiver(v, needAddr).(Marshaler).MarshalBER(p.opts)
 		if err != nil {
 			if _, ok := errors.AsType[*EncodeError](err); !ok {
 				err = &EncodeError{v, err}
@@ -137,7 +137,7 @@ func makeUnmarshalerFunc(t reflect.Type, needAddr bool) func(d *tlv.Decoder, v r
 	return func(d *tlv.Decoder, v reflect.Value) error {
 		depth := d.StackDepth()
 		_, count := d.StackIndex(depth)
-		if err := receiver(v, needAddr).(Unmarshaler).UnmarshalBER(d); err != nil {
+		if err := binding.Receiver(v, needAddr).(Unmarshaler).UnmarshalBER(d); err != nil {
 			return err
 		}
 		// Exactly one data value must have been read completely.
@@ -156,64 +156,3 @@ func makeUnmarshalerFunc(t reflect.Type, needAddr bool) func(d *tlv.Decoder, v r
 		return nil
 	}
 }
-
-//region reflection helpers
-
-// implements reports whether t or *t implements the interface I. needAddr
-// reports whether only *t implements I.
-func implements[I any](t reflect.Type) (needAddr, ok bool) {
-	iface := reflect.TypeFor[I]()
-	switch {
-	case t.Implements(iface):
-		return false, true
-	case reflect.PointerTo(t).Implements(iface):
-		return true, true
-	}
-	return false, false
-}
-
-// receiver returns the receiver for a method of v. If v is an addressable
-// concrete value, it returns a pointer to v to avoid boxing a copy onto the
-// heap. If needAddr is true and v is not addressable, it returns a pointer to a
-// copy of v.
-func receiver(v reflect.Value, needAddr bool) any {
-	if v.CanAddr() && v.Kind() != reflect.Interface && v.Kind() != reflect.Pointer {
-		return v.Addr().Interface()
-	}
-	if needAddr {
-		return addressable(v).Addr().Interface()
-	}
-	return v.Interface()
-}
-
-// valueOf returns the value of v as a T. The underlying type of v must be the
-// underlying type of T. This is effectively equal to v.Interface().(T), but it
-// avoids an allocation if v is addressable.
-func valueOf[T any](v reflect.Value) T {
-	if v.CanAddr() {
-		return *(*T)(v.Addr().UnsafePointer())
-	}
-	if x, ok := reflect.TypeAssert[T](v); ok {
-		return x
-	}
-	return *pointerTo[T](v)
-}
-
-// pointerTo returns a pointer to the value of v as a T. If v is not
-// addressable, the pointer points to a copy.
-func pointerTo[T any](v reflect.Value) *T {
-	return (*T)(addressable(v).Addr().UnsafePointer())
-}
-
-// addressable returns v if it is addressable. Otherwise, it returns an
-// addressable copy of v.
-func addressable(v reflect.Value) reflect.Value {
-	if v.CanAddr() {
-		return v
-	}
-	c := reflect.New(v.Type()).Elem()
-	c.Set(v)
-	return c
-}
-
-//endregion

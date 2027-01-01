@@ -88,9 +88,9 @@ func WithSetOrder(order SetOrder) asn1.Option {
 // decoding, set order is currently ignored.
 func RequireSortedSetOf(v bool) asn1.Option {
 	if v {
-		return options.FlagBERSortedSetOf | options.True
+		return options.FlagSortedSetOf | options.True
 	}
-	return options.FlagBERSortedSetOf | options.False
+	return options.FlagSortedSetOf | options.False
 }
 
 // RequireCanonicalTimes returns an option that requires the canonical form of
@@ -101,9 +101,9 @@ func RequireSortedSetOf(v bool) asn1.Option {
 // error. During decoding non-canonical values are rejected.
 func RequireCanonicalTimes(v bool) asn1.Option {
 	if v {
-		return options.FlagBERCanonicalTimes | options.True
+		return options.FlagCanonicalTimes | options.True
 	}
-	return options.FlagBERCanonicalTimes | options.False
+	return options.FlagCanonicalTimes | options.False
 }
 
 // RequireCanonicalBitStrings returns an option that requires the canonical form
@@ -115,9 +115,9 @@ func RequireCanonicalTimes(v bool) asn1.Option {
 // non-zero unused bits and trailing zero bits (for NamedNumbers) are rejected.
 func RequireCanonicalBitStrings(v bool) asn1.Option {
 	if v {
-		return options.FlagBERCanonicalBitStrings | options.True
+		return options.FlagCanonicalBitStrings | options.True
 	}
-	return options.FlagBERCanonicalBitStrings | options.False
+	return options.FlagCanonicalBitStrings | options.False
 }
 
 // RequireNormalizedReals returns an option that requires the form of Rec.
@@ -130,9 +130,9 @@ func RequireCanonicalBitStrings(v bool) asn1.Option {
 // form. During decoding, other forms are rejected.
 func RequireNormalizedReals(v bool) asn1.Option {
 	if v {
-		return options.FlagBERNormalizedReals | options.True
+		return options.FlagNormalizedReals | options.True
 	}
-	return options.FlagBERNormalizedReals | options.False
+	return options.FlagNormalizedReals | options.False
 }
 
 // RequirePrimitiveStrings returns an option that requires the primitive form

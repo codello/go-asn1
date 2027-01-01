@@ -249,7 +249,7 @@ func planValue(p *encodePlan, b binding.Binding[*berCodec], v reflect.Value) err
 // planDeferred binds the concrete value dv extracted from an interface and
 // plans its BER encoding.
 func planDeferred(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) error {
-	inner, err := b.BindDeferred(dv.Type())
+	inner, err := b.BindDeferred(dv)
 	if err != nil {
 		return &asn1.UnsupportedTypeError{Type: dv.Type(), Err: err}
 	}
@@ -362,7 +362,7 @@ func planSet(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) erro
 			}
 			var tag asn1.Tag
 			if order == SetOrderCER {
-				tag = comp.MinAcceptedTag()
+				tag = comp.MinOuterTag(true)
 			} else {
 				tag = comp.OuterTag()
 				hasDynamic = hasDynamic || tag == 0
@@ -438,7 +438,7 @@ func planList(p *encodePlan, b binding.Binding[*berCodec], dv reflect.Value) err
 	if b.Index == nil && b.Elems == nil {
 		return &asn1.UnsupportedTypeError{Type: b.Type}
 	}
-	if b.Schema.Builtin == asn1.BuiltinSetOf && options.Test(p.opts, options.FlagBERSortedSetOf) {
+	if b.Schema.Builtin == asn1.BuiltinSetOf && options.Test(p.opts, options.FlagSortedSetOf) {
 		return planSortedSetOf(p, b, dv)
 	}
 	if b.Index == nil {
@@ -746,7 +746,7 @@ func (s *encodeState) encodeBytes(b binding.Binding[*berCodec], v reflect.Value,
 		return tlv.Header{}, nil, err
 	}
 	// The same conversion as in the tlv encoder.
-	if h.Constructed && options.Test(s.opts, options.FlagTLVIndefiniteLength) {
+	if h.Constructed && options.Test(s.opts, options.FlagIndefiniteLength) {
 		h.Length = tlv.LengthIndefinite
 	}
 	return h, data, nil

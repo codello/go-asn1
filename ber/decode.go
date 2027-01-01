@@ -532,7 +532,7 @@ func decodeSet(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value) e
 			key = next.Tag
 		case SetOrderCER:
 			if comp != nil {
-				key = comp.MinAcceptedTag()
+				key = comp.MinOuterTag(true)
 			}
 		}
 		if key != 0 && key <= prevTag {

@@ -536,11 +536,11 @@ func (d *Decoder) readHeader() (Header, error) {
 	case h.Length != LengthIndefinite && uint(d.peekLen+h.Length) > uint(d.curr.remaining()):
 		// uint conversion takes care of indefinite length
 		err = errors.New("data value exceeds parent")
-	case options.Test(d.opt, options.FlagTLVMinimalLength) && d.peekLen != HeaderSize(h):
+	case options.Test(d.opt, options.FlagMinimalLength) && d.peekLen != HeaderSize(h):
 		err = errors.New("length not minimally-encoded")
-	case options.Test(d.opt, options.FlagTLVDefiniteLength) && h.Length == LengthIndefinite:
+	case options.Test(d.opt, options.FlagDefiniteLength) && h.Length == LengthIndefinite:
 		err = errors.New("indefinite-length data value")
-	case options.Test(d.opt, options.FlagTLVIndefiniteLength) && h.Constructed && h.Length != LengthIndefinite:
+	case options.Test(d.opt, options.FlagIndefiniteLength) && h.Constructed && h.Length != LengthIndefinite:
 		err = errors.New("definite-length constructed data value")
 	}
 	return h, err

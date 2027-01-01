@@ -111,13 +111,15 @@ type typeBinding[C any] struct {
 	//
 	// Get may return a [Value] that aliases slice or big-number backing memory
 	// owned by v. Set may retain slice or big-number backing memory referenced
-	// by x. Callers that reuse x's backing memory must clone x first.
+	// by x. Callers that reuse x's backing memory must clone x first. Set
+	// retains the bytes of a [KindBytes] value only if v is a nil slice.
 	Kind        Kind
 	Get         func(v reflect.Value) (Value, error)
 	Set         func(v reflect.Value, x Value) error
 	AppendBytes func(v reflect.Value, dst []byte) ([]byte, error) // optional OCTET STRING fast path (BinaryAppender)
 
-	// SEQUENCE, SET, CHOICE components.
+	// SEQUENCE, SET, CHOICE components. For SET, Components contains all
+	// extension root components in canonical tag order.
 	Components  []Component[C]
 	Extensions  []Component[C]
 	Components2 []Component[C]
@@ -169,7 +171,7 @@ func (b Binding[C]) IsDeferred() bool {
 // [asn1.SkipValidation] is set in opts. If v is a nil pointer or nil
 // interface, Validate returns nil.
 func (b Binding[C]) Validate(v reflect.Value, opts asn1.Options) error {
-	if b.validate == nil || options.Test(opts, options.FlagASN1SkipValidation) {
+	if b.validate == nil || options.Test(opts, options.FlagSkipValidation) {
 		return nil
 	}
 	if v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
@@ -203,45 +205,49 @@ func (b Binding[C]) MatchesTag(tag asn1.Tag) bool {
 	if want := b.OuterTag(); want != 0 {
 		return tag == want
 	}
-	for t := range b.acceptedTags() {
+	matched := false
+	walkOuterTags(b.Schema, true, 0, nil, func(t asn1.Tag) bool {
 		if t == 0 || t == tag {
-			return true
+			matched = true
+			return false
 		}
-	}
-	return false
+		return true
+	})
+	return matched
 }
 
-// MinAcceptedTag returns the smallest canonical tag (Rec. ITU-T X.680, section
-// 8.6) accepted by b, or 0 for an untagged open type.
-func (b Binding[C]) MinAcceptedTag() asn1.Tag {
+// MinOuterTag returns the smallest canonical outermost tag (Rec. ITU-T X.680,
+// section 8.6) accepted by b, or 0 for an untagged open type. If
+// includeExtensions is false, CHOICE extension alternatives are not considered.
+func (b Binding[C]) MinOuterTag(includeExtensions bool) asn1.Tag {
 	if tag := b.OuterTag(); tag != 0 {
 		return tag
 	}
+	return minOuterTag(b.Schema, includeExtensions)
+}
+
+// minOuterTag returns the smallest canonical outermost tag of s, or 0 for an
+// untagged open type. If includeExtensions is false, CHOICE extension
+// alternatives are skipped.
+func minOuterTag(s *asn1.Schema, includeExtensions bool) asn1.Tag {
 	var best asn1.Tag
-	for t := range b.acceptedTags() {
+	walkOuterTags(s, includeExtensions, 0, nil, func(t asn1.Tag) bool {
 		if t == 0 {
-			return 0
+			best = 0
+			return false
 		}
 		if best == 0 || t < best {
 			best = t
 		}
-	}
+		return true
+	})
 	return best
 }
 
-// acceptedTags iterates the possible outermost tags accepted by b, yielding 0
-// for an untagged open type.
-func (b Binding[C]) acceptedTags() iter.Seq[asn1.Tag] {
-	return func(yield func(asn1.Tag) bool) {
-		if tag := b.OuterTag(); tag != 0 {
-			yield(tag)
-			return
-		}
-		walkAcceptedTags(b.Schema, 0, nil, yield)
-	}
-}
-
-func walkAcceptedTags(s *asn1.Schema, depth int, seen map[*asn1.Schema]bool, yield func(asn1.Tag) bool) bool {
+// walkOuterTags visits the possible outermost tags of s, yielding 0 for an
+// untagged open type. If includeExtensions is false, CHOICE extension
+// alternatives are skipped.
+func walkOuterTags(s *asn1.Schema, includeExtensions bool, depth int, seen map[*asn1.Schema]bool, yield func(asn1.Tag) bool) bool {
 	if s == nil {
 		return true
 	}
@@ -261,16 +267,19 @@ func walkAcceptedTags(s *asn1.Schema, depth int, seen map[*asn1.Schema]bool, yie
 			seen[s] = true
 		}
 	}
-	for _, list := range [2][]asn1.Component{s.Components, s.Extensions} {
-		for i := range list {
-			c := &list[i]
+	for i, list := range [2][]asn1.Component{s.Components, s.Extensions} {
+		if i == 1 && !includeExtensions {
+			break
+		}
+		for j := range list {
+			c := &list[j]
 			if tag := c.Tag(); tag != 0 {
 				if !yield(tag) {
 					return false
 				}
 				continue
 			}
-			if !walkAcceptedTags(c.Schema, depth+1, seen, yield) {
+			if !walkOuterTags(c.Schema, includeExtensions, depth+1, seen, yield) {
 				return false
 			}
 		}
@@ -494,10 +503,19 @@ func (c *Cache[C]) BindDecodeAll(v reflect.Value, opts options.TypeOptions) (Bin
 	return Binding[C]{typeBinding: tb}, target, nil
 }
 
-// BindDeferred binds the concrete type t for a deferred binding b and returns
-// the resulting [Binding], preserving b's value tag and constraints for
-// non-open schemas.
-func (b Binding[C]) BindDeferred(t reflect.Type) (Binding[C], error) {
+// BindDeferred binds the dereferenced value v for a deferred binding b and
+// returns the resulting [Binding], preserving b's value tag and constraints
+// for non-open schemas.
+func (b Binding[C]) BindDeferred(v reflect.Value) (Binding[C], error) {
+	if !v.IsValid() {
+		return Binding[C]{}, errors.New("invalid value")
+	}
+	return b.bindDeferredType(v.Type())
+}
+
+// bindDeferredType binds t for a deferred binding b and returns the resulting
+// [Binding], preserving b's value tag and constraints for non-open schemas.
+func (b Binding[C]) bindDeferredType(t reflect.Type) (Binding[C], error) {
 	if b.Schema.Builtin == asn1.BuiltinOpen {
 		return b.cache.BindType(t, nil)
 	}
@@ -559,7 +577,7 @@ func (b Binding[C]) InvokeValuer(dv reflect.Value) (Binding[C], reflect.Value, e
 		return Binding[C]{}, reflect.Value{}, err
 	}
 	dt := derefType(raw.Type())
-	inner, err := b.BindDeferred(dt)
+	inner, err := b.bindDeferredType(dt)
 	if err != nil {
 		return Binding[C]{}, reflect.Value{}, err
 	}
@@ -588,7 +606,7 @@ func (b Binding[C]) InvokeValueSetter(dv reflect.Value, decode func(b Binding[C]
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: tv, Err: err}
 		}
-		inner, err := b.BindDeferred(tdv.Type())
+		inner, err := b.BindDeferred(tdv)
 		if err != nil {
 			return &asn1.InvalidDecodeError{Value: tdv, Err: err}
 		}
@@ -836,21 +854,21 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b typeBinding[C],
 	}
 
 	var valuer func(reflect.Value) (any, error)
-	if needAddr, ok := implements[asn1.Valuer](t); ok {
+	if needAddr, ok := Implements[asn1.Valuer](t); ok {
 		valuer = func(v reflect.Value) (any, error) {
-			return receiver(v, needAddr).(asn1.Valuer).ASN1Value()
+			return Receiver(v, needAddr).(asn1.Valuer).ASN1Value()
 		}
 	}
 	var valueSetter func(reflect.Value, func(any) error) error
-	if needAddr, ok := implements[asn1.ValueSetter](t); ok {
+	if needAddr, ok := Implements[asn1.ValueSetter](t); ok {
 		valueSetter = func(v reflect.Value, decode func(target any) error) error {
 			return settableReceiver(v, needAddr).(asn1.ValueSetter).SetASN1Value(decode)
 		}
 	}
 	var validate func(reflect.Value) error
-	if needAddr, ok := implements[asn1.Validator](t); ok {
+	if needAddr, ok := Implements[asn1.Validator](t); ok {
 		validate = func(v reflect.Value) error {
-			return receiver(v, needAddr).(asn1.Validator).ASN1Validate()
+			return Receiver(v, needAddr).(asn1.Validator).ASN1Validate()
 		}
 	}
 	hasEncode := valuer != nil || customEncode
@@ -1036,6 +1054,30 @@ func (c *Cache[C]) newStructBinding(s *asn1.Schema, t reflect.Type) (typeBinding
 	}
 	extStart := len(s.Components)
 	extEnd := extStart + len(s.Extensions)
+	if s.Builtin == asn1.BuiltinSet {
+		var root []Component[C]
+		if len(s.Components2) == 0 {
+			root = components[:extStart:extStart]
+		} else {
+			root = make([]Component[C], 0, len(s.Components)+len(s.Components2))
+			root = append(root, components[:extStart]...)
+			root = append(root, components[extEnd:total]...)
+		}
+		slices.SortFunc(root, func(a, b Component[C]) int {
+			ta, tb := a.Schema.Tag(), b.Schema.Tag()
+			if ta == 0 {
+				ta = minOuterTag(a.Schema.Schema, false)
+			}
+			if tb == 0 {
+				tb = minOuterTag(b.Schema.Schema, false)
+			}
+			return cmp.Compare(ta, tb)
+		})
+		return typeBinding[C]{
+			Components: root,
+			Extensions: components[extStart:extEnd:extEnd],
+		}, deps, nil
+	}
 	return typeBinding[C]{
 		Components:  components[:extStart:extStart],
 		Extensions:  components[extStart:extEnd:extEnd],

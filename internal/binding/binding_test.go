@@ -544,19 +544,22 @@ func TestDeferred(t *testing.T) {
 	t.Run("BindDeferred", func(t *testing.T) {
 		t.Parallel()
 		// Open schema resolves the concrete type's own schema and tags.
-		b, err := bOpen.BindDeferred(reflect.TypeFor[int]())
+		b, err := bOpen.BindDeferred(reflect.ValueOf(0))
 		if err != nil || b.ValueTag != asn1.TagInteger {
 			t.Fatalf("bOpen.BindDeferred(int) = (%+v, %v)", b, err)
 		}
 		// Non-open schema keeps the enclosing schema and valueTag.
 		anyIntTagged := bAnyInt
 		anyIntTagged.ValueTag = ctx1
-		b, err = anyIntTagged.BindDeferred(reflect.TypeFor[int]())
+		b, err = anyIntTagged.BindDeferred(reflect.ValueOf(0))
 		if err != nil || b.ValueTag != ctx1 || b.Schema.Builtin != asn1.BuiltinInteger {
 			t.Fatalf("bAnyInt.BindDeferred(int) = (%+v, %v)", b, err)
 		}
-		if _, err := anyIntTagged.BindDeferred(reflect.TypeFor[string]()); err == nil {
+		if _, err := anyIntTagged.BindDeferred(reflect.ValueOf("")); err == nil {
 			t.Error("bAnyInt.BindDeferred(string) = nil, want error")
+		}
+		if _, err := bOpen.BindDeferred(reflect.Value{}); err == nil {
+			t.Error("bOpen.BindDeferred(invalid) = nil, want error")
 		}
 	})
 
@@ -741,22 +744,26 @@ func TestComponent_Present(t *testing.T) {
 			},
 		}
 		b := mustBind[S](t, &cache, schema)
+		compByName := make(map[string]*binding.Component[struct{}], len(b.Components))
+		for i := range b.Components {
+			compByName[b.Components[i].Schema.Name] = &b.Components[i]
+		}
 		str := "x"
 		tests := map[string]struct {
-			comp int
+			comp string
 			val  S
 			want bool
 		}{
-			"NilPtr":           {0, S{}, false},
-			"NonNilPtr":        {0, S{A: &str}, true},
-			"NilSlice":         {1, S{}, false},
-			"EmptyNonNilSlice": {1, S{B: []byte{}}, true},
-			"NonNilable":       {2, S{}, true},
+			"NilPtr":           {"a", S{}, false},
+			"NonNilPtr":        {"a", S{A: &str}, true},
+			"NilSlice":         {"b", S{}, false},
+			"EmptyNonNilSlice": {"b", S{B: []byte{}}, true},
+			"NonNilable":       {"c", S{}, true},
 		}
 		for name, tt := range tests {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				if got, err := b.Components[tt.comp].Present(reflect.ValueOf(tt.val)); err != nil || got != tt.want {
+				if got, err := compByName[tt.comp].Present(reflect.ValueOf(tt.val)); err != nil || got != tt.want {
 					t.Errorf("Present() = (%t, %v), want (%t, nil)", got, err, tt.want)
 				}
 			})
@@ -1320,6 +1327,42 @@ func TestBindType_Errors(t *testing.T) {
 	}
 }
 
+func TestSet_CopiesBytes(t *testing.T) {
+	t.Parallel()
+	type namedBytes []byte
+	type namedArray [3]byte
+	var cache binding.Cache[struct{}]
+	for name, tt := range map[string]struct {
+		target any // pointer to the value passed to Set
+		want   any
+	}{
+		"Slice":             {&[]byte{0}, []byte("abc")},
+		"EmptySlice":        {&[]byte{}, []byte("abc")},
+		"NamedSlice":        {&namedBytes{0}, namedBytes("abc")},
+		"Array":             {new([3]byte), [3]byte{'a', 'b', 'c'}},
+		"NamedArray":        {new(namedArray), namedArray{'a', 'b', 'c'}},
+		"String":            {new(string), "abc"},
+		"BinaryUnmarshaler": {new(binUnmarshalOnly), binUnmarshalOnly{got: []byte("abc")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := reflect.ValueOf(tt.target).Elem()
+			b, err := cache.BindType(v.Type(), &asn1.Schema{Builtin: asn1.BuiltinOctetString})
+			if err != nil {
+				t.Fatalf("BindType() error = %v", err)
+			}
+			src := []byte("abc")
+			if err := b.Set(v, binding.BytesValue(src)); err != nil {
+				t.Fatalf("Set() error = %v", err)
+			}
+			clear(src)
+			if got := v.Interface(); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("value after overwriting the source = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSet_UnaddressablePanics(t *testing.T) {
 	t.Parallel()
 	var cache binding.Cache[struct{}]
@@ -1512,14 +1555,14 @@ func TestChoice(t *testing.T) {
 		if !outerB.MatchesTag(asn1.ClassContextSpecific|0) || !outerB.MatchesTag(asn1.ClassContextSpecific|1) || outerB.MatchesTag(asn1.ClassContextSpecific|2) {
 			t.Errorf("nested CHOICE MatchesTag mismatch")
 		}
-		if got := outerB.MinAcceptedTag(); got != asn1.ClassContextSpecific|0 {
-			t.Errorf("nested CHOICE MinAcceptedTag = %s, want [0]", got)
+		if got := outerB.MinOuterTag(true); got != asn1.ClassContextSpecific|0 {
+			t.Errorf("nested CHOICE MinOuterTag(true) = %s, want [0]", got)
 		}
-		if got := intB.MinAcceptedTag(); got != asn1.TagInteger {
-			t.Errorf("int MinAcceptedTag = %s, want [UNIVERSAL 2]", got)
+		if got := intB.MinOuterTag(true); got != asn1.TagInteger {
+			t.Errorf("int MinOuterTag(true) = %s, want [UNIVERSAL 2]", got)
 		}
-		if got := openB.MinAcceptedTag(); got != 0 {
-			t.Errorf("open MinAcceptedTag = %s, want 0", got)
+		if got := openB.MinOuterTag(true); got != 0 {
+			t.Errorf("open MinOuterTag(true) = %s, want 0", got)
 		}
 		customChoiceB := mustBind[valuerSetterMap](t, &cache, &asn1.Schema{
 			Builtin: asn1.BuiltinChoice,
@@ -1529,6 +1572,79 @@ func TestChoice(t *testing.T) {
 		})
 		if !customChoiceB.MatchesTag(asn1.ClassContextSpecific|0) || customChoiceB.MatchesTag(asn1.TagInteger) {
 			t.Errorf("custom-codec CHOICE MatchesTag mismatch")
+		}
+	})
+
+	t.Run("MinRootTagAndCanonicalSetOrder", func(t *testing.T) {
+		t.Parallel()
+		type ExtChoice struct {
+			asn1.Choice
+			Root *int `asn1:"tag:5"`
+			asn1.Extensible
+			Ext *string `asn1:"tag:1"`
+		}
+		type SetWithChoice struct {
+			asn1.Set
+			C ExtChoice
+			B int `asn1:"tag:3"`
+			asn1.Extensible
+			E *int `asn1:"tag:0"`
+			_ asn1.Extensible
+			A bool `asn1:"tag:2"`
+		}
+
+		// Verify MinOuterTag(false) ignores CHOICE extension alternatives, unlike MinOuterTag(true).
+		var c1 binding.Cache[struct{}]
+		choiceB := mustBind[ExtChoice](t, &c1, nil)
+		if got := choiceB.MinOuterTag(true); got != asn1.ClassContextSpecific|1 {
+			t.Errorf("ExtChoice.MinOuterTag(true) = %s, want [1]", got)
+		}
+		if got := choiceB.MinOuterTag(false); got != asn1.ClassContextSpecific|5 {
+			t.Errorf("ExtChoice.MinOuterTag(false) = %s, want [5]", got)
+		}
+
+		// Check canonical SET order both in a fresh cache (where ExtChoice is
+		// not bound yet) and in c1 (where ExtChoice is already bound).
+		wantNames := []string{"A", "B", "C"}
+		for name, cp := range map[string]*binding.Cache[struct{}]{
+			"FreshCache": new(binding.Cache[struct{}]),
+			"WarmCache":  &c1,
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				setB := mustBind[SetWithChoice](t, cp, nil)
+				if len(setB.Components) != len(wantNames) {
+					t.Fatalf("len(Components) = %d, want %d", len(setB.Components), len(wantNames))
+				}
+				if setB.Components2 != nil {
+					t.Errorf("SET Components2 = %v, want nil", setB.Components2)
+				}
+				if len(setB.Extensions) != 1 || setB.Extensions[0].Schema.Name != "E" {
+					t.Errorf("SET Extensions = %v, want [E]", setB.Extensions)
+				}
+				for i, want := range wantNames {
+					if got := setB.Components[i].Schema.Name; got != want {
+						t.Errorf("Components[%d].Name = %q, want %q", i, got, want)
+					}
+				}
+			})
+		}
+
+		// SEQUENCE preserves declaration order across Components and Components2.
+		type SeqWithOrder struct {
+			C int `asn1:"tag:5"`
+			B int `asn1:"tag:3"`
+			asn1.Extensible
+			E *int `asn1:"tag:0"`
+			_ asn1.Extensible
+			A bool `asn1:"tag:2"`
+		}
+		seqB := mustBind[SeqWithOrder](t, &c1, nil)
+		if len(seqB.Components) != 2 || seqB.Components[0].Schema.Name != "C" || seqB.Components[1].Schema.Name != "B" {
+			t.Errorf("SEQUENCE Components = %v, want [C B]", seqB.Components)
+		}
+		if len(seqB.Components2) != 1 || seqB.Components2[0].Schema.Name != "A" {
+			t.Errorf("SEQUENCE Components2 = %v, want [A]", seqB.Components2)
 		}
 	})
 }

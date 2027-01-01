@@ -888,7 +888,7 @@ func TestBinding_ConstraintPropagation(t *testing.T) {
 		"BindDeferred": {
 			obtain: func(t *testing.T) binding.Binding[struct{}] {
 				t.Helper()
-				inner, err := b.Components[0].BindDeferred(reflect.TypeFor[int]())
+				inner, err := b.Components[0].BindDeferred(reflect.ValueOf(0))
 				if err != nil {
 					t.Fatalf("BindDeferred() error = %v", err)
 				}
@@ -1032,4 +1032,107 @@ func TestComponentDefaultConstraints(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBinding_Bounds(t *testing.T) {
+	t.Parallel()
+	var cache binding.Cache[struct{}]
+
+	equalBig := func(a, b *big.Int) bool {
+		if a == nil || b == nil {
+			return a == b
+		}
+		return a.Cmp(b) == 0
+	}
+
+	overMaxUint64 := new(big.Int).Add(new(big.Int).SetUint64(math.MaxUint64), big.NewInt(1))
+	serialExt, err := (asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}).Merge(
+		asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 10}, Extensible: true},
+	)
+	if err != nil {
+		t.Fatalf("Merge() error = %v", err)
+	}
+
+	t.Run("ValueBounds", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			c              *asn1.Constraints
+			wantLo, wantHi *big.Int
+		}{
+			"Unconstrained":      {nil, nil, nil},
+			"Bounded":            {&asn1.Constraints{Value: asn1.Bounds{Lower: -10, Upper: 255}}, big.NewInt(-10), big.NewInt(255)},
+			"LowerOnly":          {&asn1.Constraints{Value: asn1.Bounds{Lower: 0}}, big.NewInt(0), nil},
+			"BigUpper":           {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: overMaxUint64}}, big.NewInt(0), overMaxUint64},
+			"ExtensibleIgnored":  {&asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}, Extensible: true}, nil, nil},
+			"SerialExtEffective": {&serialExt, big.NewInt(0), big.NewInt(255)},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				b := mustBind[big.Int](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: tt.c})
+				lo, hi := b.ValueBounds()
+				if !equalBig(lo, tt.wantLo) || !equalBig(hi, tt.wantHi) {
+					t.Errorf("ValueBounds() = (%v, %v), want (%v, %v)", lo, hi, tt.wantLo, tt.wantHi)
+				}
+			})
+		}
+	})
+
+	t.Run("SizeBounds", func(t *testing.T) {
+		t.Parallel()
+		tests := map[string]struct {
+			c           *asn1.Constraints
+			wantLo      int
+			wantHi      int
+			wantBounded bool
+			wantFixed   int // -1 if the size is not fixed
+		}{
+			"Unconstrained":  {nil, 0, math.MaxInt, false, -1},
+			"FixedZero":      {&asn1.Constraints{Size: asn1.Bounds{Lower: 0, Upper: 0}}, 0, 0, true, 0},
+			"FixedZeroNoLo":  {&asn1.Constraints{Size: asn1.Bounds{Upper: 0}}, 0, 0, true, 0},
+			"FixedFour":      {&asn1.Constraints{Size: asn1.Bounds{Lower: 4, Upper: 4}}, 4, 4, true, 4},
+			"Range":          {&asn1.Constraints{Size: asn1.Bounds{Lower: 2, Upper: 8}}, 2, 8, true, -1},
+			"MaxIntToMax":    {&asn1.Constraints{Size: asn1.Bounds{Lower: math.MaxInt}}, math.MaxInt, math.MaxInt, false, -1},
+			"ExtensibleSize": {&asn1.Constraints{Size: asn1.Bounds{Lower: 4, Upper: 4}, Extensible: true}, 0, math.MaxInt, false, -1},
+		}
+		for name, tt := range tests {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				b := mustBind[[]byte](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinOctetString, Constraints: tt.c})
+				if lo, hi, bounded := b.SizeBounds(); lo != tt.wantLo || hi != tt.wantHi || bounded != tt.wantBounded {
+					t.Errorf("SizeBounds() = (%d, %d, %t), want (%d, %d, %t)", lo, hi, bounded, tt.wantLo, tt.wantHi, tt.wantBounded)
+				}
+				wantN, wantOK := max(tt.wantFixed, 0), tt.wantFixed >= 0
+				if n, ok := b.FixedSize(); n != wantN || ok != wantOK {
+					t.Errorf("FixedSize() = (%d, %t), want (%d, %t)", n, ok, wantN, wantOK)
+				}
+			})
+		}
+	})
+
+	t.Run("RealBounds", func(t *testing.T) {
+		t.Parallel()
+		bUnconstrained := mustBind[float64](t, &cache, &asn1.Schema{Builtin: asn1.BuiltinReal})
+		if mLo, mHi := bUnconstrained.MantissaBounds(); mLo != nil || mHi != nil {
+			t.Errorf("unconstrained MantissaBounds() = (%v, %v), want (nil, nil)", mLo, mHi)
+		}
+		if eLo, eHi := bUnconstrained.ExponentBounds(); eLo != nil || eHi != nil {
+			t.Errorf("unconstrained ExponentBounds() = (%v, %v), want (nil, nil)", eLo, eHi)
+		}
+
+		bConstrained := mustBind[float64](t, &cache, &asn1.Schema{
+			Builtin: asn1.BuiltinReal,
+			Constraints: &asn1.Constraints{
+				Mantissa: asn1.Bounds{Lower: -16777215, Upper: 16777215},
+				Base:     2,
+				Exponent: asn1.Bounds{Lower: -149, Upper: 104},
+			},
+		})
+		if mLo, mHi := bConstrained.MantissaBounds(); !equalBig(mLo, big.NewInt(-16777215)) || !equalBig(mHi, big.NewInt(16777215)) {
+			t.Errorf("MantissaBounds() = (%v, %v), want (-16777215, 16777215)", mLo, mHi)
+		}
+		if eLo, eHi := bConstrained.ExponentBounds(); !equalBig(eLo, big.NewInt(-149)) || !equalBig(eHi, big.NewInt(104)) {
+			t.Errorf("ExponentBounds() = (%v, %v), want (-149, 104)", eLo, eHi)
+		}
+	})
 }

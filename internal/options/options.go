@@ -21,10 +21,9 @@ type Options struct {
 	present Flag // the flags of the options in the set
 	values  Flag // the values of the bool options in the set
 
-	// ber.go
-	berTrueByte    byte
-	berSetOrder    uint8
-	berSegmentSize int
+	trueByte    byte
+	setOrder    uint8
+	segmentSize int
 }
 
 // New returns the set that opts give. If options conflict, later options
@@ -42,20 +41,20 @@ func New[O Option](opts ...O) Options {
 func (o Options) apply(dst Options) Options {
 	dst.present |= o.present
 	dst.values = dst.values&^o.present | o.values
-	if o.present&flagBERTrueByte != 0 {
-		dst.berTrueByte = o.berTrueByte
+	if o.present&flagTrueByte != 0 {
+		dst.trueByte = o.trueByte
 	}
-	if o.present&flagBERSetOrder != 0 {
-		dst.berSetOrder = o.berSetOrder
+	if o.present&flagSetOrder != 0 {
+		dst.setOrder = o.setOrder
 	}
 	switch {
-	case o.present&flagBERSegmentSize != 0:
-		dst.berSegmentSize = o.berSegmentSize
-	case o.berSegmentSize == SegmentSizePrimitive:
-		dst.berSegmentSize = SegmentSizePrimitive
-		dst.present &^= flagBERSegmentSize
-	case o.present&flagBERPrimitiveStrings != 0 && dst.berSegmentSize == SegmentSizePrimitive:
-		dst.berSegmentSize = 0
+	case o.present&flagSegmentSize != 0:
+		dst.segmentSize = o.segmentSize
+	case o.segmentSize == SegmentSizePrimitive:
+		dst.segmentSize = SegmentSizePrimitive
+		dst.present &^= flagSegmentSize
+	case o.present&flagPrimitiveStrings != 0 && dst.segmentSize == SegmentSizePrimitive:
+		dst.segmentSize = 0
 	}
 	return dst
 }
@@ -75,6 +74,27 @@ func Get[T any](o Options, setter func(T) Option) (T, bool) {
 // A Flag is a bit mask that identifies an option. The least significant bit of
 // a Flag value encodes the value of a bool option.
 type Flag uint64
+
+// Available option flags shared between packages.
+const (
+	FlagReserved Flag = 1 << iota // LSB stores the value of a bool flag
+
+	FlagSkipValidation      // asn1: skip Validator.ASN1Validate calls
+	FlagMinimalLength       // tlv, ber, oer: length values use the minimal form
+	FlagDefiniteLength      // tlv, ber: constructed data values use the definite form
+	FlagIndefiniteLength    // tlv, ber: constructed data values use the indefinite form
+	FlagSortedSetOf         // ber, oer: SET OF elements are sorted by their encodings
+	FlagCanonicalTimes      // ber, oer: time types use the canonical form
+	FlagCanonicalBitStrings // ber, oer: BIT STRING values use the canonical form
+	FlagNormalizedReals     // ber: REAL values are normalized
+	FlagMinimalIntegers     // oer: variable-size INTEGER and ENUMERATED values use minimal octets
+
+	// Presence flags for non-bool options.
+	flagTrueByte         // ber, oer
+	flagSetOrder         // ber
+	flagSegmentSize      // ber
+	flagPrimitiveStrings // ber
+)
 
 // Known constants for the value bit of a bool option.
 const (
@@ -108,10 +128,29 @@ func (b Flag) apply(o Options) Options {
 // f is set to true.
 func exclusive(f Flag) Flag {
 	switch f {
-	case FlagTLVDefiniteLength:
-		return FlagTLVIndefiniteLength
-	case FlagTLVIndefiniteLength:
-		return FlagTLVDefiniteLength
+	case FlagDefiniteLength:
+		return FlagIndefiniteLength
+	case FlagIndefiniteLength:
+		return FlagDefiniteLength
 	}
 	return 0
 }
+
+// TrueByte returns the byte of the WithTrueByte option. If o does not contain
+// the option, TrueByte returns 0.
+func TrueByte(o Options) byte { return o.trueByte }
+
+// WithTrueByte returns an Option that sets the byte for the BOOLEAN value TRUE.
+// See [codello.dev/asn1/ber.WithTrueByte] and
+// [codello.dev/asn1/oer.WithTrueByte].
+func WithTrueByte(b byte) Option { return trueByte(b) }
+
+type trueByte byte
+
+func (b trueByte) apply(o Options) Options {
+	o.present |= flagTrueByte
+	o.trueByte = byte(b)
+	return o
+}
+
+func (trueByte) get(o Options) (byte, bool) { return o.trueByte, o.present&flagTrueByte != 0 }

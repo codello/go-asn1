@@ -13,10 +13,6 @@ import (
 	"codello.dev/asn1"
 )
 
-// emptyBytes is a shared non-nil empty byte slice used when decoding a
-// zero-length OCTET STRING into a nil []byte.
-var emptyBytes = []byte{}
-
 // isScalarBuiltin indicates whether the canonical representation of builtin
 // type b is a scalar value.
 func isScalarBuiltin(b asn1.Builtin) bool {
@@ -81,7 +77,7 @@ func (*Cache[C]) newIntBinding(t reflect.Type) (typeBinding[C], error) {
 		return typeBinding[C]{
 			Kind: KindBigInt,
 			Get: func(v reflect.Value) (Value, error) {
-				return BigIntValue(pointerTo[big.Int](v)), nil
+				return BigIntValue(PointerTo[big.Int](v)), nil
 			},
 			Set: func(v reflect.Value, x Value) error {
 				dst := settablePointerTo[big.Int](v)
@@ -185,7 +181,7 @@ func (*Cache[C]) newRealBinding(t reflect.Type) (typeBinding[C], error) {
 		return typeBinding[C]{
 			Kind: KindBigFloat,
 			Get: func(v reflect.Value) (Value, error) {
-				return BigFloatValue(pointerTo[big.Float](v)), nil
+				return BigFloatValue(PointerTo[big.Float](v)), nil
 			},
 			Set: func(v reflect.Value, x Value) error {
 				dst := settablePointerTo[big.Float](v)
@@ -243,9 +239,9 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 	isByteSlice := t.Kind() == reflect.Slice && t.Elem() == reflect.TypeFor[byte]()
 	isByteArray := t.Kind() == reflect.Array && t.Elem() == reflect.TypeFor[byte]()
 	isString := t.Kind() == reflect.String
-	needAddrA, hasBinA := implements[encoding.BinaryAppender](t)
-	needAddrM, hasBinM := implements[encoding.BinaryMarshaler](t)
-	needAddrU, hasBinU := implements[encoding.BinaryUnmarshaler](t)
+	needAddrA, hasBinA := Implements[encoding.BinaryAppender](t)
+	needAddrM, hasBinM := Implements[encoding.BinaryMarshaler](t)
+	needAddrU, hasBinU := Implements[encoding.BinaryUnmarshaler](t)
 	if !isByteSlice && !isByteArray && !isString && !hasBinA && !hasBinM && !hasBinU {
 		return typeBinding[C]{}, errCannotBind
 	}
@@ -262,7 +258,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 				bs := x.Bytes()
 				if v.IsNil() {
 					if bs == nil {
-						bs = emptyBytes
+						bs = []byte{}
 					}
 					v.SetBytes(bs)
 				} else {
@@ -274,7 +270,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 				case !v.IsNil():
 					v.SetBytes(append(v.Bytes()[:0], s...))
 				case s == "":
-					v.SetBytes(emptyBytes)
+					v.SetBytes([]byte{})
 				default:
 					v.SetBytes([]byte(s))
 				}
@@ -338,7 +334,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 	case hasBinA:
 		b.Kind = KindBytes
 		appendBytes := func(v reflect.Value, dst []byte) ([]byte, error) {
-			bs, err := receiver(v, needAddrA).(encoding.BinaryAppender).AppendBinary(dst)
+			bs, err := Receiver(v, needAddrA).(encoding.BinaryAppender).AppendBinary(dst)
 			if err != nil {
 				return nil, fmt.Errorf("append binary: %w", err)
 			}
@@ -355,7 +351,7 @@ func (*Cache[C]) newOctetStringBinding(t reflect.Type) (typeBinding[C], error) {
 	case hasBinM:
 		b.Kind = KindBytes
 		b.Get = func(v reflect.Value) (Value, error) {
-			bs, err := receiver(v, needAddrM).(encoding.BinaryMarshaler).MarshalBinary()
+			bs, err := Receiver(v, needAddrM).(encoding.BinaryMarshaler).MarshalBinary()
 			if err != nil {
 				return Value{}, fmt.Errorf("marshal binary: %w", err)
 			}
@@ -410,7 +406,7 @@ func (*Cache[C]) newBitStringBinding(t reflect.Type) (typeBinding[C], error) {
 		return typeBinding[C]{
 			Kind: KindBitString,
 			Get: func(v reflect.Value) (Value, error) {
-				bs := valueOf[asn1.BitString](v)
+				bs := ValueOf[asn1.BitString](v)
 				if !bs.IsValid() {
 					return Value{}, errors.New("invalid BitString")
 				}
@@ -464,7 +460,7 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C], 
 		return typeBinding[C]{
 			Kind: KindOID,
 			Get: func(v reflect.Value) (Value, error) {
-				oid := valueOf[asn1.ObjectIdentifier](v)
+				oid := ValueOf[asn1.ObjectIdentifier](v)
 				if !oid.IsValid() {
 					return Value{}, errors.New("invalid ObjectIdentifier")
 				}
@@ -486,7 +482,7 @@ func (*Cache[C]) newOIDBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C], 
 	return typeBinding[C]{
 		Kind: KindRelativeOID,
 		Get: func(v reflect.Value) (Value, error) {
-			oid := valueOf[asn1.RelativeOID](v)
+			oid := ValueOf[asn1.RelativeOID](v)
 			if !oid.IsValid() {
 				return Value{}, errors.New("invalid RelativeOID")
 			}
@@ -575,7 +571,7 @@ func (*Cache[C]) newTimeBinding(b asn1.Builtin, t reflect.Type) (typeBinding[C],
 	return typeBinding[C]{
 		Kind: KindTime,
 		Get: func(v reflect.Value) (Value, error) {
-			tm := valueOf[time.Time](v)
+			tm := ValueOf[time.Time](v)
 			if validate != nil && !validate(tm) {
 				return Value{}, fmt.Errorf("invalid %s", b)
 			}

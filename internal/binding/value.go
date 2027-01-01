@@ -542,7 +542,7 @@ func (b Binding[C]) readScalar(v reflect.Value) (Value, error) {
 		return Value{}, err
 	}
 	if b.IsDeferred() {
-		b, err = b.BindDeferred(dv.Type())
+		b, err = b.BindDeferred(dv)
 		if err != nil {
 			return Value{}, err
 		}

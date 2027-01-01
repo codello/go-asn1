@@ -89,9 +89,9 @@ func WithConstraints(c Constraints, more ...Constraints) TypeOption {
 // [Schema.Constraints] and [Component.Constraints] are always checked.
 func SkipValidation(v bool) Option {
 	if v {
-		return options.FlagASN1SkipValidation | options.True
+		return options.FlagSkipValidation | options.True
 	}
-	return options.FlagASN1SkipValidation | options.False
+	return options.FlagSkipValidation | options.False
 }
 
 // GetOption returns the value of an option in opts, and reports whether the

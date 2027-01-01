@@ -14,9 +14,9 @@ import (
 // During decoding, longer length octets are rejected.
 func RequireMinimalLength(v bool) asn1.Option {
 	if v {
-		return options.FlagTLVMinimalLength | options.True
+		return options.FlagMinimalLength | options.True
 	}
-	return options.FlagTLVMinimalLength | options.False
+	return options.FlagMinimalLength | options.False
 }
 
 // RequireDefiniteLength returns an option that requires the definite form of
@@ -28,9 +28,9 @@ func RequireMinimalLength(v bool) asn1.Option {
 // indefinite form is rejected.
 func RequireDefiniteLength(v bool) asn1.Option {
 	if v {
-		return options.FlagTLVDefiniteLength | options.True
+		return options.FlagDefiniteLength | options.True
 	}
-	return options.FlagTLVDefiniteLength | options.False
+	return options.FlagDefiniteLength | options.False
 }
 
 // RequireIndefiniteLength returns an option that requires the indefinite form
@@ -43,7 +43,7 @@ func RequireDefiniteLength(v bool) asn1.Option {
 // values.
 func RequireIndefiniteLength(v bool) asn1.Option {
 	if v {
-		return options.FlagTLVIndefiniteLength | options.True
+		return options.FlagIndefiniteLength | options.True
 	}
-	return options.FlagTLVIndefiniteLength | options.False
+	return options.FlagIndefiniteLength | options.False
 }
