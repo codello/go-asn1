@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -336,8 +335,8 @@ func DecodeDuration(contents string, canonical bool) (time.Duration, error) {
 		d += time.Duration(v) * unit
 		// Digits below one nanosecond are discarded.
 		var f time.Duration
-		for _, c := range slices.Backward([]byte(frac)) {
-			f = (f + time.Duration(c-'0')*unit) / 10
+		for i := len(frac) - 1; i >= 0; i-- {
+			f = (f + time.Duration(frac[i]-'0')*unit) / 10
 		}
 		if f > math.MaxInt64-d {
 			return 0, errDurationRange

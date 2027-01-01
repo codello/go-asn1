@@ -738,6 +738,9 @@ func (d *decodeState) decodeCharString(b binding.Binding[*oerCodec]) (binding.Va
 	var err error
 	size := charSize(b.Schema.Builtin)
 	if n, fixed := b.FixedSize(); fixed && size > 0 {
+		if n > math.MaxInt/size {
+			return binding.Value{}, &SyntaxError{ByteOffset: off, Err: errors.New("string too large")}
+		}
 		bs, err = d.readScratch(n * size)
 	} else {
 		bs, err = d.readContents()
@@ -839,10 +842,11 @@ func (d *decodeState) decodeDateTime(b binding.Binding[*oerCodec]) (binding.Valu
 	var clock [3]byte     // hour, minute, second
 	if builtin != asn1.BuiltinTimeOfDay {
 		val, err := d.readVarInt(true, binding.KindInt64, b.Type)
-		if err != nil {
+		_, tooLarge := errors.AsType[*StructuralError](err)
+		switch {
+		case err != nil && !tooLarge:
 			return binding.Value{}, err
-		}
-		if val.Kind() == binding.KindInt64 {
+		case err == nil && val.Kind() == binding.KindInt64:
 			year = val.Int64()
 		}
 		if year < 1582 || year > 9999 {

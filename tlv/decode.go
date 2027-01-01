@@ -647,14 +647,15 @@ func (d *Decoder) readByte() (byte, error) {
 //
 // If an error is encountered, the skipping is stopped and the error returned.
 func (d *Decoder) Skip() error {
-	depth := d.StackDepth() - 1
-	if d.raw.isValid() {
-		depth = d.raw.depth
-		d.raw.hdr = nil
-	} else if d.root() {
-		return errors.New("tlv: no data value to skip")
+	if !d.raw.isValid() {
+		if d.root() {
+			return errors.New("tlv: no data value to skip")
+		}
+		// d.raw keeps the depth for a retry.
+		d.raw = RawReader{d: d, depth: d.StackDepth() - 1, end: LengthIndefinite}
 	}
-	for d.StackDepth() > depth {
+	d.raw.hdr = nil
+	for d.StackDepth() > d.raw.depth {
 		if d.val.isValid() {
 			// the current data value is primitive
 			if _, err := d.val.Discard(d.val.Len()); err != nil {

@@ -28,7 +28,7 @@ func DecodeOID(b []byte) (asn1.ObjectIdentifier, error) {
 	// The first number is 40*value1 + value2:
 	// When value1 = 0 or value1 = 1, value2 is <= 39. When value1 = 2, there
 	// are no restrictions on value2.
-	n, size, err := vlq.DecodeMinimal[uint](b)
+	n, size, err := decodeSubidentifier(b)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func DecodeOID(b []byte) (asn1.ObjectIdentifier, error) {
 		oid[1] = n - 80
 	}
 	for b = b[size:]; len(b) > 0; b = b[size:] {
-		if n, size, err = vlq.DecodeMinimal[uint](b); err != nil {
+		if n, size, err = decodeSubidentifier(b); err != nil {
 			return nil, err
 		}
 		oid = append(oid, n)
@@ -64,7 +64,7 @@ func DecodeRelativeOID(b []byte) (asn1.RelativeOID, error) {
 	}
 	var oid asn1.RelativeOID
 	for len(b) > 0 {
-		n, size, err := vlq.DecodeMinimal[uint](b)
+		n, size, err := decodeSubidentifier(b)
 		if err != nil {
 			return nil, err
 		}
@@ -72,4 +72,19 @@ func DecodeRelativeOID(b []byte) (asn1.RelativeOID, error) {
 		b = b[size:]
 	}
 	return oid, nil
+}
+
+// decodeSubidentifier decodes one minimal VLQ sub-identifier from b.
+func decodeSubidentifier(b []byte) (n uint, size int, err error) {
+	n, size, err = vlq.DecodeMinimal[uint](b)
+	if err == vlq.ErrOverflow {
+		// Only a complete sub-identifier is a range error.
+		for _, c := range b {
+			if c&0x80 == 0 {
+				return 0, 0, RangeError(err.Error())
+			}
+		}
+		return 0, 0, vlq.ErrTruncated
+	}
+	return n, size, err
 }

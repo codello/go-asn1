@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 
 	"codello.dev/asn1"
@@ -246,40 +247,53 @@ func TestEncoder_Flush(t *testing.T) {
 		}
 	})
 
+	// If only the flush failed, either Flush or the same call completes the data
+	// value.
 	null := tlv.Header{Tag: asn1.TagNull}
+	writeHeader := func(h tlv.Header) func(*tlv.Encoder) error {
+		return func(e *tlv.Encoder) error { _, err := e.WriteHeader(h); return err }
+	}
 	for name, tt := range map[string]struct {
-		before  []tlv.Header
-		failing tlv.Header
-		want    []byte
+		before []tlv.Header
+		write  func(*tlv.Encoder) error
+		want   []byte
 	}{
-		"EmptyPrimitive": {nil, null, []byte{0x05, 0x00, 0x05, 0x00}},
-		"EndOfContents":  {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, null}, tlv.EndOfContents, []byte{0x30, 0x02, 0x05, 0x00, 0x05, 0x00}},
+		"EmptyPrimitive": {nil, writeHeader(null), []byte{0x05, 0x00}},
+		"Definite":       {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: 2}, null}, writeHeader(tlv.EndOfContents), []byte{0x30, 0x02, 0x05, 0x00}},
+		"Indefinite":     {[]tlv.Header{{Tag: asn1.TagSequence, Constructed: true, Length: tlv.LengthIndefinite}}, writeHeader(tlv.EndOfContents), []byte{0x30, 0x80, 0x00, 0x00}},
+		"RawValue":       {nil, func(e *tlv.Encoder) error { return e.WriteRawValue([]byte{0x05, 0x00}) }, []byte{0x05, 0x00}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var got bytes.Buffer
-			e := tlv.NewEncoder(onlyWriter{&errorWriter{buf: &got, err: errTransient}})
-			for _, h := range tt.before {
-				if _, err := e.WriteHeader(h); err != nil {
-					t.Fatalf("WriteHeader(%s) error = %v", h, err)
+		for retryName, retry := range map[string]func(*tlv.Encoder) error{"Flush": (*tlv.Encoder).Flush, "Repeat": tt.write} {
+			t.Run(name+"/"+retryName, func(t *testing.T) {
+				t.Parallel()
+				var got bytes.Buffer
+				e := tlv.NewEncoder(onlyWriter{&errorWriter{buf: &got, err: errTransient}})
+				for _, h := range tt.before {
+					if _, err := e.WriteHeader(h); err != nil {
+						t.Fatalf("WriteHeader(%s) error = %v", h, err)
+					}
 				}
-			}
-			if _, err := e.WriteHeader(tt.failing); !errors.Is(err, errTransient) {
-				t.Fatalf("WriteHeader(%s) error = %v, want %v", tt.failing, err, errTransient)
-			}
-			if err := e.Flush(); err != nil {
-				t.Fatalf("Flush() error = %v", err)
-			}
-			// The repeated call does not write the header again.
-			for _, h := range []tlv.Header{tt.failing, null} {
-				if _, err := e.WriteHeader(h); err != nil {
-					t.Fatalf("WriteHeader(%s) after Flush() error = %v", h, err)
+				if err := tt.write(e); !errors.Is(err, errTransient) {
+					t.Fatalf("error = %v, want %v", err, errTransient)
 				}
-			}
-			if !bytes.Equal(got.Bytes(), tt.want) {
-				t.Errorf("output = % X, want % X", got.Bytes(), tt.want)
-			}
-		})
+				if err := e.WriteRawValue([]byte{0x02, 0x01, 0x05}); err == nil {
+					t.Error("WriteRawValue() before the retry succeeded, want error")
+				}
+				if err := retry(e); err != nil {
+					t.Fatalf("retry error = %v", err)
+				}
+				if !bytes.Equal(got.Bytes(), tt.want) || e.OutputOffset() != int64(len(tt.want)) {
+					t.Errorf("output = % X, OutputOffset() = %d, want % X, %d", got.Bytes(), e.OutputOffset(), tt.want, len(tt.want))
+				}
+				// The next data value is new, even if it is the same.
+				if _, err := e.WriteHeader(null); err != nil {
+					t.Fatalf("WriteHeader(NULL) after the retry error = %v", err)
+				}
+				if want := append(slices.Clip(tt.want), 0x05, 0x00); !bytes.Equal(got.Bytes(), want) {
+					t.Errorf("output = % X, want % X", got.Bytes(), want)
+				}
+			})
+		}
 	}
 }
 

@@ -308,8 +308,10 @@ func TestObjectIdentifier(t *testing.T) {
 		"Invalid": {val: asn1.ObjectIdentifier{1}, wantErr: new(*oer.EncodeError)},
 	})
 	testDecode(t, map[string]testCase[asn1.ObjectIdentifier]{
-		"NoArcs":    {data: []byte{0x00}, wantErr: new(*oer.SyntaxError)},
-		"PaddedArc": {data: []byte{0x03, 0x2A, 0x80, 0x01}, wantErr: new(*oer.SyntaxError)},
+		"NoArcs":            {data: []byte{0x00}, wantErr: new(*oer.SyntaxError)},
+		"PaddedArc":         {data: []byte{0x03, 0x2A, 0x80, 0x01}, wantErr: new(*oer.SyntaxError)},
+		"Overflow":          {data: []byte{0x0C, 0x2A, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, wantErr: new(*oer.StructuralError)},
+		"TruncatedOverflow": {data: []byte{0x0B, 0x2A, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}, wantErr: new(*oer.SyntaxError)},
 	})
 	testDecode(t, map[string]testCase[asn1.RelativeOID]{
 		"RelativeNoArcs": {data: []byte{0x00}, wantErr: new(*oer.SyntaxError)},
@@ -366,6 +368,7 @@ func TestCharString_Constraints(t *testing.T) {
 	testDecode(t, map[string]testCase[string]{
 		"TooLong":       {data: prefixed("123"), opts: withSchema(asn1.BuiltinIA5String, sizeRange(1, 2)), wantErr: new(*oer.StructuralError)},
 		"NotInAlphabet": {data: prefixed("c"), opts: alphabet, wantErr: new(*oer.StructuralError)},
+		"FixedOverflow": {data: []byte{}, opts: withSchema(asn1.BuiltinBMPString, sizeRange(math.MaxInt, math.MaxInt)), wantErr: new(*oer.SyntaxError)},
 	})
 }
 
@@ -415,6 +418,7 @@ func TestDate(t *testing.T) {
 		"YearNoOctets": {data: []byte{0x00, 0x01, 0x01}, wantErr: new(*oer.SyntaxError)},
 		"YearTooSmall": {data: []byte{0x02, 0x06, 0x2D, 0x01, 0x01}, wantErr: new(*oer.SyntaxError)},
 		"YearTooLarge": {data: []byte{0x02, 0x27, 0x10, 0x01, 0x01}, wantErr: new(*oer.SyntaxError)},
+		"YearOverflow": {data: []byte{0x09, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01}, wantErr: new(*oer.SyntaxError)},
 		"Month0":       {data: []byte{0x02, 0x07, 0xE9, 0x00, 0x01}, wantErr: new(*oer.SyntaxError)},
 		"Month13":      {data: []byte{0x02, 0x07, 0xE9, 0x0D, 0x01}, wantErr: new(*oer.SyntaxError)},
 		"Day0":         {data: []byte{0x02, 0x07, 0xE9, 0x01, 0x00}, wantErr: new(*oer.SyntaxError)},

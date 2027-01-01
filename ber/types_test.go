@@ -338,7 +338,7 @@ func TestObjectIdentifierCodec(t *testing.T) {
 		"IncompleteInteger": {data: []byte{0x06, 0x02, 0x86, 0xf7}, wantErr: new(*ber.SyntaxError)},
 		"NonMinimal":        {data: []byte{0x06, 0x03, 0x2a, 0x80, 0x01}, wantErr: new(*ber.SyntaxError)},
 		"Overflow": {data: []byte{0x06, 0x0c, 0x2a, 0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00},
-			wantErr: new(*ber.SyntaxError)}, // assumes 64-bit uint
+			wantErr: new(*ber.StructuralError)}, // assumes 64-bit uint
 	})
 }
 

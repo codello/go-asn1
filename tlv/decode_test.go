@@ -268,11 +268,15 @@ func TestDecoder_Skip_TransientError(t *testing.T) {
 		value []byte
 		read  func(*tlv.Decoder) error
 	}{
-		"ReadHeader": {
+		"Primitive": {
 			[]byte{0x04, 0x02, 0xAA, 0xBB},
 			func(d *tlv.Decoder) error { _, _, err := d.ReadHeader(); return err },
 		},
-		"ReadRawValue": {
+		"Constructed": {
+			[]byte{0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x04, 0x02, 0xAA, 0xBB},
+			func(d *tlv.Decoder) error { _, _, err := d.ReadHeader(); return err },
+		},
+		"RawValue": {
 			[]byte{0x30, 0x08, 0x30, 0x02, 0x05, 0x00, 0x04, 0x02, 0xAA, 0xBB},
 			func(d *tlv.Decoder) error { _, _, err := d.ReadRawValue(); return err },
 		},

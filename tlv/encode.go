@@ -95,10 +95,11 @@ func (w *ValueWriter) Write(p []byte) (n int, err error) {
 // Encoder can be used in the presence of transient errors from the underlying
 // writer, provided the writer maintains a consistent state. A failed call to
 // [Encoder.WriteHeader] or [Encoder.WriteRawValue] can be retried with the same
-// argument to resume where it left off, and a failed flush can be retried with
-// [Encoder.Flush]. A [ValueWriter] returned by WriteHeader likewise resumes
-// with its remaining unwritten bytes. Errors from the underlying writer may be
-// wrapped before being returned.
+// argument to resume where it left off. If only the flush at the end of a
+// top-level data value failed, a successful call to [Encoder.Flush] also
+// completes the failed call. A [ValueWriter] returned by WriteHeader likewise
+// resumes with its remaining unwritten bytes. Errors from the underlying writer
+// may be wrapped before being returned.
 type Encoder struct {
 	state
 	wr interface {
@@ -133,12 +134,13 @@ type Encoder struct {
 	peekAt     int
 	peekLen    int
 
-	// flushPending indicates that the flush at the end of a top-level data
-	// value failed.
+	// flushPending indicates that the last data value is written completely, but
+	// the flush at its end failed. Its header is peekHeader, or rawLen is its
+	// length if it was written by WriteRawValue.
 	flushPending bool
 
 	// After a failed WriteRawValue call, rawAt of rawLen bytes have been
-	// written.
+	// written. If flushPending is true, all bytes have been written.
 	rawLen int
 	rawAt  int
 }
@@ -199,11 +201,14 @@ func (e *Encoder) Options() asn1.Options { return e.opt }
 func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 	h = e.convertHeader(h)
 	if e.flushPending {
-		if h != e.peekHeader {
+		if h != e.peekHeader || e.rawLen > 0 {
 			return nil, errPendingWrite
 		}
 		// retry: h is already written, only the flush failed
-		goto flush
+		if err := e.Flush(); err != nil || h.Tag == TagEndOfContents {
+			return nil, err
+		}
+		return &e.val, nil
 	}
 	if err := e.finishPrimitive(); err != nil {
 		return nil, err
@@ -224,19 +229,6 @@ func (e *Encoder) WriteHeader(h Header) (*ValueWriter, error) {
 		}
 		return nil, err
 	}
-	// A top-level data value ends with its end-of-contents, or with its header
-	// if it is primitive and empty. Then h is complete only after the flush.
-	e.peekHeader = h
-	e.flushPending = h.Tag == TagEndOfContents && e.StackDepth() == 1 || e.root() && !h.Constructed && h.Length == 0
-
-flush:
-	if e.flushPending {
-		if err := e.Flush(); err != nil {
-			return nil, err
-		}
-		e.flushPending = false
-	}
-
 	if h.Tag == TagEndOfContents {
 		e.pop(e.peekAt)
 	} else {
@@ -250,11 +242,21 @@ flush:
 	// when using buffering we prefer to write complete headers/values
 	e.buf.Flushable()
 
-	if h.Constructed || h.Tag == TagEndOfContents {
-		return nil, nil //nolint:nilnil // Constructed values and end-of-contents have no ValueWriter. This is not an error.
+	var w *ValueWriter
+	if !h.Constructed && h.Tag != TagEndOfContents {
+		e.val = ValueWriter{e, e.curr.remaining()}
+		w = &e.val
 	}
-	e.val = ValueWriter{e, e.curr.remaining()}
-	return &e.val, nil
+	// A top-level data value ends with its end-of-contents, or with its header
+	// if it is primitive and empty.
+	if e.StackDepth() == 0 || w != nil && h.Length == 0 && e.StackDepth() == 1 {
+		e.peekHeader = h
+		e.flushPending = true
+		if err := e.Flush(); err != nil {
+			return nil, err
+		}
+	}
+	return w, nil
 }
 
 // convertHeader returns h, converted to satisfy the options of e.
@@ -407,8 +409,11 @@ func (e *Encoder) writeRawValue(b []byte, h Header) (err error) {
 		return err
 	}
 	switch {
-	case e.peekLen > 0 || e.rawLen > 0 && len(b) != e.rawLen:
+	case e.peekLen > 0 || (e.flushPending || e.rawLen > 0) && len(b) != e.rawLen:
 		return errPendingWrite
+	case e.flushPending:
+		// retry: b is already written, only the flush failed
+		return e.Flush()
 	case e.expect != (Header{}) && h != e.expect:
 		return errors.New("tlv: header " + h.String() + " differs from expected header " + e.expect.String())
 	case uint(len(b)) > uint(e.curr.remaining()):
@@ -432,6 +437,8 @@ func (e *Encoder) writeRawValue(b []byte, h Header) (err error) {
 	e.pop(0)
 	e.buf.Flushable()
 	if e.StackDepth() == 0 {
+		e.rawLen = len(b)
+		e.flushPending = true
 		return e.Flush()
 	}
 	return nil
@@ -467,6 +474,10 @@ func (e *Encoder) flushTopLevel() error {
 func (e *Encoder) Flush() error {
 	if err := e.buf.Flush(); err != nil {
 		return &ioError{"write", err}
+	}
+	if e.flushPending {
+		e.flushPending = false
+		e.rawLen = 0
 	}
 	return nil
 }

@@ -43,6 +43,32 @@ func fuzzCanonical[T any](t *testing.T, data []byte, opts ...asn1.Option) {
 	}
 }
 
+// fuzzRoundTrip verifies coer.Marshal(coer.Unmarshal(...)) stability for types
+// whose Go representation does not preserve every accepted COER form.
+func fuzzRoundTrip[T any](t *testing.T, data []byte, opts ...asn1.Option) {
+	t.Helper()
+	var v T
+	if err := coer.Unmarshal(data, &v, opts...); err != nil {
+		// invalid fuzz data, ignore
+		return
+	}
+	b1, err := coer.Marshal(v, opts...)
+	if err != nil {
+		t.Fatalf("coer.Marshal(%#v) error = %v (decoded from % X)", v, err, data)
+	}
+	var v2 T
+	if err = coer.Unmarshal(b1, &v2, opts...); err != nil {
+		t.Fatalf("coer.Unmarshal(% X) error = %v (decoded from % X)", b1, err, data)
+	}
+	b2, err := coer.Marshal(v2, opts...)
+	if err != nil {
+		t.Fatalf("coer.Marshal(%#v) error = %v (decoded from % X)", v2, err, b1)
+	}
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("coer.Marshal(coer.Unmarshal(% X)) = % X (decoded from % X)", b1, b2, data)
+	}
+}
+
 func FuzzUnmarshal(f *testing.F) {
 	for _, seed := range [][]byte{
 		{},
@@ -60,6 +86,7 @@ func FuzzUnmarshal(f *testing.F) {
 		{0x0F, '2', '0', '2', '6', '1', '1', '2', '7', '1', '2', '0', '0', '0', '0', 'Z'},
 		{0x02, 0x07, 0xDE, 0x05, 0x17},
 		{0x02, 0x07, 0xE3, 0x08, 0x1D, 0x0F, 0x0C, 0x03},
+		{0x02, 0x07, 0xE3, 0x08, 0x1D, 0x18, 0x00, 0x00},
 		{0x0F, 0x0C, 0x03},
 		{0x10, 0x01, 0x0F},
 		{0x3F, 0x80, 0x00, 0x00},
@@ -89,9 +116,17 @@ func FuzzUnmarshal(f *testing.F) {
 		fuzzCanonical[asn1.UTCTime](t, data)
 		fuzzCanonical[asn1.Date](t, data)
 		fuzzCanonical[asn1.TimeOfDay](t, data)
-		fuzzCanonical[asn1.DateTime](t, data)
 		fuzzCanonical[[]int](t, data)
 		fuzzCanonical[fuzzStruct](t, data)
 		fuzzCanonical[oer.RawValue](t, data)
+
+		fuzzRoundTrip[float64](t, data)
+		fuzzRoundTrip[*big.Float](t, data)
+		fuzzRoundTrip[asn1.Time](t, data)
+		fuzzRoundTrip[asn1.GeneralizedTime](t, data)
+		fuzzRoundTrip[asn1.DateTime](t, data)
+		fuzzRoundTrip[asn1.Duration](t, data)
+		fuzzRoundTrip[asn1.SetOf[int]](t, data)
+		fuzzRoundTrip[any](t, data)
 	})
 }
