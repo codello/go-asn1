@@ -77,6 +77,65 @@ func TestReadMinimal(t *testing.T) {
 	}
 }
 
+func TestDecode(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		data     []byte
+		want     uint64
+		wantSize int
+		wantErr  error
+	}{
+		"Zero":          {data: []byte{0x00}, want: 0, wantSize: 1},
+		"SingleByteMax": {data: []byte{0x7f}, want: 127, wantSize: 1},
+		"MultiByte":     {data: []byte{0x85, 0x01}, want: 641, wantSize: 2},
+		"TrailingData":  {data: []byte{0x85, 0x01, 0x80}, want: 641, wantSize: 2},
+		"LeadingZeros":  {data: []byte{0x80, 0x80, 0x85, 0x01}, want: 641, wantSize: 4},
+		"MaxUint64":     {data: []byte{0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f}, want: math.MaxUint64, wantSize: 10},
+		"Empty":         {data: nil, wantErr: vlq.ErrTruncated},
+		"Truncated":     {data: []byte{0x81, 0x80}, wantErr: vlq.ErrTruncated},
+		"Overflow":      {data: []byte{0x82, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00}, wantErr: vlq.ErrOverflow},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, size, err := vlq.Decode[uint64](tt.data)
+			if got != tt.want || size != tt.wantSize || err != tt.wantErr {
+				t.Errorf("Decode(% x) = (%d, %d, %v), want (%d, %d, %v)", tt.data, got, size, err, tt.want, tt.wantSize, tt.wantErr)
+			}
+		})
+	}
+}
+
+// The size of the type parameter limits the value.
+func TestDecode_Uint8(t *testing.T) {
+	t.Parallel()
+	if got, _, err := vlq.Decode[uint8]([]byte{0x81, 0x7f}); err != nil || got != math.MaxUint8 {
+		t.Errorf("Decode(81 7f) = (%d, %v), want 255", got, err)
+	}
+	if got, _, err := vlq.Decode[uint8]([]byte{0x82, 0x00}); err != vlq.ErrOverflow {
+		t.Errorf("Decode(82 00) = (%d, %v), want %v", got, err, vlq.ErrOverflow)
+	}
+}
+
+func TestDecodeMinimal(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		data     []byte
+		want     uint64
+		wantSize int
+		wantErr  error
+	}{
+		{[]byte{0x00}, 0, 1, nil},
+		{[]byte{0x85, 0x01}, 641, 2, nil},
+		{[]byte{0x80, 0x85, 0x01}, 0, 0, vlq.ErrNotMinimal},
+		{nil, 0, 0, vlq.ErrTruncated},
+	} {
+		if got, size, err := vlq.DecodeMinimal[uint64](tt.data); got != tt.want || size != tt.wantSize || err != tt.wantErr {
+			t.Errorf("DecodeMinimal(% x) = (%d, %d, %v), want (%d, %d, %v)", tt.data, got, size, err, tt.want, tt.wantSize, tt.wantErr)
+		}
+	}
+}
+
 func TestWrite(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

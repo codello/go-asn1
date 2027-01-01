@@ -19,6 +19,8 @@ var (
 	ErrNotMinimal = errors.New("vlq is not minimally encoded")
 	// ErrOverflow indicates a VLQ that is too large for the target type.
 	ErrOverflow = errors.New("vlq too large for target type")
+	// ErrTruncated indicates a byte slice that ends before the end of the VLQ.
+	ErrTruncated = errors.New("vlq is truncated")
 )
 
 // Read parses an unsigned VLQ from r. The maximum allowed value is limited by
@@ -74,6 +76,35 @@ func read[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](r io.ByteReader, minim
 		err = io.ErrUnexpectedEOF
 	}
 	return ret, err
+}
+
+// Decode decodes the first VLQ in b and returns its value and its size in
+// bytes. The maximum allowed value is limited by the size of T. If b ends
+// before the end of the VLQ, Decode returns [ErrTruncated]. If err != nil, n
+// and size are 0.
+//
+// Decode ignores an arbitrary number of leading zeros (encoded as 0x80 bytes).
+// Use [DecodeMinimal] to decode a minimally-encoded VLQ.
+func Decode[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](b []byte) (n T, size int, err error) {
+	for i, c := range b {
+		if n > ^T(0)>>7 {
+			return 0, 0, ErrOverflow
+		}
+		n = n<<7 | T(c&0x7f)
+		if c&0x80 == 0 {
+			return n, i + 1, nil
+		}
+	}
+	return 0, 0, ErrTruncated
+}
+
+// DecodeMinimal works like [Decode] but returns [ErrNotMinimal] if the VLQ is
+// not minimally encoded (i.e. if it starts with a 0x80 byte).
+func DecodeMinimal[T ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64](b []byte) (n T, size int, err error) {
+	if len(b) > 0 && b[0] == 0x80 {
+		return 0, 0, ErrNotMinimal
+	}
+	return Decode[T](b)
 }
 
 // Size returns the number of bytes needed to encode n as a VLQ.

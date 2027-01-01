@@ -405,11 +405,11 @@ func decomposeFloat64Bin(f float64) (neg bool, mant uint64, exp int64) {
 	return f < 0, mant >> tz, int64(e - 53 + tz)
 }
 
-// ParseDecimalScientific parses a finite non-zero decimal number in Go 'e'
+// parseDecimalScientific parses a finite non-zero decimal number in Go 'e'
 // format (as produced by [strconv.AppendFloat] or [big.Float.Append]) into its
 // sign, normalized integer mantissa digits (with no leading or trailing zeros),
 // and base-10 exponent. It compacts digits in place within raw.
-func ParseDecimalScientific(raw []byte) (neg bool, digits []byte, exp int64) {
+func parseDecimalScientific(raw []byte) (neg bool, digits []byte, exp int64) {
 	i := 0
 	switch raw[i] {
 	case '-':
@@ -468,7 +468,7 @@ func decomposeFloat64Dec(f float64, bitSize int) (neg bool, mant uint64, exp int
 		bitSize = 64
 	}
 	var buf [32]byte
-	neg, digits, exp := ParseDecimalScientific(strconv.AppendFloat(buf[:0], f, 'e', -1, bitSize))
+	neg, digits, exp := parseDecimalScientific(strconv.AppendFloat(buf[:0], f, 'e', -1, bitSize))
 	for _, d := range digits {
 		mant = mant*10 + uint64(d-'0')
 	}
@@ -490,7 +490,7 @@ func decomposeBigFloatBin(bf *big.Float) (m *big.Int, exp int64) {
 // finite non-zero *big.Float, with mantissa not divisible by 10.
 func decomposeBigFloatDec(bf *big.Float) (m *big.Int, exp int64) {
 	var buf [64]byte
-	neg, digits, exp := ParseDecimalScientific(bf.Append(buf[:0], 'e', -1))
+	neg, digits, exp := parseDecimalScientific(bf.Append(buf[:0], 'e', -1))
 	m, _ = new(big.Int).SetString(string(digits), 10)
 	if neg {
 		m.Neg(m)

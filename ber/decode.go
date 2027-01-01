@@ -39,10 +39,6 @@ var (
 	// errPrimitive indicates the primitive encoding of a type that only supports
 	// the constructed encoding.
 	errPrimitive = errors.New("primitive encoding")
-
-	// errNotNormalized indicates a REAL value that [RequireNormalizedReals] does
-	// not permit.
-	errNotNormalized = errors.New("REAL value is not normalized")
 )
 
 //region error types
