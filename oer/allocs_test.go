@@ -189,4 +189,129 @@ func TestAllocs(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("ConstrainedInteger", func(t *testing.T) {
+		type allocInts struct {
+			U8  uint8
+			I16 int16
+			U32 uint32
+			I64 int64
+		}
+		schema := &asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{
+				{Name: "u8", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0, Upper: 255}}}},
+				{Name: "i16", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: -1000, Upper: 1000}}}},
+				{Name: "u32", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger, Constraints: &asn1.Constraints{Value: asn1.Bounds{Lower: 0}}}},
+				{Name: "i64", Schema: &asn1.Schema{Builtin: asn1.BuiltinInteger}},
+			},
+		}
+		opt := asn1.WithSchema(schema)
+		v := allocInts{U8: 200, I16: -500, U32: 123456, I64: -987654321}
+		if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := oer.Marshal(&v, opt, oer.Canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst allocInts
+		if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("Enumerated", func(t *testing.T) {
+		type allocEnums struct {
+			Short int64
+			Long  int64
+		}
+		schema := &asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{
+				{Name: "short", Schema: &asn1.Schema{Builtin: asn1.BuiltinEnumerated}},
+				{Name: "long", Schema: &asn1.Schema{Builtin: asn1.BuiltinEnumerated}},
+			},
+		}
+		opt := asn1.WithSchema(schema)
+		v := allocEnums{Short: 5, Long: -1000}
+		if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := oer.Marshal(&v, opt, oer.Canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst allocEnums
+		if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("BitStringUint", func(t *testing.T) {
+		type allocBits struct {
+			Fixed uint16
+			Var   uint16
+		}
+		schema := &asn1.Schema{
+			Builtin: asn1.BuiltinSequence,
+			Components: []asn1.Component{
+				{Name: "fixed", Schema: &asn1.Schema{
+					Builtin:      asn1.BuiltinBitString,
+					NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 9}},
+					Constraints:  &asn1.Constraints{Size: asn1.Bounds{Lower: 10, Upper: 10}},
+				}},
+				{Name: "var", Schema: &asn1.Schema{
+					Builtin:      asn1.BuiltinBitString,
+					NamedNumbers: []asn1.NamedNumber{{Name: "a", Value: 0}, {Name: "b", Value: 9}},
+				}},
+			},
+		}
+		opt := asn1.WithSchema(schema)
+		v := allocBits{Fixed: 0b10_0000_0001, Var: 0b10_0000_0001}
+		if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.MarshalWrite(io.Discard, &v, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		data, err := oer.Marshal(&v, opt, oer.Canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst allocBits
+		if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+			t.Fatal(err)
+		}
+		assertZeroAllocs(t, func() {
+			if err := oer.Unmarshal(data, &dst, opt, oer.Canonical); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
 }

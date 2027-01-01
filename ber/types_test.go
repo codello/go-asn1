@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -142,6 +143,18 @@ func TestBitStringCodec(t *testing.T) {
 			"OverflowBit16": {data: []byte{0x03, 0x04, 0x07, 0x00, 0x00, 0x80}, wantErr: new(*ber.StructuralError), opts: bsOpts},
 			"OverflowBit64": {data: []byte{0x03, 0x0A, 0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0x80}, wantErr: new(*ber.StructuralError), opts: bsOpts},
 			"OverflowSeg":   {data: []byte{0x23, 0x10, 0x03, 0x0A, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x03, 0x02, 0x00, 0x00}, wantErr: new(*ber.StructuralError), opts: bsOpts},
+		})
+
+		// The size constraint applies to the encoded length, including trailing zero bits.
+		size := func(lower, upper int) []asn1.Option {
+			return append(slices.Clip(bsOpts), asn1.WithConstraints(asn1.Constraints{Size: asn1.Bounds{Lower: lower, Upper: upper}}))
+		}
+		testCodec(t, map[string]testCase[uint16]{
+			"Size": {val: 1, data: []byte{0x03, 0x03, 0x00, 0x80, 0x00}, opts: size(16, 16)},
+		})
+		testUnmarshal(t, map[string]testCase[uint16]{
+			"SizeOver64":  {data: []byte{0x03, 0x0A, 0x00, 0x80, 0, 0, 0, 0, 0, 0, 0, 0}, val: 1, opts: size(72, 72)},
+			"SizeTooLong": {data: []byte{0x03, 0x03, 0x00, 0x80, 0x00}, wantErr: new(*ber.StructuralError), opts: size(1, 8)},
 		})
 
 		// Default value interoperability between BitString and uint16 with NamedNumbers.
@@ -958,6 +971,10 @@ func TestDurationCodec(t *testing.T) {
 		"Comma":        {data: timeData("T1,5S", 0x1F, 0x22), val: asn1.Duration(1500 * time.Millisecond)},
 		"HourFraction": {data: timeData("T0.5H", 0x1F, 0x22), val: asn1.Duration(30 * time.Minute)},
 
+		// Only the digits below one nanosecond of the total are discarded.
+		"LongHourFraction":   {data: timeData("T0.000000000009H", 0x1F, 0x22), val: asn1.Duration(32)},
+		"LongMinuteFraction": {data: timeData("T0.00000000009M", 0x1F, 0x22), val: asn1.Duration(5)},
+
 		"WithP":          {data: timeData("PT1H", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
 		"Negative":       {data: timeData("-T1H", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
 		"ComponentSign":  {data: timeData("T2H-32M18S", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
@@ -967,7 +984,8 @@ func TestDurationCodec(t *testing.T) {
 		"Repeated":       {data: timeData("T1H1H", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
 		"Days":           {data: timeData("1D", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
 		"Empty":          {data: timeData("T", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
-		"Overflow":       {data: timeData("T9999999999H", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
+		"Overflow":       {data: timeData("T9999999999H", 0x1F, 0x22), wantErr: new(*ber.StructuralError)},
+		"OverflowFrac":   {data: timeData("T9223372036.854775808S", 0x1F, 0x22), wantErr: new(*ber.StructuralError)},
 		"FractionDigits": {data: timeData("T1.S", 0x1F, 0x22), wantErr: new(*ber.SyntaxError)},
 	})
 }

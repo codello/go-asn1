@@ -2,9 +2,11 @@ package binding
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"reflect"
 	"slices"
 	"strconv"
@@ -290,6 +292,17 @@ func (v Value) BitString() asn1.BitString {
 		Bytes:     unsafe.Slice((*byte)(v.any.(bytesPtr)), (bitLen+7)/8), //nolint:gosec // Reconstructs slice from pointer and length stored by BitStringValue.
 		BitLength: bitLen,
 	}
+}
+
+// BitStringBuf is like [Value.BitString] but does not allocate. The result can
+// use buf or the memory of v.
+func (v Value) BitStringBuf(buf *[8]byte) asn1.BitString {
+	v.assertKind(KindBitString)
+	if v.any != nil {
+		return v.BitString()
+	}
+	binary.BigEndian.PutUint64(buf[:], bits.Reverse64(v.num))
+	return asn1.BitString{Bytes: buf[:(v.bitLen+7)/8], BitLength: int(v.bitLen)}
 }
 
 // BitStringUint returns the bits of v as a uint64, with bit i of v in bit i of

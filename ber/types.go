@@ -146,7 +146,7 @@ func decodeScalar(d *tlv.Decoder, b binding.Binding[*berCodec], dv reflect.Value
 		asn1.BuiltinDateTime:
 		val, err = decodeTime(d, b.Schema.Builtin)
 	case asn1.BuiltinDuration:
-		val, err = decodeDuration(d)
+		val, err = decodeDuration(d, b.Type)
 	default:
 		return &asn1.InvalidDecodeError{Value: dv}
 	}
@@ -367,14 +367,8 @@ func appendBigIntBytes(dst []byte, n *big.Int) []byte {
 // planBitString plans the BER encoding of a BIT STRING value.
 func planBitString(p *encodePlan, b binding.Binding[*berCodec], val binding.Value) {
 	tag := b.ValueTag
-	var s asn1.BitString
-	var uintBuf [8]byte
-	if u, n, ok := val.BitStringUint(); ok && n <= 64 {
-		binary.BigEndian.PutUint64(uintBuf[:], bits.Reverse64(u))
-		s = asn1.BitString{Bytes: uintBuf[:], BitLength: n}
-	} else {
-		s = val.BitString()
-	}
+	var buf [8]byte
+	s := val.BitStringBuf(&buf)
 	if len(b.Schema.NamedNumbers) > 0 && options.Test(p.opts, options.FlagCanonicalBitStrings) {
 		s = s.Trim()
 	}
@@ -477,17 +471,18 @@ func decodeBitString(d *tlv.Decoder, b binding.Binding[*berCodec]) (binding.Valu
 	if canonical && namedBits && nBytes > 0 && lastByte&(1<<padding) == 0 {
 		return binding.Value{}, &SyntaxError{Tag: tag, Err: errors.New("trailing zero bits in BIT STRING")}
 	}
+	bitLen := nBytes*8 - int(padding)
 	switch {
 	case isUint && overflow:
 		return binding.Value{}, &StructuralError{Tag: tag, Type: b.Type, Err: errors.New("bit string exceeds 64 bits")}
-	case isUint:
+	case isUint && bitLen <= 64:
 		u := bits.Reverse64(binary.BigEndian.Uint64(uintBuf[:]))
-		return binding.BitStringUintValue(u, bits.Len64(u)), nil
+		return binding.BitStringUintValue(u, bitLen), nil
+	case isUint:
+		buf = make([]byte, nBytes) // all bits after uintBuf are zero
+		copy(buf, uintBuf[:])
 	}
-	return binding.BitStringValue(asn1.BitString{
-		BitLength: len(buf)*8 - int(padding),
-		Bytes:     buf,
-	}), nil
+	return binding.BitStringValue(asn1.BitString{BitLength: bitLen, Bytes: buf}), nil
 }
 
 //endregion
@@ -1931,7 +1926,7 @@ func planDuration(p *encodePlan, d time.Duration, tag asn1.Tag) {
 }
 
 // decodeDuration decodes an ASN.1 DURATION data value from d.
-func decodeDuration(d *tlv.Decoder) (binding.Value, error) {
+func decodeDuration(d *tlv.Decoder, typ reflect.Type) (binding.Value, error) {
 	sr, err := NewStringReader(d)
 	if err != nil {
 		return binding.Value{}, err
@@ -1944,9 +1939,12 @@ func decodeDuration(d *tlv.Decoder) (binding.Value, error) {
 	if err != nil {
 		return binding.Value{}, err
 	}
-	val, ok := parseDuration(s)
-	if !ok {
-		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("invalid DURATION")}
+	val, err := parseDuration(s)
+	if err == errDurationRange {
+		return binding.Value{}, &StructuralError{Tag: h.Tag, Type: typ, Err: err}
+	}
+	if err != nil {
+		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: err}
 	}
 	if options.Test(d.Options(), options.FlagCanonicalTimes) && !isCanonicalTime(asn1.TagDuration, s) {
 		return binding.Value{}, &SyntaxError{Tag: h.Tag, Err: errors.New("DURATION is not in canonical form")}
@@ -1954,12 +1952,18 @@ func decodeDuration(d *tlv.Decoder) (binding.Value, error) {
 	return binding.DurationValue(val), nil
 }
 
+var (
+	errInvalidDuration = errors.New("invalid DURATION")
+	errDurationRange   = errors.New("DURATION overflows time.Duration")
+)
+
 // parseDuration parses the contents octets of a DURATION value (the value
-// notation without "P"). Only hours, minutes, and seconds are supported.
-func parseDuration(s string) (time.Duration, bool) {
+// notation without "P"). Only hours, minutes, and seconds are supported. If the
+// value is too large for a [time.Duration], it returns [errDurationRange].
+func parseDuration(s string) (time.Duration, error) {
 	s, ok := strings.CutPrefix(s, "T")
 	if !ok || s == "" {
-		return 0, false
+		return 0, errInvalidDuration
 	}
 	var d time.Duration
 	units := "HMS"
@@ -1970,7 +1974,7 @@ func parseDuration(s string) (time.Duration, bool) {
 		}
 		// The integral part has no leading zeros.
 		if n == 0 || n > 1 && s[0] == '0' {
-			return 0, false
+			return 0, errInvalidDuration
 		}
 		integral := s[:n]
 		s = s[n:]
@@ -1983,38 +1987,39 @@ func parseDuration(s string) (time.Duration, bool) {
 			frac = s[1:n]
 			s = s[n:]
 			if frac == "" {
-				return 0, false
+				return 0, errInvalidDuration
 			}
 		}
 		if s == "" {
-			return 0, false
+			return 0, errInvalidDuration
 		}
 		i := strings.IndexByte(units, s[0])
 		if i < 0 {
-			return 0, false
+			return 0, errInvalidDuration
 		}
 		unit := [...]time.Duration{time.Hour, time.Minute, time.Second}[i+3-len(units)]
 		units = units[i+1:]
 		s = s[1:]
 		// Only the last component can have a fraction.
 		if frac != "" && s != "" {
-			return 0, false
+			return 0, errInvalidDuration
 		}
 		v, err := strconv.ParseInt(integral, 10, 64)
 		if err != nil || v > int64(math.MaxInt64-d)/int64(unit) {
-			return 0, false
+			return 0, errDurationRange
 		}
 		d += time.Duration(v) * unit
-		for _, c := range []byte(frac) {
-			// Digits below one nanosecond are discarded.
-			unit /= 10
-			if d > math.MaxInt64-time.Duration(c-'0')*unit {
-				return 0, false
-			}
-			d += time.Duration(c-'0') * unit
+		// Digits below one nanosecond are discarded.
+		var f time.Duration
+		for _, c := range slices.Backward([]byte(frac)) {
+			f = (f + time.Duration(c-'0')*unit) / 10
 		}
+		if f > math.MaxInt64-d {
+			return 0, errDurationRange
+		}
+		d += f
 	}
-	return d, true
+	return d, nil
 }
 
 //endregion
