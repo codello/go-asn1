@@ -1,6 +1,6 @@
-// Package oer implements the ASN.1 Basic Octet Encoding Rules (BASIC-OER) and
-// Canonical Octet Encoding Rules (CANONICAL-OER / COER) as specified in
-// [Rec. ITU-T X.696].
+// Package oer implements the ASN.1 Basic Octet Encoding Rules (BASIC-OER).
+//
+// The Octet Encoding Rules are specified in [Rec. ITU-T X.696].
 //
 // See [codello.dev/asn1] for how ASN.1 schemas and Go values map to each other.
 // Values with a valid [asn1.Schema] can be encoded with [Marshal] or

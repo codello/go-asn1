@@ -1,7 +1,8 @@
 // Package tlv implements streaming encoding and decoding of the
-// tag-length-value (TLV) format used by the Basic Encoding Rules (BER) and
-// related encoding rules as specified in [Rec. ITU-T X.690].
-// See also “[A Layman's Guide to a Subset of ASN.1, BER, and DER]”.
+// tag-length-value (TLV) format used by BER-style encoding rules.
+//
+// The Basic Encoding Rules and the TLV format is specified in [Rec. ITU-T
+// X.690]. See also “[A Layman's Guide to a Subset of ASN.1, BER, and DER]”.
 //
 // The [Encoder] and [Decoder] types are used to encode or decode a stream of
 // TLV headers and their values. This package deals with the syntactic layer of

@@ -1,5 +1,6 @@
-// Package ber implements the ASN.1 Basic Encoding Rules (BER) as specified in
-// [Rec. ITU-T X.690].
+// Package ber implements the ASN.1 Basic Encoding Rules (BER).
+//
+// The Basic Encoding Rules are specified in [Rec. ITU-T X.690].
 // See also “[A Layman's Guide to a Subset of ASN.1, BER, and DER]”.
 //
 // See [codello.dev/asn1] for how ASN.1 schemas and Go values map to each other.
