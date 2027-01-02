@@ -2,7 +2,6 @@ package oer
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -95,11 +94,12 @@ var errLimitExceeded = errors.New("read exceeds limit")
 //
 // Backing readers are pooled to avoid allocations.
 type decodeReader struct {
-	r    io.Reader
+	src  []byte    // complete input when r is nil
+	r    io.Reader // nil when reading from src
 	bytr io.ByteReader
-	raw  bytes.Reader
 	br   *bufio.Reader
 	one  [1]byte // single-byte buffer when r does not implement io.ByteReader
+	buf  []byte  // reusable buffer for Next
 
 	offset   int64 // number of bytes read since the last reset
 	end      int64 // offset at which the active limit ends
@@ -110,11 +110,14 @@ type decodeReader struct {
 // usable. Call [decodeReader.resetBytes], [decodeReader.resetBuffered], or
 // [decodeReader.resetUnbuffered] before reusing r.
 func (r *decodeReader) reset() {
+	r.src = nil
 	r.r = nil
 	r.bytr = nil
-	r.raw.Reset(nil)
 	if r.br != nil {
 		r.br.Reset(nil)
+	}
+	if cap(r.buf) > maxPooledBufSize {
+		r.buf = nil
 	}
 	r.end = math.MaxInt64
 	r.offset = 0
@@ -125,9 +128,7 @@ func (r *decodeReader) reset() {
 // the given byte slice.
 func (r *decodeReader) resetBytes(b []byte) {
 	r.reset()
-	r.raw.Reset(b)
-	r.r = &r.raw
-	r.bytr = &r.raw
+	r.src = b
 }
 
 // resetBuffered releases backing resources held by r and prepares it to read
@@ -186,6 +187,14 @@ func (r *decodeReader) Read(p []byte) (int, error) {
 		return 0, errLimitExceeded
 	}
 	p = p[:min(int64(len(p)), r.end-r.offset)]
+	if r.r == nil {
+		n := copy(p, r.src[r.offset:])
+		if n == 0 {
+			return 0, io.ErrUnexpectedEOF
+		}
+		r.offset += int64(n)
+		return n, nil
+	}
 	n, err := r.r.Read(p)
 	r.offset += int64(n)
 	if n > 0 {
@@ -196,8 +205,16 @@ func (r *decodeReader) Read(p []byte) (int, error) {
 }
 
 func (r *decodeReader) ReadByte() (byte, error) {
+	if r.offset < min(r.end, int64(len(r.src))) {
+		b := r.src[r.offset]
+		r.offset++
+		return b, nil
+	}
 	if r.offset == r.end {
 		return 0, errLimitExceeded
+	}
+	if r.r == nil {
+		return 0, io.ErrUnexpectedEOF
 	}
 	var b byte
 	var err error
@@ -215,29 +232,24 @@ func (r *decodeReader) ReadByte() (byte, error) {
 	return b, nil
 }
 
-// AppendTo appends the next n bytes from r to dst and returns the extended
-// buffer. If an error occurs, AppendTo returns the bytes that have been
-// appended up to the error.
-func (r *decodeReader) AppendTo(dst []byte, n int) ([]byte, error) {
-	if n < 0 {
-		return dst, errors.New("oer: negative count")
+// Next reads the next n bytes and returns them. If r contains fewer than n
+// bytes, Next returns an error. The returned slice is valid until the next call
+// to Next and must not be modified.
+func (r *decodeReader) Next(n int) ([]byte, error) {
+	if int64(n) <= min(r.end, int64(len(r.src)))-r.offset {
+		bs := r.src[r.offset : r.offset+int64(n)]
+		r.offset += int64(n)
+		return bs, nil
 	}
-	if n == 0 {
-		return dst, nil
-	}
-	for rem := n; rem > 0; {
-		chunk := min(rem, maxReadChunk)
-		dst = slices.Grow(dst, chunk)
-		start := len(dst)
-		dst = dst[:start+chunk]
-		nr, err := io.ReadFull(r, dst[start:])
-		dst = dst[:start+nr]
-		if err != nil {
-			return dst, err
+	r.buf = r.buf[:0]
+	for start := 0; start < n; start = len(r.buf) {
+		chunk := min(n-start, max(minReadChunk, cap(r.buf)))
+		r.buf = slices.Grow(r.buf, chunk)[:start+chunk]
+		if _, err := io.ReadFull(r, r.buf[start:]); err != nil {
+			return nil, err
 		}
-		rem -= nr
 	}
-	return dst, nil
+	return r.buf, nil
 }
 
 // Discard skips the next n bytes, returning the number of bytes discarded.
@@ -259,6 +271,9 @@ func (r *decodeReader) Offset() int64 { return r.offset }
 // atEOF reports whether the underlying buffered/slice reader has no unread
 // bytes remaining.
 func (r *decodeReader) atEOF() (bool, error) {
+	if r.r == nil {
+		return r.offset == int64(len(r.src)), nil
+	}
 	_, err := r.bytr.ReadByte()
 	if err == io.EOF {
 		return true, nil
@@ -286,7 +301,6 @@ type decodeState struct {
 
 	zeroWidthCount int
 	expectedTag    asn1.Tag // required tag for the next nested untagged CHOICE, or 0
-	scratch        []byte   // reusable buffer for temporary reads
 }
 
 var decodeStatePool = sync.Pool{New: func() any { return new(decodeState) }}
@@ -306,11 +320,6 @@ func (d *decodeState) release() {
 	d.depth = 0
 	d.zeroWidthCount = 0
 	d.expectedTag = 0
-	if cap(d.scratch) > maxPooledBufSize {
-		d.scratch = nil
-	} else {
-		d.scratch = d.scratch[:0]
-	}
 	decodeStatePool.Put(d)
 }
 
@@ -460,23 +469,13 @@ func (d *decodeState) decodeStruct(b binding.Binding[*oerCodec], dv reflect.Valu
 	if unusedBits > 7 {
 		return &SyntaxError{ByteOffset: bitmapOff, Err: fmt.Errorf("invalid unused bits %d in extension presence bitmap", unusedBits)}
 	}
-	numOctets := bitmapLen - 1
-	var stackBitmap [16]byte
-	var presence bitmap
-	if numOctets <= len(stackBitmap) {
-		presence = stackBitmap[:numOctets]
-		for i := range presence {
-			presence[i], err = d.r.ReadByte()
-			if err != nil {
-				return err
-			}
-		}
-	} else {
-		presence, err = d.r.AppendTo(nil, numOctets)
-		if err != nil {
-			return err
-		}
+	bs, err := d.r.Next(bitmapLen - 1)
+	if err != nil {
+		return err
 	}
+	// bitmaps up to 16 bytes can stay on the stack
+	var stackBitmap [16]byte
+	presence := bitmap(append(stackBitmap[:0], bs...))
 	if unusedBits > 0 && presence[len(presence)-1]&((1<<unusedBits)-1) != 0 {
 		return &SyntaxError{ByteOffset: bitmapOff, Err: errors.New("non-zero unused bits in extension presence bitmap")}
 	}
@@ -730,30 +729,14 @@ func (d *decodeState) decodeList(b binding.Binding[*oerCodec], dv reflect.Value)
 	return nil
 }
 
-// readScratch reads n bytes into d.scratch and returns a temporary view.
-// Callers must not retain the returned slice beyond the next readScratch call
-// on d.
-func (d *decodeState) readScratch(n int) ([]byte, error) {
-	if n == 0 {
-		return nil, nil
-	}
-	bs, err := d.r.AppendTo(d.scratch[:0], n)
-	if err != nil {
-		return nil, err
-	}
-	d.scratch = bs
-	return bs, nil
-}
-
 // readContents reads an OER length determinant and the octets that follow it.
-// Callers must not retain the returned slice beyond the next readScratch call
-// on d.
+// The returned slice has the same restrictions as in [decodeReader.Next].
 func (d *decodeState) readContents() ([]byte, error) {
 	n, err := d.readLengthDeterminant()
 	if err != nil {
 		return nil, err
 	}
-	return d.readScratch(n)
+	return d.r.Next(n)
 }
 
 // readLengthDeterminant reads an OER length determinant (Rec. ITU-T X.696,

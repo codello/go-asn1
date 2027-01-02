@@ -43,9 +43,10 @@ const (
 	// maxPooledBufSize limits memory retained by pooled encode/decode buffers.
 	maxPooledBufSize = 64 << 10
 
-	// maxReadChunk bounds the initial allocation per read iteration on streaming
-	// readers so untrusted lengths cannot trigger OOM before hitting EOF.
-	maxReadChunk = 4096
+	// minReadChunk is the initial buffer size for streaming readers. The buffer
+	// only grows as data arrives so untrusted lengths cannot trigger OOM before
+	// hitting EOF.
+	minReadChunk = 4096
 )
 
 // bitmap is a presence bitmap. Bit 0 is the most significant bit of the first

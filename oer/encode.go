@@ -45,11 +45,16 @@ func (e *EncodeError) Unwrap() error {
 
 //region type encodeState
 
+// elemSpan records the byte range of one encoded SET OF element in an
+// [encodeState] buffer.
+type elemSpan struct{ start, end int }
+
 // encodeState holds the pooled working state of one [Marshal] or [MarshalWrite]
 // call.
 type encodeState struct {
 	opts  asn1.Options
 	buf   []byte
+	spans []elemSpan
 	depth int
 }
 
@@ -69,6 +74,11 @@ func (e *encodeState) release() {
 		e.buf = nil
 	} else {
 		e.buf = e.buf[:0]
+	}
+	if cap(e.spans) > maxPooledBufSize/16 {
+		e.spans = nil
+	} else {
+		e.spans = e.spans[:0]
 	}
 	e.depth = 0
 	e.opts = asn1.Options{}
@@ -410,22 +420,9 @@ func (e *encodeState) encodeList(b binding.Binding[*oerCodec], dv reflect.Value)
 // the encodings using right-zero-padded comparison (Rec. ITU-T X.696, section
 // 31.8), and appends the quantity and sorted elements to e.buf.
 func (e *encodeState) encodeSortedSetOf(b binding.Binding[*oerCodec], dv reflect.Value) error {
-	type elemSpan struct{ start, end int }
-
 	sub := newEncodeState(e.opts)
 	sub.depth = e.depth
 	defer sub.release()
-
-	var spanBuf [16]elemSpan
-	spans := spanBuf[:0]
-	encodeElem := func(ev reflect.Value) error {
-		start := len(sub.buf)
-		if err := sub.encodeValue(b.Elem, ev); err != nil {
-			return err
-		}
-		spans = append(spans, elemSpan{start: start, end: len(sub.buf)})
-		return nil
-	}
 
 	switch {
 	case b.Index != nil:
@@ -433,10 +430,13 @@ func (e *encodeState) encodeSortedSetOf(b binding.Binding[*oerCodec], dv reflect
 		if err := b.ValidateSize(n); err != nil {
 			return &EncodeError{dv, err}
 		}
+		sub.spans = slices.Grow(sub.spans[:0], n)
 		for i := range n {
-			if err := encodeElem(b.Index(dv, i)); err != nil {
+			start := len(sub.buf)
+			if err := sub.encodeValue(b.Elem, b.Index(dv, i)); err != nil {
 				return err
 			}
+			sub.spans = append(sub.spans, elemSpan{start: start, end: len(sub.buf)})
 		}
 	default:
 		count := 0
@@ -445,22 +445,24 @@ func (e *encodeState) encodeSortedSetOf(b binding.Binding[*oerCodec], dv reflect
 			if err := b.ValidateMaxSize(count); err != nil {
 				return &EncodeError{dv, err}
 			}
-			if err := encodeElem(ev); err != nil {
+			start := len(sub.buf)
+			if err := sub.encodeValue(b.Elem, ev); err != nil {
 				return err
 			}
+			sub.spans = append(sub.spans, elemSpan{start: start, end: len(sub.buf)})
 		}
 		if err := b.ValidateSize(count); err != nil {
 			return &EncodeError{dv, err}
 		}
 	}
 
-	slices.SortStableFunc(spans, func(a, b elemSpan) int {
+	slices.SortStableFunc(sub.spans, func(a, b elemSpan) int {
 		// An encoding is never a prefix of another encoding of the same type,
 		// so the zero padding has no effect on the order.
 		return bytes.Compare(sub.buf[a.start:a.end], sub.buf[b.start:b.end])
 	})
-	e.writeQuantity(len(spans))
-	for _, sp := range spans {
+	e.writeQuantity(len(sub.spans))
+	for _, sp := range sub.spans {
 		e.writeBytes(sub.buf[sp.start:sp.end])
 	}
 	return nil
@@ -587,6 +589,12 @@ func Marshal(v any, opts ...asn1.Option) ([]byte, error) {
 	defer e.release()
 	if err := e.encodeValue(b, rv); err != nil {
 		return nil, err
+	}
+	if cap(e.buf) > maxPooledBufSize {
+		// The pool does not keep this buffer, so the caller can own it.
+		out := e.buf
+		e.buf = nil
+		return out, nil
 	}
 	out := make([]byte, len(e.buf))
 	copy(out, e.buf)

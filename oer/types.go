@@ -1,6 +1,7 @@
 package oer
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"errors"
@@ -188,9 +189,10 @@ func intFormat(b binding.Binding[*oerCodec]) (size int, signed bool) {
 	case lower == nil || upper == nil:
 		return 0, signed
 	case signed && lower.IsInt64() && upper.IsInt64():
-		size = max(intLen(binding.Int64Value(lower.Int64()), true), intLen(binding.Int64Value(upper.Int64()), true))
+		// lower is negative. ^lower needs the same number of bits.
+		size = bits.Len64(uint64(max(^lower.Int64(), upper.Int64())))/8 + 1
 	case !signed && upper.IsUint64():
-		size = intLen(binding.Uint64Value(upper.Uint64()), false)
+		size = max(1, (bits.Len64(upper.Uint64())+7)/8)
 	default:
 		return 0, signed
 	}
@@ -224,6 +226,10 @@ func intLen(val binding.Value, signed bool) int {
 // encodeInt encodes an INTEGER value into e.buf (Rec. ITU-T X.696, sections 10
 // and 31.4).
 func (e *encodeState) encodeInt(b binding.Binding[*oerCodec], val binding.Value) {
+	if b.Constraints() == nil {
+		e.writeVarInt(val, true)
+		return
+	}
 	size, signed := intFormat(b)
 	if size == 0 {
 		e.writeVarInt(val, signed)
@@ -275,6 +281,9 @@ func (e *encodeState) writeInt(val binding.Value, n int) {
 // decodeInt decodes an INTEGER value from d (Rec. ITU-T X.696, sections 10 and
 // 31.4).
 func (d *decodeState) decodeInt(b binding.Binding[*oerCodec]) (binding.Value, error) {
+	if b.Constraints() == nil {
+		return d.readVarInt(true, b.Kind, b.Type)
+	}
 	size, signed := intFormat(b)
 	if size == 0 {
 		return d.readVarInt(signed, b.Kind, b.Type)
@@ -311,7 +320,18 @@ func (d *decodeState) readInt(n int, off int64, signed bool, kind binding.Kind, 
 	if n == 0 {
 		return binding.Value{}, &SyntaxError{ByteOffset: off, Err: errors.New("empty integer")}
 	}
-	bs, err := d.readScratch(n)
+	if n == 1 {
+		// single-octet fast path
+		b0, err := d.r.ReadByte()
+		if err != nil {
+			return binding.Value{}, err
+		}
+		if signed {
+			return binding.Int64Value(int64(int8(b0))), nil
+		}
+		return binding.Uint64Value(uint64(b0)), nil
+	}
+	bs, err := d.r.Next(n)
 	if err != nil {
 		return binding.Value{}, err
 	}
@@ -341,11 +361,10 @@ func (d *decodeState) readInt(n int, off int64, signed bool, kind binding.Kind, 
 	if pad == 0 {
 		return binding.BigIntValue(new(big.Int).SetBytes(bs)), nil
 	}
-	for i := range bs {
-		bs[i] ^= 0xFF
-	}
+	// Two's complement: subtract 2^(8*len(bs)).
 	bi := new(big.Int).SetBytes(bs)
-	return binding.BigIntValue(bi.Not(bi)), nil
+	mod := new(big.Int).Lsh(big.NewInt(1), uint(8*len(bs)))
+	return binding.BigIntValue(bi.Sub(bi, mod)), nil
 }
 
 //endregion
@@ -416,27 +435,21 @@ func (d *decodeState) decodeBitString(b binding.Binding[*oerCodec]) (binding.Val
 		}
 	}
 
+	bs, err := d.r.Next(n)
+	if err != nil {
+		return binding.Value{}, err
+	}
 	var last byte
+	if n > 0 {
+		last = bs[n-1]
+	}
 	var val binding.Value
 	if b.Type.Kind() != reflect.Struct && bitLen <= 64 {
 		var buf [8]byte
-		for i := range n {
-			var err error
-			if buf[i], err = d.r.ReadByte(); err != nil {
-				return binding.Value{}, err
-			}
-			last = buf[i]
-		}
+		copy(buf[:], bs)
 		val = binding.BitStringUintValue(bits.Reverse64(binary.BigEndian.Uint64(buf[:])), bitLen)
 	} else {
-		bs, err := d.r.AppendTo(nil, n)
-		if err != nil {
-			return binding.Value{}, err
-		}
-		if n > 0 {
-			last = bs[n-1]
-		}
-		val = binding.BitStringValue(asn1.BitString{Bytes: bs, BitLength: bitLen})
+		val = binding.BitStringValue(asn1.BitString{Bytes: append([]byte(nil), bs...), BitLength: bitLen})
 	}
 
 	if last&(1<<unused-1) != 0 {
@@ -512,17 +525,13 @@ func (d *decodeState) decodeOctetString(b binding.Binding[*oerCodec], dv reflect
 		}
 	}
 
-	// b.Set retains the bytes only if dv is a nil slice.
-	if dv.Kind() == reflect.Slice && dv.IsNil() {
-		bs, err := d.r.AppendTo(nil, n)
-		if err != nil {
-			return binding.Value{}, err
-		}
-		return binding.BytesValue(bs), nil
-	}
-	bs, err := d.readScratch(n)
+	bs, err := d.r.Next(n)
 	if err != nil {
 		return binding.Value{}, err
+	}
+	// b.Set retains the bytes if dv is a nil slice.
+	if dv.Kind() == reflect.Slice && dv.IsNil() {
+		bs = bytes.Clone(bs)
 	}
 	return binding.BytesValue(bs), nil
 }
@@ -580,7 +589,10 @@ func realFormat(b binding.Binding[*oerCodec]) int {
 
 // encodeReal encodes a REAL value into e.buf (Rec. ITU-T X.696, section 12).
 func (e *encodeState) encodeReal(b binding.Binding[*oerCodec], val binding.Value) error {
-	size := realFormat(b)
+	size := 0
+	if b.Constraints() != nil {
+		size = realFormat(b)
+	}
 	if size == 0 {
 		return e.withLengthDeterminant(func(e *encodeState) error {
 			if val.Kind() == binding.KindBigFloat {
@@ -615,8 +627,12 @@ func (e *encodeState) encodeReal(b binding.Binding[*oerCodec], val binding.Value
 // returns the decoded value and the encoded base (2, 10, or 0 for zero and
 // special values).
 func (d *decodeState) decodeReal(b binding.Binding[*oerCodec]) (binding.Value, int, error) {
-	if size := realFormat(b); size > 0 {
-		bs, err := d.readScratch(size)
+	var size int
+	if b.Constraints() != nil {
+		size = realFormat(b)
+	}
+	if size > 0 {
+		bs, err := d.r.Next(size)
 		if err != nil {
 			return binding.Value{}, 0, err
 		}
@@ -741,7 +757,7 @@ func (d *decodeState) decodeCharString(b binding.Binding[*oerCodec]) (binding.Va
 		if n > math.MaxInt/size {
 			return binding.Value{}, &SyntaxError{ByteOffset: off, Err: errors.New("string too large")}
 		}
-		bs, err = d.readScratch(n * size)
+		bs, err = d.r.Next(n * size)
 	} else {
 		bs, err = d.readContents()
 	}

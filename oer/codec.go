@@ -56,10 +56,11 @@ var rawValueCodec = &oerCodec{
 			return err
 		}
 		rv := binding.PointerTo[RawValue](v)
-		bs, err := d.r.AppendTo((*rv)[:0], n)
+		bs, err := d.r.Next(n)
 		if err != nil {
 			return err
 		}
+		bs = append((*rv)[:0], bs...)
 		if bs == nil {
 			bs = []byte{}
 		}

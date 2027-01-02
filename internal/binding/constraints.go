@@ -49,7 +49,7 @@ func (b Binding[C]) ValidateValue(val Value) error {
 	if b.constraints == nil {
 		return nil
 	}
-	return b.constraints.validateValue(val, b.realBitSize())
+	return b.constraints.validateValue(val, b.Type)
 }
 
 // ValidateRealValue checks a REAL value against b's base, mantissa, and
@@ -59,13 +59,13 @@ func (b Binding[C]) ValidateRealValue(val Value, wireBase int) error {
 	if b.constraints == nil {
 		return nil
 	}
-	return b.constraints.validateReal(val, wireBase, b.realBitSize())
+	return b.constraints.validateReal(val, wireBase, realBitSize(b.Type))
 }
 
-// realBitSize returns the decimal decomposition bit width (32 or 64) for b's
-// Go type.
-func (b Binding[C]) realBitSize() int {
-	if b.Type != nil && b.Type.Kind() == reflect.Float32 {
+// realBitSize returns the decimal decomposition bit width (32 or 64) for the Go
+// type t.
+func realBitSize(t reflect.Type) int {
+	if t != nil && t.Kind() == reflect.Float32 {
 		return 32
 	}
 	return 64
@@ -199,8 +199,8 @@ func compileConstraints(s *asn1.Schema, raw *asn1.Constraints) *compiledConstrai
 	return cc
 }
 
-// validateValue checks val against cc's compiled constraints.
-func (cc *compiledConstraints) validateValue(val Value, bitSize int) error {
+// validateValue checks val of the Go type t against cc's compiled constraints.
+func (cc *compiledConstraints) validateValue(val Value, t reflect.Type) error {
 	switch val.Kind() {
 	case KindInt64, KindUint64, KindBigInt:
 		if !cc.value.isZero() {
@@ -229,7 +229,7 @@ func (cc *compiledConstraints) validateValue(val Value, bitSize int) error {
 			return cc.validateBitStringSize(val)
 		}
 	case KindFloat64, KindBigFloat:
-		return cc.validateReal(val, 0, bitSize)
+		return cc.validateReal(val, 0, realBitSize(t))
 	}
 	return nil
 }

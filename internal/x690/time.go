@@ -35,32 +35,130 @@ func AppendTime(dst []byte, builtin asn1.Builtin, t time.Time, canonical bool) (
 			return dst, errors.New("cannot represent time as " + builtin.String())
 		}
 	}
+	year, month, day := t.Date()
+	hour, minute, sec := t.Clock()
 	switch builtin {
 	case asn1.BuiltinUTCTime:
-		return t.AppendFormat(dst, "060102150405Z0700"), nil
+		dst = appendDigits2(dst, year%100)
+		dst = appendDigits2(dst, int(month))
+		dst = appendDigits2(dst, day)
+		dst = appendDigits2(dst, hour)
+		dst = appendDigits2(dst, minute)
+		dst = appendDigits2(dst, sec)
+		return appendZone(dst, t, false), nil
 	case asn1.BuiltinGeneralizedTime:
-		if local {
-			return t.AppendFormat(dst, "20060102150405.999999999"), nil
+		dst = appendYear4(dst, year)
+		dst = appendDigits2(dst, int(month))
+		dst = appendDigits2(dst, day)
+		dst = appendDigits2(dst, hour)
+		dst = appendDigits2(dst, minute)
+		dst = appendDigits2(dst, sec)
+		if ns := t.Nanosecond(); ns > 0 {
+			dst = appendFrac(dst, ns)
 		}
-		return t.AppendFormat(dst, "20060102150405.999999999Z0700"), nil
+		if !local {
+			dst = appendZone(dst, t, false)
+		}
+		return dst, nil
 	case asn1.BuiltinDate:
-		return t.AppendFormat(dst, "20060102"), nil
+		dst = appendYear4(dst, year)
+		dst = appendDigits2(dst, int(month))
+		return appendDigits2(dst, day), nil
 	case asn1.BuiltinTimeOfDay:
-		return t.AppendFormat(dst, "150405"), nil
+		dst = appendDigits2(dst, hour)
+		dst = appendDigits2(dst, minute)
+		return appendDigits2(dst, sec), nil
 	case asn1.BuiltinDateTime:
-		return t.AppendFormat(dst, "20060102150405"), nil
+		dst = appendYear4(dst, year)
+		dst = appendDigits2(dst, int(month))
+		dst = appendDigits2(dst, day)
+		dst = appendDigits2(dst, hour)
+		dst = appendDigits2(dst, minute)
+		return appendDigits2(dst, sec), nil
 	}
-	if t.Year() > 9999 {
+	if year < 0 {
+		dst = append(dst, '-')
+		year = -year
+	} else if year > 9999 {
 		dst = append(dst, '+')
 	}
-	if local {
-		return t.AppendFormat(dst, "2006-01-02T15:04:05.999999999"), nil
+	if year <= 9999 {
+		dst = appendYear4(dst, year)
+	} else {
+		dst = strconv.AppendInt(dst, int64(year), 10)
 	}
-	dst = t.AppendFormat(dst, time.RFC3339Nano)
-	if _, offset := t.Zone(); offset%3600 == 0 && offset != 0 {
-		dst = bytes.TrimSuffix(dst, []byte(":00"))
+	dst = append(dst, '-')
+	dst = appendDigits2(dst, int(month))
+	dst = append(dst, '-')
+	dst = appendDigits2(dst, day)
+	dst = append(dst, 'T')
+	dst = appendDigits2(dst, hour)
+	dst = append(dst, ':')
+	dst = appendDigits2(dst, minute)
+	dst = append(dst, ':')
+	dst = appendDigits2(dst, sec)
+	if ns := t.Nanosecond(); ns > 0 {
+		dst = appendFrac(dst, ns)
+	}
+	if !local {
+		dst = appendZone(dst, t, true)
 	}
 	return dst, nil
+}
+
+// appendDigits2 appends n (0..99) as two decimal digits to dst.
+func appendDigits2(dst []byte, n int) []byte {
+	return append(dst, byte('0'+n/10), byte('0'+n%10))
+}
+
+// appendYear4 appends year (0..9999) as four decimal digits to dst.
+func appendYear4(dst []byte, year int) []byte {
+	return append(dst,
+		byte('0'+year/1000),
+		byte('0'+year/100%10),
+		byte('0'+year/10%10),
+		byte('0'+year%10),
+	)
+}
+
+// appendFrac appends a decimal point and the fractional seconds of ns
+// (1..999_999_999) without trailing zeros to dst.
+func appendFrac(dst []byte, ns int) []byte {
+	var digits [9]byte
+	for i := 8; i >= 0; i-- {
+		digits[i] = byte('0' + ns%10)
+		ns /= 10
+	}
+	end := 9
+	for end > 0 && digits[end-1] == '0' {
+		end--
+	}
+	return append(append(dst, '.'), digits[:end]...)
+}
+
+// appendZone appends the time zone of t to dst. If extended is true, it uses
+// the TIME format (colon separator, omitting ":00" for whole hours).
+func appendZone(dst []byte, t time.Time, extended bool) []byte {
+	_, offset := t.Zone()
+	if offset == 0 {
+		return append(dst, 'Z')
+	}
+	mins := offset / 60
+	if mins < 0 {
+		dst = append(dst, '-')
+		mins = -mins
+	} else {
+		dst = append(dst, '+')
+	}
+	dst = appendDigits2(dst, mins/60)
+	if !extended {
+		return appendDigits2(dst, mins%60)
+	}
+	if m := mins % 60; m != 0 {
+		dst = append(dst, ':')
+		dst = appendDigits2(dst, m)
+	}
+	return dst
 }
 
 // DecodeTime decodes the contents octets of the time type builtin. Values

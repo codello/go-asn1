@@ -103,7 +103,7 @@ type typeBinding[C any] struct {
 	// implemented by Type or *Type. validate wraps [asn1.Validator].
 	Valuer      func(v reflect.Value) (any, error)
 	ValueSetter func(v reflect.Value, decode func(target any) error) error
-	validate    func(v reflect.Value) error
+	validate    func(v reflect.Value, opts asn1.Options) error
 
 	// Scalar types. Kind identifies the canonical [Kind] produced by Get and
 	// expected by Set. Either Get or Set may be nil if only one direction is
@@ -171,16 +171,10 @@ func (b Binding[C]) IsDeferred() bool {
 // [asn1.SkipValidation] is set in opts. If v is a nil pointer or nil
 // interface, Validate returns nil.
 func (b Binding[C]) Validate(v reflect.Value, opts asn1.Options) error {
-	if b.validate == nil || options.Test(opts, options.FlagSkipValidation) {
+	if b.validate == nil {
 		return nil
 	}
-	if v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
-		var err error
-		if v, err = Deref(v); err != nil {
-			return nil //nolint:nilerr // A nil pointer or interface has no value to validate.
-		}
-	}
-	return b.validate(v)
+	return b.validate(v, opts)
 }
 
 // SchemaValueTag returns the innermost value tag of b.Schema before any
@@ -865,9 +859,16 @@ func (c *Cache[C]) newBinding(s *asn1.Schema, t reflect.Type) (b typeBinding[C],
 			return settableReceiver(v, needAddr).(asn1.ValueSetter).SetASN1Value(decode)
 		}
 	}
-	var validate func(reflect.Value) error
+	var validate func(reflect.Value, asn1.Options) error
 	if needAddr, ok := Implements[asn1.Validator](t); ok {
-		validate = func(v reflect.Value) error {
+		validate = func(v reflect.Value, opts asn1.Options) error {
+			if options.Test(opts, options.FlagSkipValidation) {
+				return nil
+			}
+			v, err := Deref(v)
+			if err != nil {
+				return nil //nolint:nilerr // A nil pointer or interface has no value to validate.
+			}
 			return Receiver(v, needAddr).(asn1.Validator).ASN1Validate()
 		}
 	}
